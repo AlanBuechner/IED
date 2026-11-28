@@ -670,6 +670,10 @@ namespace Ai
 
 	static bool Before(const CodeSpan& a, const CodeSpan& b) { return a.m_Path < b.m_Path || (a.m_Path == b.m_Path && a.m_StartLine < b.m_StartLine); }
 
+	// A language server answers references from what it has indexed, so a file deleted since - the usual case when a scratch or
+	// test file is thrown away - has no line to read, and that used to fail the whole call for the one stale entry among
+	// hundreds. CodeQuery reads a path in whatever form the server gave it, so it is asked and its own "no file" said in place
+	// of the line; the call goes on with the uses it can show.
 	static Core::Array<CodeSpan> Sorted(const Core::Array<CodeSpan>& spans) {
 		Core::Array<CodeSpan> sorted;
 		for (const CodeSpan& span : spans) {
@@ -719,8 +723,13 @@ namespace Ai
 				out.Append(")");
 			}
 			out.Append(": ");
-			Core::StringView line = query.Line(span.m_Path.View(), span.m_StartLine).Trimmed();
-			out.Append(line.Substring(0, line.ByteLength() < c_CodeLineShownBytes ? line.ByteLength() : c_CodeLineShownBytes));
+			try {
+				const Core::StringView trimmed = query.Line(span.m_Path.View(), span.m_StartLine).Trimmed();
+				out.Append(trimmed.Substring(0, trimmed.ByteLength() < c_CodeLineShownBytes ? trimmed.ByteLength() : c_CodeLineShownBytes));
+			}
+			catch (IED::RpcError& error) {
+				out.Append(error.m_Message.View());
+			}
 			out.Append("\n");
 		}
 		if (spans.Count() > limit) {
