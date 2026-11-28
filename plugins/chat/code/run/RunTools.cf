@@ -84,7 +84,13 @@ namespace Ai
 		outcome.m_Content = (outcome.m_Content + "\n\n") + notes.View();
 	}
 
+	void TurnRun::RefreshWorkspace() {
+		IED::Workspace now;
+		if (IED::FindWorkspace(m_Ws.m_Id.View(), now)) m_Ws = now;
+	}
+
 	void TurnRun::ExecuteCall(ToolCallDraft* call, Segment* segment, Core::StringView modelId, bool last) {
+		RefreshWorkspace();
 		const int64 started = ToolNowMs();
 		ToolOutcome outcome;
 		ToolSpec* spec = m_Tools->Find(call->m_Name.View());

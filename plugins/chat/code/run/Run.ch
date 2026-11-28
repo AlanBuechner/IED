@@ -127,6 +127,9 @@ namespace Ai
 		private void ExecuteCalls(StepResult* result);
 		// `last`: the step's last call, whose result to Claude carries what came for the turn meanwhile.
 		private void ExecuteCall(ToolCallDraft* call, Segment* segment, Core::StringView modelId, bool last);
+		// The workspace as it is now, for the next call: a project the solution linked since the turn began (a package a
+		// manifest added, which nuke made a project) is one its tools reach. The lock is not held.
+		private void RefreshWorkspace();
 		// The chat's clips pasted into `args` (Clipboard.ch); false with `missing` a name it has no clip of.
 		private bool Pasted(Serialization::DomNode& args, Core::String& missing);
 		// What the model is told when a call pastes a clip there is not.
