@@ -431,7 +431,7 @@ namespace Ai
 			task->m_Status = Core::String(args.Member("status").AsView());
 			if (args.Member("note").IsValid()) task->m_Note = Core::String(args.Member("note").AsView());
 			PublishTasks(m_Chats, m_Chat);
-			return ToolResult(((task->m_Id + " is now ") + task->m_Status.View()).View(), ((task->m_Title + ": ") + task->m_Status.View()).View());
+			return ToolResult((((task->m_Id + " is now ") + task->m_Status.View()) + InProgressNote(m_Chat->m_Tasks).View()).View(), ((task->m_Title + ": ") + task->m_Status.View()).View());
 		}
 		if (m_Chat->m_Tasks.IsEmpty())
 			return ToolError(Core::StringView("task_update: the chat has no tasks yet; make the list first with tasks_set({\"items\": [{\"title\": \"...\", \"status\": \"in_progress\"}, {\"title\": \"...\"}]})"));

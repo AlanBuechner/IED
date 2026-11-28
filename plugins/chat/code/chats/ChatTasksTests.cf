@@ -98,4 +98,18 @@ class ChatTasksTests {
 		Core::String lines = Ai::TaskLines(tasks);
 		assert_true(lines == "t1 Find what changed (done)\nt2 Port Log.h (in_progress)\n", lines.CStr());
 	}
+
+	// A task left in progress as the next one starts would still be open at finish: task_update says so as it happens.
+	[test("more_than_one_in_progress_is_said")]
+	public static void TestInProgressNote() {
+		Core::Array<Ai::ChatTask*> tasks;
+		tasks.Push(NewTask("t1", "Read", "done"));
+		tasks.Push(NewTask("t2", "Port Log.h", "in_progress"));
+		tasks.Push(NewTask("t3", "Docs", "pending"));
+		assert_true(Ai::InProgressNote(tasks).IsEmpty(), "one in progress: nothing to say");
+		tasks[2]->m_Status = Core::String("in_progress");
+		Core::String note = Ai::InProgressNote(tasks);
+		assert_true(note.View().Contains(Core::StringView("In progress at once: t2 Port Log.h, t3 Docs.")), note.CStr());
+		assert_true(note.View().Contains(Core::StringView("finish refuses")), "and why it matters");
+	}
 }

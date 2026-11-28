@@ -607,6 +607,22 @@ namespace Ai
 		return out.ToString();
 	}
 
+	Core::String InProgressNote(const Core::Array<ChatTask*>& tasks) {
+		Core::StringBuilder out;
+		int64 count = 0;
+		for (ChatTask* task : tasks) {
+			if (task->m_Status.View() != Core::StringView("in_progress")) continue;
+			out.Append(count == 0 ? "\nIn progress at once: " : ", ");
+			out.Append(task->m_Id.View());
+			out.Append(" ");
+			out.Append(task->m_Title.View());
+			count += 1;
+		}
+		if (count < 2) return Core::String();
+		out.Append(". Keep one in progress: mark each finished one done (or skipped with a note) - finish refuses while any is open.");
+		return out.ToString();
+	}
+
 	void Chat::WriteTasks(IED::JsonWriter& json) const {
 		json.BeginArray();
 		for (ChatTask* task : m_Tasks) {

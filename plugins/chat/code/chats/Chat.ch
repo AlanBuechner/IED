@@ -320,6 +320,9 @@ namespace Ai
 
 	// The tasks a line each, as the model is shown them: "t2 Port Log.h (in_progress)".
 	Core::String TaskLines(const Core::Array<ChatTask*>& tasks);
+	// What task_update adds while more than one task is in progress: which, and to keep one (a task left in progress as the next
+	// one starts is still open when finish is called); empty while at most one is.
+	Core::String InProgressNote(const Core::Array<ChatTask*>& tasks);
 
 	class Approval
 	{
