@@ -1,0 +1,91 @@
+// BUG-513: a range-for over the iterator protocol lowered its range expression twice (once to learn how the range
+// iterates, once more in the protocol's lowering), so a capturing lambda in it had its call method emitted twice into
+// one function and the program did not compile ("Invalid instruction with no BB"). The range lowers once, however the
+// loop iterates. main returns the failures.
+include "Container/array.ch"
+include "Text/string.ch"
+
+struct Report {
+	Core::Array<int32> lines;
+	int32[3] fixed;
+}
+
+Report g_kept;
+
+static Core::Array<Core::String> Lines(func<void(Core::StringView)> say) {
+	Core::Array<Core::String> lines;
+	lines.Push(Core::String("one"));
+	lines.Push(Core::String("three"));
+	for (const Core::String& line : lines) say(line.View());
+	return lines;
+}
+
+static Report Reported(func<void(int32)> visit) {
+	Report report;
+	report.lines.Push(1);
+	report.lines.Push(10);
+	report.fixed[0] = 2; report.fixed[1] = 3; report.fixed[2] = 4;
+	for (int32 line : report.lines) visit(line);
+	return report;
+}
+
+static Report* Kept(func<void(int32)> visit) {
+	g_kept.lines.Clear();
+	g_kept.lines.Push(6);
+	g_kept.lines.Push(7);
+	for (int32 line : g_kept.lines) visit(line);
+	return &g_kept;
+}
+
+// A call's result, the lambda capturing a pointer by value: 2 lines said, 8 bytes.
+static int32 OverCallResult() {
+	int64 said = 0;
+	int64* at = &said;
+	int64 bytes = 0;
+	for (const Core::String& line : Lines([at](Core::StringView line) -> void { *at += 1; })) bytes += line.ByteLength();
+	return (int32)(said * 100 + bytes);
+}
+
+// A member of a call's result (held by its address), the lambda capturing by reference.
+static int32 OverMemberOfCallResult() {
+	int32 visited = 0;
+	int32 sum = 0;
+	for (int32 line : Reported([&visited](int32 line) -> void { visited += line; }).lines) sum += line;
+	return visited * 100 + sum;
+}
+
+// An array (iterated by index, never by the protocol) with a default capture.
+static int32 OverArrayOfCallResult() {
+	int32 visited = 0;
+	int32 sum = 0;
+	for (int32 value : Reported([&](int32 line) -> void { visited += 1; }).fixed) sum += value;
+	return visited * 100 + sum;
+}
+
+// Through a pointer a call returns, with a reference loop variable; then a second loop with a lambda of its own.
+static int32 OverPointee() {
+	int32 visited = 0;
+	for (int32& line : Kept([&visited](int32 line) -> void { visited += line; })->lines) line += 1;
+	int32 again = 0;
+	int32 sum = 0;
+	for (int32 line : Kept([&again](int32 line) -> void { again += 1; })->lines) sum += line;
+	return visited * 10000 + again * 100 + sum;
+}
+
+// A template's body lowers once an instantiation: each gets a closure of its own.
+template<T> int64 Biased(T bias) {
+	int64 total = 0;
+	for (int32 line : Reported([&total, bias](int32 line) -> void { total += (int64)bias; }).lines) total += line;
+	return total;
+}
+
+int32 main() {
+	int32 failures = 0;
+	failures += OverCallResult() == 208 ? 0 : 1;
+	failures += OverMemberOfCallResult() == 1111 ? 0 : 1;
+	failures += OverArrayOfCallResult() == 209 ? 0 : 1;
+	failures += OverPointee() == 130213 ? 0 : 1;
+	failures += Biased<int32>(5) == 21 ? 0 : 1;
+	failures += Biased<int64>(100) == 211 ? 0 : 1;
+	return failures;
+}

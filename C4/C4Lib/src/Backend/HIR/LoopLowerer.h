@@ -22,8 +22,11 @@ namespace C4Compiler
 	private:
 		QueryResult<void> LowerForInit(const ForLoopNode* n, BlockNode* initBlock);
 		QueryResult<void> LowerSteps(const ForLoopNode* n, ForNode* node);
+		/// A range-for with its variable's type and its range, lowered once: a second lowering of the range would make
+		/// its temporaries and its lambdas' bodies again (BUG-513).
+		struct RangeLoop { const ForLoopNode* n; const Type* variableType; Value range; };
 		QueryResult<void> LowerRangeFor(const ForLoopNode* n, BlockNode* region);
-		QueryResult<void> LowerRangeForIterator(const ForLoopNode* n, BlockNode* region);
+		QueryResult<void> LowerRangeForIterator(const RangeLoop& loop, BlockNode* region);
 		QueryResult<void> LowerLoopBody(const ForLoopNode* n, BlockNode* body);
 		/// The range-for variable of one iteration: a copy of an lvalue element (a fresh one is relocated),
 		/// destroyed when the iteration ends.

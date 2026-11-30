@@ -238,6 +238,7 @@ namespace C4Compiler
 		auto range = expr.ResolveExpr(n->GetRangeExpression().Get());
 		if (!range.Ok()) return QueryResult<void>::Fail(range.error, range.message);
 
+		const RangeLoop loop{ n, vt.value, range.value };
 		const Type* baseType = TypeHandle::UnwrapToValue(range.value.type);
 		const Type* elemType = nullptr; size_t elemSize = 0; uint64 count = 0;
 		const InitListType* il = nullptr;
@@ -250,7 +251,7 @@ namespace C4Compiler
 			elemType = m_Ctx.queries().ElementOf(baseType);
 			if (!elemType) return QueryResult<void>::Fail(QueryError::NotAValue, "cannot range-for over this pointer");
 			// A pointer to an OBJECT is a handle to one object: it iterates through the protocol.
-			if (elemType->GetKind() == TypeKind::Object) return LowerRangeForIterator(n, region);
+			if (elemType->GetKind() == TypeKind::Object) return LowerRangeForIterator(loop, region);
 			elemSize = elemType->GetSize();
 		}
 		else if (baseType->GetKind() == TypeKind::InitList)
@@ -259,7 +260,7 @@ namespace C4Compiler
 			elemType = il->GetElementType(); elemSize = elemType ? elemType->GetSize() : 0;
 		}
 		else
-			return LowerRangeForIterator(n, region);
+			return LowerRangeForIterator(loop, region);
 
 		const Type* intT = ts->Builtin(TypeKind::Int64);
 		ForNode* node = m_Ctx.out->NewNode<ForNode>();
@@ -320,21 +321,15 @@ namespace C4Compiler
 		return QueryResult<void>::Success();
 	}
 
-	QueryResult<void> LoopLowerer::LowerRangeForIterator(const ForLoopNode* n, BlockNode* region)
+	QueryResult<void> LoopLowerer::LowerRangeForIterator(const RangeLoop& loop, BlockNode* region)
 	{
 		// for (Type v : range) over the iterator protocol:
 		//   it = range.begin(); end = range.end();
 		//   for (; it notequal end; it = increment(it)) { Type v = dereference(it); body }
 		// so `continue` runs the increment and `break` skips it. Every operator resolves through QueryOperator.
-		const auto* varTypeNode = dynamic_cast<const QualTypeNode*>(n->GetInitClause().Get());
-		if (!varTypeNode) return QueryResult<void>::Fail(QueryError::Unsupported, "range-for has no type clause");
-		auto vt = m_Ctx.queries().ResolveTypeCtx(*varTypeNode, m_Ctx.unitId, m_Ctx.scope);
-		if (!vt.Ok()) return QueryResult<void>::Fail(vt.error, vt.message);
-
-		ExprLowerer expr(m_Ctx);
-		auto range = expr.ResolveExpr(n->GetRangeExpression().Get());
-		if (!range.Ok()) return QueryResult<void>::Fail(range.error, range.message);
-		const Type* collType = TypeHandle::UnwrapToValue(range.value.type);
+		const ForLoopNode* n = loop.n;
+		const Value& range = loop.range;
+		const Type* collType = TypeHandle::UnwrapToValue(range.type);
 		// A pointer range is a handle to one object: the protocol operators are looked up on the pointee
 		// while the receiver stays the pointer (codegen derefs it, like `v->Begin()`).
 		const Type* opType = collType;
@@ -348,7 +343,7 @@ namespace C4Compiler
 
 		// begin / end are asked of the range itself, so a read-only range needs const ones (D-31).
 		const bool readOnlyRange = collType->GetKind() == TypeKind::Pointer ? static_cast<const PointerType*>(collType)->IsConstReferent()
-			: range.value.isLValue && IsReadOnly(m_Ctx, range.value.lvalue);
+			: range.isLValue && IsReadOnly(m_Ctx, range.lvalue);
 		auto protocolRecord = [&](const char* op, const Type* on, const Type* rhs, const FunctionRecord*& out) -> QueryResult<void> {
 			const bool onRange = Core::String(op) == "begin" || Core::String(op) == "end";
 			auto b = m_Ctx.queries().QueryOperator(op, on, rhs, m_Ctx.unitId, m_Ctx.enclosingType,
@@ -374,7 +369,7 @@ namespace C4Compiler
 
 		// The collection (`this` of begin/end), held once (an rvalue range in a per-loop hidden local); a pointer range
 		// uses *ptr as the receiver.
-		LValue rangeL = *HoldRange(range.value, node->initBlock).lvalue;
+		LValue rangeL = *HoldRange(range, node->initBlock).lvalue;
 		if (rangeL.type && rangeL.type->GetKind() == TypeKind::Pointer)
 		{
 			const LValue* slotLv = m_Ctx.NewLValue(rangeL);
@@ -413,7 +408,7 @@ namespace C4Compiler
 				LValue derefLv; derefLv.kind = LValue::Kind::Deref; derefLv.type = TypeHandle::UnwrapToValue(derefRetRaw); derefLv.addr = derefCall;
 				element = Value::L(m_Ctx.NewLValue(derefLv));
 			}
-			if (auto r = DeclareLoopVariable(n, vt.value, element, node->body); !r.Ok()) return r;
+			if (auto r = DeclareLoopVariable(n, loop.variableType, element, node->body); !r.Ok()) return r;
 			if (auto r = LowerLoopBody(n, node->body); !r.Ok()) return r;
 		}
 
