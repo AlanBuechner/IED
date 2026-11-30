@@ -48,8 +48,9 @@ namespace C4Compiler
 		QueryResult<Value> AssignTo(const AstNode* site, const AstNode* targetNode, const Value& value);
 		/// A braced initializer list `{e0, e1, ...}` lowered against a known target __init_list<T>:
 		/// each element is materialized (converted to T) and the result is an InitListNode of that
-		/// type. Codegen builds the {ptr, size} aggregate. Used by call arguments AND local decls.
-		QueryResult<Value> ResolveInitList(const BracedInitializerNode* n, const Type* target);
+		/// type. Codegen builds the {ptr, size} aggregate. Used by call arguments AND local decls. Elements
+		/// that need destruction end with the statement, or with `scope` when given (a declared list's).
+		QueryResult<Value> ResolveInitList(const BracedInitializerNode* n, const Type* target, BlockNode* scope = nullptr);
 		QueryResult<void> AppendInitListElements(const AstNode* entry, const Type* elemType, std::vector<const HIRNode*>& elements);
 		/// A braced list that initializes a value of type `target`: an __init_list, a construction of an object
 		/// type (`T{...}`), or an array.

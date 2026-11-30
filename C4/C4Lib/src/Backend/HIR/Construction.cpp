@@ -100,6 +100,7 @@ namespace C4Compiler
 				if (!element.Ok()) return Plan::Fail(element.error, element.message);
 				list->elements.push_back(element.value);
 			}
+			list->storage = Lifecycle(ctx).ListStorage(elemT, list->elements.size());
 			ConstructionPlan plan;
 			plan.create = create;
 			plan.args.push_back(list);

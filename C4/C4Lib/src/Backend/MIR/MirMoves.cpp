@@ -241,7 +241,7 @@ namespace C4Compiler
 					Exclusive(choice->thenExpr, choice->elseExpr);
 					return;
 				}
-				case HIRNode::Kind::InitList: All(static_cast<const InitListNode*>(n)->elements); return;
+				case HIRNode::Kind::InitList: Node(static_cast<const InitListNode*>(n)->storage); All(static_cast<const InitListNode*>(n)->elements); return;
 				case HIRNode::Kind::VectorBuild: All(static_cast<const VectorBuildNode*>(n)->elems); return;
 				case HIRNode::Kind::Sequence:
 					for (const HIRNode* step : static_cast<const SequenceNode*>(n)->steps)

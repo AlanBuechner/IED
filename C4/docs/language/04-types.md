@@ -379,6 +379,13 @@ maps to `std::initializer_list` across C++ interop. Bedrock gives it a public na
 (D-53). Each entry of the braced list initializes one element; a braced entry builds it
 (`__init_list<Pair> l = { { 1, 2 }, { 3, 4 } };`).
 
+The elements are objects of the statement the list is written in, as its temporaries are
+([06](06-lifecycle-and-operators.md)): a listed object is copied into its element (moved at its last use), and the
+elements are destroyed when the statement ends - after the call or the create that read them, so a container built
+from a list keeps its own copies only. A declared list's elements (`__init_list<T> l = { ... };`) live until its
+scope ends, so it is read there afterwards. A list kept longer (returned, stored in a field or a static) names
+elements that are gone, as a `std::initializer_list` does.
+
 ## 4.12 What C4 does not have
 
 | Feature | Status |

@@ -60,7 +60,7 @@ namespace C4Compiler
 					Node(choice->elseExpr);
 					return;
 				}
-				case HIRNode::Kind::InitList: Each(static_cast<const InitListNode*>(node)->elements); return;
+				case HIRNode::Kind::InitList: Node(static_cast<const InitListNode*>(node)->storage); Each(static_cast<const InitListNode*>(node)->elements); return;
 				case HIRNode::Kind::VectorBuild: Each(static_cast<const VectorBuildNode*>(node)->elems); return;
 				case HIRNode::Kind::Sequence:
 					for (const HIRNode* step : static_cast<const SequenceNode*>(node)->steps)

@@ -38,7 +38,7 @@ namespace C4Compiler
 		// An __init_list<T> is materialized as a {ptr, size} aggregate and stored whole.
 		if (t->GetKind() == TypeKind::InitList)
 		{
-			auto il = m_Ctx.Fail(site, ExprLowerer(m_Ctx).ResolveInitList(br, t));
+			auto il = m_Ctx.Fail(site, ExprLowerer(m_Ctx).ResolveInitList(br, t, region));
 			if (!il.Ok()) return QueryResult<void>::Fail(il.error, il.message);
 			region->stmts.push_back(m_Ctx.out->NewNode<ExprStmtNode>(m_Ctx.out->NewNode<StoreNode>(target, m_Ctx.LoadIfNeeded(il.value))));
 			return QueryResult<void>::Success();

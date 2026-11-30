@@ -129,6 +129,11 @@ namespace C4Compiler
 		/// exception between the two destroys it.
 		const HIRNode* Hold(const HIRNode* value, std::vector<const HIRNode*>& prelude);
 
+		/// Where a braced list's `count` elements live when they need destruction: the address of the first of a
+		/// `T[count]` the statement owns, or `scope` when given (a list variable's, which reads them until it ends).
+		/// Null when nothing has to destroy them.
+		const HIRNode* ListStorage(const Type* element, size_t count, BlockNode* scope = nullptr);
+
 	private:
 		static const ObjectType* AsObject(const Type* t);
 		static const ArrayType* AsArray(const Type* t);
@@ -143,7 +148,6 @@ namespace C4Compiler
 		const HIRNode* IndexConstant(uint64 index);
 		const LValue* ElementOf(const LValue* array, const HIRNode* index);
 		const FunctionRecord* Synthesized(const ObjectType* type, LifecycleOp op);
-		void DestroyTemporaries(std::vector<const HIRNode*>& steps, size_t mark);
 		void DestroyPartsNow(BlockNode* region, const LValue* object, const ObjectType* type); // fields reversed, then the base
 		bool PartsNeedDestroy(const ObjectType* type);
 

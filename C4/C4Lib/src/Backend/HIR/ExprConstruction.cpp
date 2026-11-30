@@ -212,7 +212,7 @@ namespace C4Compiler
 		return ResolveConstruct(site, obj, args.value, true);
 	}
 
-	QueryResult<Value> ExprLowerer::ResolveInitList(const BracedInitializerNode* n, const Type* target)
+	QueryResult<Value> ExprLowerer::ResolveInitList(const BracedInitializerNode* n, const Type* target, BlockNode* scope)
 	{
 		if (!target)
 			return QueryResult<Value>::Fail(QueryError::NotAValue, "braced initializer list has no __init_list<T> parameter to bind to");
@@ -236,6 +236,7 @@ namespace C4Compiler
 			auto added = AppendInitListElements(e.m_Value.Get(), elemType, node->elements);
 			if (!added.Ok()) return QueryResult<Value>::Fail(added.error, added.message);
 		}
+		node->storage = Lifecycle(m_Ctx).ListStorage(elemType, node->elements.size(), scope);
 		return Value::R(node, ilType); // ilType == target unless the param was __init_list<T>* (const-ref FFI form)
 	}
 

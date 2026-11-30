@@ -303,21 +303,14 @@ namespace C4Compiler
 
 	void Lifecycle::EndTemporaries(BlockNode* region, size_t mark)
 	{
-		std::vector<const HIRNode*> steps;
-		DestroyTemporaries(steps, mark);
-		for (const HIRNode* step : steps) region->stmts.push_back(m_Ctx.out->NewNode<ExprStmtNode>(step));
-	}
-
-	void Lifecycle::DestroyTemporaries(std::vector<const HIRNode*>& steps, size_t mark)
-	{
-		// Last created, first destroyed.
+		// Last created, first destroyed; zeroed after, as the statement they are part of ends them again.
 		for (size_t i = m_Ctx.pendingTemporaries.size(); i-- > mark;)
 		{
 			const auto& temp = m_Ctx.pendingTemporaries[i];
 			LValue lv; lv.kind = LValue::Kind::Slot; lv.type = temp.type; lv.slot = temp.slot;
 			const LValue* object = m_Ctx.NewLValue(lv);
-			if (const HIRNode* call = DestroyCall(object)) steps.push_back(call);
-			steps.push_back(m_Ctx.out->NewNode<StoreNode>(object, m_Ctx.out->NewNode<ConstantNode>(temp.type, ConstantValue())));
+			DestroyNow(region, object);
+			region->stmts.push_back(m_Ctx.out->NewNode<ExprStmtNode>(m_Ctx.out->NewNode<StoreNode>(object, m_Ctx.out->NewNode<ConstantNode>(temp.type, ConstantValue()))));
 		}
 	}
 
@@ -445,6 +438,21 @@ namespace C4Compiler
 		prelude.push_back(m_Ctx.out->NewNode<StoreNode>(slot, value));
 		if (owned) return Take(slot);
 		return m_Ctx.out->NewNode<LoadNode>(t, slot);
+	}
+
+	const HIRNode* Lifecycle::ListStorage(const Type* element, size_t count, BlockNode* scope)
+	{
+		if (count == 0 || !LifecycleFacts::NeedsDestroy(m_Ctx.queries(), element)) return nullptr;
+		const Type* array = m_Ctx.queries().TypeStore()->Array(element, count);
+		LValue lv; lv.kind = LValue::Kind::Slot; lv.type = array; lv.slot = m_Ctx.AllocSlot(array, "__list", SlotClass::Temp);
+		const LValue* elements = m_Ctx.NewLValue(lv);
+		if (scope)
+		{
+			scope->stmts.push_back(m_Ctx.out->NewNode<LocalDeclNode>(lv.slot, array, nullptr));
+			ScheduleDestroy(scope, elements);
+		}
+		else m_Ctx.pendingTemporaries.push_back({ lv.slot, array });
+		return m_Ctx.out->NewNode<AddressOfNode>(m_Ctx.queries().TypeStore()->Pointer(element), ElementOf(elements, IndexConstant(0)));
 	}
 
 	void Lifecycle::CopyBase(BlockNode* root, const ObjectType* type, const LValue* other)

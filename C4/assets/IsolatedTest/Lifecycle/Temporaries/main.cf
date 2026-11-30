@@ -21,6 +21,15 @@ class Probe {
 
 int32 Id(const Probe& p) { return p.id; }
 
+Probe[2] Pair(int32* counter) {
+	Probe[2] made;
+	made[0] = Probe(counter, 0);
+	made[1] = Probe(counter, 3);
+	return made;
+}
+
+int32 LastId(const Probe[2]& pair) { return pair[1].id; }
+
 int32 main() {
 	int32 live = 0;
 	int32 v = Probe(&live, 3).id;
@@ -40,6 +49,13 @@ int32 main() {
 		if (live > peak) peak = live;
 	}
 	Check(peak == 0 && live == 0, "for-loop init, condition and step temporaries are destroyed as each is computed");
+	Check(LastId(Pair(&live)) == 3 && live == 2, "an array temporary lives through its statement");
+	Check(live == 0, "an array temporary's elements are destroyed at the end of the statement");
+	// BUG-515: the init's array temporary was zeroed without its elements being destroyed.
+	for (int32 i = LastId(Pair(&live)); i < 5; i = i + 1) {
+		if (live > peak) peak = live;
+	}
+	Check(peak == 0 && live == 0, "a for-loop init's array temporary is destroyed, element by element, before the loop runs");
 	int32 j = 0;
 	do { if (live > peak) peak = live; j = j + 1; } while (j < Probe(&live, 2).id);
 	Check(j == 2 && peak == 0 && live == 0, "a do-while condition's temporary is destroyed before the next pass");

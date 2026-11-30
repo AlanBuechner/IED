@@ -91,7 +91,7 @@ namespace C4Compiler
 				Node(ternary.elseExpr);
 				return;
 			}
-			case HIRNode::Kind::InitList: Each(As<InitListNode>(node).elements); return;
+			case HIRNode::Kind::InitList: Node(As<InitListNode>(node).storage); Each(As<InitListNode>(node).elements); return;
 			case HIRNode::Kind::VectorBuild: Each(As<VectorBuildNode>(node).elems); return;
 			case HIRNode::Kind::Sequence: Each(As<SequenceNode>(node).steps); return;
 			case HIRNode::Kind::DynamicCast: Node(As<DynamicCastNode>(node).operand); return;

@@ -182,7 +182,9 @@ subsystem in `Backend/HIR/`; every other lowerer calls it instead of storing obj
   moves the statement's nodes into a block that zeroes each temporary first and destroys it at the end
   (cleanups the statement registers for the enclosing scope stay outside), and
   `StmtLowerer::FullExpression` ends the temporaries of a condition or loop step right after it is
-  computed (`Lifecycle::EndFullExpression`: destroy, then zero).
+  computed (`Lifecycle::EndFullExpression`: destroy, then zero). A braced list's elements that need destruction
+  are one such temporary, a `T[N]` (`Lifecycle::ListStorage`, the `InitListNode`'s `storage`: the address codegen
+  fills instead of an array of its own); a declared `__init_list<T>` variable's belong to its scope instead.
 - **Exception safety.** `Lifecycle::PartsGuard` / `FillGuard` wrap a create, a copy or an initializer-list
   fill in a block with an `exceptionalOnly` defer that destroys the parts built so far.
 

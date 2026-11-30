@@ -21,6 +21,19 @@ int32 InitListPairs(Core::InitList<InitListPair> pairs) {
 	return total;
 }
 
+// Counts itself in `live` while it is alive, as a reference-counted handle counts its resource's references.
+class InitListCounted {
+	[operator("create")] public void Init() {}
+	[operator("create")] public void Init(int32* live) { m_Live = live; *m_Live += 1; }
+	[operator("copy")] public void CopyFrom(const InitListCounted& other) { m_Live = other.m_Live; if (m_Live != null) *m_Live += 1; }
+	[operator("delete")] public void Destroy() { if (m_Live != null) *m_Live -= 1; m_Live = null; }
+	[operator("hash")] public uint64 Hash() const { return 1; }
+	[operator("==")] public bool Equals(const InitListCounted& other) const { return m_Live == other.m_Live; }
+	private int32* m_Live;
+}
+
+int64 InitListCount(const Core::Array<InitListCounted>& items) { return items.Count(); }
+
 [test("core.initlist")]
 class InitListTests {
 	[test("braced_argument")]
@@ -46,5 +59,32 @@ class InitListTests {
 		assert_eq(6, heap->Back(), "new with braces");
 		Core::Array<Core::String> words = { Core::String("a"), Core::String("b") };
 		assert_se("b", words[1].CStr(), "elements that own memory are copied in");
+	}
+
+	// BUG-514: the list's own elements were never destroyed, so each container built from one leaked a copy of each.
+	[test("containers_leave_no_element_behind")]
+	public static void TestContainersLeaveNoElementBehind() {
+		int32 live = 0;
+		{
+			InitListCounted one = InitListCounted(&live);
+			{
+				Core::Array<InitListCounted> array = { one, one };
+				assert_eq(3, live, "an Array holds its two copies and the list's are gone");
+				Core::List<InitListCounted> list = { one, InitListCounted(&live) };
+				assert_eq(5, live, "a List's");
+				Core::HashSet<InitListCounted> set = { one };
+				assert_eq(6, live, "a HashSet's");
+				array = { one };
+				assert_eq(5, live, "an Array assigned a list");
+				assert_eq((int64)2, InitListCount({ one, one }), "a list as a const Array& argument");
+				assert_eq(5, live, "...leaves nothing after its statement");
+				Core::Array<InitListCounted>* heap = new Core::Array<InitListCounted>{ one };
+				assert_eq(6, live, "new with braces");
+				delete heap;
+			}
+			assert_eq(1, live, "the containers' elements go with them");
+			assert_true(one == one, "the listed object is read after its lists, so none of them took it");
+		}
+		assert_eq(0, live, "nothing is left alive");
 	}
 }

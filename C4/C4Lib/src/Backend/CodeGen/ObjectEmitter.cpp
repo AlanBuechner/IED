@@ -219,14 +219,15 @@ namespace C4Compiler
 
 	llvm::Value* ObjectEmitter::EmitInitList(const InitListNode* n)
 	{
-		// The elements go to a temporary array in this frame (valid for the call that receives the list and
-		// for any later range-for over a stored copy); the value is the { const T* data, uint64 size } aggregate.
+		// The elements go to the list's storage, or to a temporary array in this frame when nothing destroys them
+		// (valid for the call that receives the list and for any later range-for over a stored copy); the value is
+		// the { const T* data, uint64 size } aggregate.
 		auto& B = m_Ctx.builder();
 		llvm::LLVMContext& ctx = m_Ctx.mctx().context();
 		ModuleContext& mc = m_Ctx.mctx();
 		const Type* elemType = static_cast<const InitListType*>(n->type)->GetElementType();
 		llvm::Type* elemTy = mc.Storage(elemType);
-		llvm::Value* arr = m_Ctx.EntryAlloca(llvm::ArrayType::get(elemTy, n->elements.size()), "inittmp");
+		llvm::Value* arr = n->storage ? m_Expr.Emit(n->storage) : m_Ctx.EntryAlloca(llvm::ArrayType::get(elemTy, n->elements.size()), "inittmp");
 		for (size_t i = 0; i < n->elements.size(); ++i)
 		{
 			llvm::Value* slotAddr = B.CreateInBoundsGEP(elemTy, arr, llvm::ConstantInt::get(llvm::Type::getInt64Ty(ctx), i));

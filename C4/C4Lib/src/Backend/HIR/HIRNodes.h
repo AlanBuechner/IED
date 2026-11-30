@@ -538,6 +538,9 @@ namespace C4Compiler
 		// elements and builds the 16-byte { const T* begin, size_type size } aggregate (the model's
 		// std::initializer_list ABI). Empty `{}` yields zero elements.
 		std::vector<const HIRNode*> elements;
+		// Elements that need destruction are owned: the address of the first of a `T[N]` slot the statement (or the
+		// list variable's scope) destroys (Lifecycle::ListStorage). Null: codegen's own array, never destroyed.
+		const HIRNode* storage = nullptr;
 		InitListNode(const Type* t) : HIRNode(Kind::InitList, t) {}
 	};
 

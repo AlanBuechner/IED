@@ -1,0 +1,184 @@
+// The elements of a braced list that builds an __init_list<T> are objects of their statement: each is destroyed when
+// it ends, a declared list's when its scope does (BUG-514: nothing destroyed them, so every list leaked its elements).
+int32 g_failures = 0;
+
+void Check(bool ok, const char* what) {
+	if (!ok) { printf("FAIL %s\n", what); g_failures++; }
+}
+class Probe {
+	public int32* live;
+	public int32 id;
+	[operator("create")] public void Init() {}
+	[operator("create")] public void Init(int32* counter, int32 i) { live = counter; id = i; *live = *live + 1; }
+	[operator("copy")] public void CopyFrom(const Probe& other) {
+		live = other.live; id = other.id;
+		if (live) *live = *live + 1;
+	}
+	[operator("delete")] public void Delete() {
+		if (live) *live = *live - 1;
+		live = null;
+	}
+}
+
+int32 g_peak = 0;
+
+// The ids' sum; g_peak is how many probes were alive while the callee held the list.
+int32 Sum(__init_list<Probe> list) {
+	int32 total = 0;
+	for (const Probe& p : list) {
+		total = total + p.id;
+		if (p.live && *p.live > g_peak) g_peak = *p.live;
+	}
+	return total;
+}
+
+// Constructed from a braced list, keeping copies of its elements as a container does.
+class Bag {
+	public Probe[4] items;
+	public int32 count;
+	[operator("create")] public void Init(__init_list<Probe> list) {
+		for (const Probe& p : list) { items[count] = p; count = count + 1; }
+	}
+	public int32 Total() const {
+		int32 total = 0;
+		for (int32 i = 0; i < count; i = i + 1) total = total + items[i].id;
+		return total;
+	}
+}
+
+int32 Fail() { throw 7; return 0; }
+Probe Failing() { Fail(); return Probe(null, 0); }
+
+int32 ReturnedSum(int32* live) {
+	Probe a = Probe(live, 20);
+	return Sum({ a, Probe(live, 22) });
+}
+
+int32 g_globalLive = 0;
+Bag g_Bag = { Probe(&g_globalLive, 3), Probe(&g_globalLive, 4) };
+
+class Keeper {
+	public Bag bag = { Probe(&g_globalLive, 30) };
+}
+
+void Arguments(int32* live) {
+	Probe a = Probe(live, 1);
+	Probe b = Probe(live, 2);
+	g_peak = 0;
+	int32 total = Sum({ a, b });
+	Check(total == 3 && g_peak == 4, "the callee reads copies of the listed objects");
+	Check(*live == 2, "a list of two objects leaves the two when its statement ends");
+	total = Sum({ Probe(live, 5), Probe(live, 6) });
+	Check(total == 11 && *live == 2, "a list of two temporaries leaves nothing");
+	total = Sum({ { live, 8 }, a });
+	Check(total == 9 && *live == 2, "a braced element builds an object the statement destroys");
+	total = Sum({});
+	Check(total == 0 && *live == 2, "an empty list");
+	total = Sum({ a }) + Sum({ b, a });
+	Check(total == 4 && *live == 2, "two lists in one statement");
+	Check(a.id == 1 && b.id == 2, "the listed objects are still alive");
+}
+
+void Construction(int32* live) {
+	Probe a = Probe(live, 1);
+	{
+		Bag bag = { a, Probe(live, 2) };
+		Check(bag.Total() == 3 && *live == 3, "an object built from a list keeps its own copies, and the list's are gone");
+		Bag other = Bag{ a };
+		Check(other.Total() == 1 && *live == 4, "T{...} as an expression");
+		Bag* made = new Bag{ a, a };
+		Check(made->Total() == 2 && *live == 6, "new T{...}");
+		delete made;
+		bag = { Probe(live, 9) };
+		Check(bag.Total() == 9 && *live == 3, "a list assigned");
+	}
+	Check(*live == 1, "the objects built from lists are destroyed with their scope");
+	Check(a.id == 1, "the listed object is still alive");
+}
+
+void LastUse(int32* live) {
+	{
+		Probe c = Probe(live, 7);
+		Check(Sum({ c }) == 7, "a local's last use in a list");
+	}
+	Check(*live == 0, "a local listed at its last use is destroyed once");
+}
+
+void DeclaredList(int32* live) {
+	Probe a = Probe(live, 1);
+	{
+		__init_list<Probe> list = { a, Probe(live, 4) };
+		Check(*live == 3, "a declared list's elements live on after its statement");
+		int32 total = 0;
+		for (const Probe& p : list) total = total + p.id;
+		Check(total == 5 && list[1].id == 4, "a declared list is read later in its scope");
+		Check(Sum(list) == 5 && *live == 3, "a declared list passed on");
+	}
+	Check(*live == 1, "a declared list's elements are destroyed with its scope");
+	Check(a.id == 1, "the listed object is still alive");
+}
+
+void Loops(int32* live) {
+	Probe a = Probe(live, 1);
+	int32 total = 0;
+	for (int32 i = 0; i < 3; i = i + 1) {
+		total = total + Sum({ a, Probe(live, i) });
+		Check(*live == 1, "each pass of a loop destroys its list's elements");
+		__init_list<Probe> kept = { Probe(live, 10) };
+		Check(*live == 2 && kept[0].id == 10, "a list declared in a loop's body");
+	}
+	Check(total == 6 && *live == 1, "nothing is left of a loop's lists");
+	for (Bag bag = { a, a }; bag.count < 3; bag.count = bag.count + 1) Check(*live == 3, "a for-loop's variable built from a list");
+	Check(*live == 1, "a for-loop's variable built from a list is destroyed after the loop");
+	int32 passes = 0;
+	while (Sum({ Probe(live, passes) }) < 2) passes = passes + 1;
+	Check(passes == 2 && *live == 1, "a condition's list is destroyed as it is computed");
+	Check(a.id == 1, "the listed object is still alive");
+}
+
+void Branches(int32* live, bool taken) {
+	Probe a = Probe(live, 1);
+	int32 total = taken ? Sum({ a, Probe(live, 2) }) : 0;
+	Check(total == (taken ? 3 : 0) && *live == 1, "a list in one arm of a conditional");
+	if (taken && Sum({ a }) == 1) total = total + 1;
+	Check(*live == 1, "a list behind a short circuit");
+	Check(a.id == 1, "the listed object is still alive");
+}
+
+void Exceptions(int32* live) {
+	Probe a = Probe(live, 1);
+	bool caught = false;
+	try { Sum({ a, Probe(live, 2), Failing() }); } catch (int32 e) { caught = e == 7; }
+	Check(caught && *live == 1, "an element that throws destroys the elements before it");
+	caught = false;
+	try { Bag bag = { a, Failing() }; } catch (int32 e) { caught = true; }
+	Check(caught && *live == 1, "a construction whose list throws leaves nothing");
+	Check(a.id == 1, "the listed object is still alive");
+}
+
+int32 main() {
+	Check(g_Bag.Total() == 7 && g_globalLive == 2, "a global built from a list keeps its copies alone");
+	{
+		Keeper keeper;
+		Check(keeper.bag.Total() == 30 && g_globalLive == 3, "a field's initializer list is destroyed once the field is built");
+	}
+	Check(g_globalLive == 2, "the field built from a list is destroyed with its object");
+	int32 live = 0;
+	Arguments(&live);
+	Check(live == 0, "after the argument lists");
+	Construction(&live);
+	Check(live == 0, "after the constructions");
+	LastUse(&live);
+	DeclaredList(&live);
+	Check(live == 0, "after the declared list");
+	Loops(&live);
+	Check(live == 0, "after the loops");
+	Branches(&live, true);
+	Branches(&live, false);
+	Check(live == 0, "after the branches");
+	Exceptions(&live);
+	Check(live == 0, "after the exceptions");
+	int32 returned = ReturnedSum(&live);
+	Check(returned == 42 && live == 0, "a list in a return statement");
+	return g_failures;
+}
