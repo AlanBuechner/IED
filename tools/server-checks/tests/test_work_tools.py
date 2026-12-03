@@ -50,6 +50,18 @@ static void Waits() {
 }
 """
 
+# A program that stays open until it is stopped, as an editor or a game does.
+OPEN_MAIN_CF = """include "bedrock.ch"
+
+int32 main() {
+	printf("open\\n");
+	Threading::Thread::Sleep((int64)600 * 1000000000);
+	return 0;
+}
+"""
+
+ACTIVE = ("queued", "running")
+
 DEMO_PLUGIN = {"manifestVersion": 1, "id": "demo-docs", "name": "Demo docs", "version": "1.0.0", "ied": {"api": "^1"}, "runtime": {"kind": "declarative"},
 	"contributes": {"aiDocs": [{"id": "demo", "title": "Demo library reference", "folder": "docs"}],
 		"aiHints": [{"match": "type not found: auto", "hint": "write the type; there is no auto"}]}}
@@ -140,6 +152,39 @@ class WorkToolTests(CodeToolCase):
 		end = (await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=60))[-1]["data"]
 		self.assertEqual("user_cancelled", end["stop"])
 		self.assertLess(time.time() - stopped, 20, "a stop reaches a running task (it waited for the task's end before)")
+
+	async def runs_of_run(self):
+		return {r["runId"]: r for r in (await self.client.request("task.runs", {"wsId": "w1"}))["runs"] if r["task"] == "run"}
+
+	async def test_a_running_program_is_left_open(self):
+		# Owner, 2026-12-02: agents closed the game and started it again for every look. The toolbar's Run restarts, so build_run
+		# refuses to start it again while it runs, unless restart; leave_running starts it and answers at once.
+		await self.client.request("settings.set", {"tier": "app", "key": "nuke.command", "value": os.path.join(REPO, "bin", "nuke.cmd")})
+		write(os.path.join(self.repo, "src", "main.cf"), OPEN_MAIN_CF)
+		results = await self.results(
+			("l1", "build_run", {"task": "run", "leave_running": True}),
+			("r1", "build_run", {"task": "run"}),
+			("l2", "build_run", {"task": "run", "leave_running": True}), permission="auto")
+		self.assertIn("runs on after this call", results["l1"], results["l1"])
+		self.assertIn("is running already", results["r1"], results["r1"])
+		self.assertIn("restart: true", results["r1"], "how to stop it when it must")
+		self.assertIn("left as it is", results["l2"], results["l2"])
+		runs = await self.runs_of_run()
+		going = [r for r in runs.values() if r["status"] in ACTIVE]
+		self.assertEqual(1, len(going), "one run, going on after the turn: " + json.dumps(runs))
+		first = going[0]["runId"]
+		results = await self.results(("x1", "build_run", {"task": "run", "leave_running": True, "restart": True}), permission="auto")
+		self.assertIn("started (run", results["x1"], results["x1"])
+		deadline = time.time() + 60
+		runs = await self.runs_of_run()
+		while runs[first]["status"] in ACTIVE and time.time() < deadline:
+			await asyncio.sleep(0.5)
+			runs = await self.runs_of_run()
+		self.assertEqual("cancelled", runs[first]["status"], "restart stopped the one going on: " + json.dumps(runs))
+		going = [r for r in runs.values() if r["status"] in ACTIVE]
+		self.assertEqual(1, len(going), "and the new one goes on: " + json.dumps(runs))
+		for run in going:
+			await self.client.request("task.cancel", {"runId": run["runId"]})
 
 	async def test_errors_with_their_source_lines_and_hints(self):
 		await self.client.request("settings.set", {"tier": "app", "key": "nuke.command", "value": os.path.join(REPO, "bin", "nuke.cmd")})
