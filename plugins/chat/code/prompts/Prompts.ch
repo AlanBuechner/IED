@@ -35,8 +35,9 @@ namespace Ai
 		public Core::String Note(const char* name, const Core::Array<Core::String>& values) const;
 		public Core::String Note(const char* name) const;
 		// `text`, a message `sent` while a turn ran, as that turn reads it: the owner's under the note "steering", another
-		// chat's under "steering_chat" - it is not the owner's, and the count of chats messaging each other goes on.
-		public Core::String Steering(const OwnerMessage& sent, const Core::String& text) const;
+		// chat's under "steering_chat" - it is not the owner's, and `chain` says where the count of chats messaging each other
+		// stands now (TurnChainNote).
+		public Core::String Steering(const OwnerMessage& sent, const Core::String& text, const Core::String& chain) const;
 		// The section `name` of compaction.md (Compaction.ch: the summarizer's system message, its request, the block
 		// requests send for a summary) with each {key} replaced in one pass, so a value that holds a {key} of its own -
 		// a summary quoting a placeholder - stays as it is.

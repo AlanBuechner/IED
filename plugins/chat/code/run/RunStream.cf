@@ -1,6 +1,7 @@
 include "api/Plugin.ch"
 include "Run.ch"
 include "aitools/Images.ch"
+include "aitools/ChatTools.ch"
 include "context/Superseded.ch"
 include "context/Compaction.ch"
 include "Effort.ch"
@@ -294,18 +295,21 @@ namespace Ai
 	// Taken under the lock, their mentions read without it; a turn stopped meanwhile leaves them for End to queue.
 	void TurnRun::DeliverMessages(bool inResult) {
 		Core::Array<OwnerMessage*> arrived;
+		int64 turnHops = 0;
 		{
 			IED::HostLock guard(*m_Context);
 			if (m_Run->m_Cancelled || m_Chat->m_Pending.IsEmpty()) return;
 			arrived = m_Chat->m_Pending;
 			m_Chat->m_Pending.Clear();
+			turnHops = m_Turn->m_Hops;
 		}
+		const Core::String chain = TurnChainNote(turnHops);
 		Core::Array<ModelMessage*> messages;
 		for (OwnerMessage* sent : arrived) {
 			ModelMessage* message = new ModelMessage();
 			message->m_Role = Core::String("user");
 			message->m_Content = ModelText(m_Chat, *sent) + MessageExtras(sent->m_Mentions, sent->m_Attachments, message->m_Images).View();
-			if (inResult) message->m_Content = m_Chats->m_Prompts.Steering(*sent, message->m_Content);
+			if (inResult) message->m_Content = m_Chats->m_Prompts.Steering(*sent, message->m_Content, chain);
 			messages.Push(message);
 		}
 		IED::HostLock guard(*m_Context);

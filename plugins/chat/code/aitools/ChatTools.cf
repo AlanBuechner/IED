@@ -63,6 +63,24 @@ namespace Ai
 		return out.ToString();
 	}
 
+	Core::String TurnChainNote(int64 turnHops) {
+		Core::StringBuilder out;
+		out.Append("chats have now messaged each other ");
+		out.AppendInt(turnHops);
+		out.Append(" of at most ");
+		out.AppendInt(c_ChatHopsMost);
+		out.Append(" times in a row: ");
+		if (CanAnswer(turnHops)) {
+			const int64 left = c_ChatHopsMost - turnHops;
+			out.Append("this turn can send other chats ");
+			out.AppendInt(left);
+			out.Append(left == 1 ? " more message" : " more messages");
+		}
+		else out.Append("this turn can message no other chat, only send a reply it owes - say the rest in your answer");
+		out.Append(" (the owner's next message starts the count again)");
+		return out.ToString();
+	}
+
 	Core::String TooDeep() {
 		Core::StringBuilder out;
 		out.Append("chats have messaged each other ");

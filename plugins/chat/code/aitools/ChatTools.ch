@@ -24,6 +24,10 @@ namespace Ai
 	// What the sender of a message `hops` long is told of it (chat_send, chat_create): ChainNote, and when it is the chain's last,
 	// that the other chat cannot message this one back - so a hand-off that asks to be told when it is done is not left waiting.
 	Core::String SentNote(int64 hops);
+	// Where a running turn stands once another chat's message (a reply too) reached it with its count `turnHops`: how many more
+	// messages it can send other chats, or that it can send none but a reply it owes - told with the message, so a chat does not
+	// learn it from a refused chat_send.
+	Core::String TurnChainNote(int64 turnHops);
 	// Why chat_send and chat_create refuse a message past c_ChatHopsMost, and that only the owner's next message - not a
 	// note IED adds to the turn - starts the count again.
 	Core::String TooDeep();
