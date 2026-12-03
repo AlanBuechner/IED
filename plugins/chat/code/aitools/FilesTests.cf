@@ -161,6 +161,8 @@ class FileToolTests {
 		const Core::String hint = Ai::LinkHint(ws, Core::StringView("@InputLayer/src"));
 		assert_true(hint.View().Contains(Core::StringView("@InputLayers")), "one named like it, which is what the path meant");
 		assert_true(Ai::LinkHint(ws, Core::StringView("@Physics")).View().Contains(Core::StringView("links: @InputLayers")), "another link: the ones there are");
+		assert_true(Ai::LinkHint(ws, Core::StringView("@Physics")).View().Contains(Core::StringView("linked just now")), "a link the solution lacks may be one made a moment ago: project_list says when IED has it");
+		assert_true(!Ai::LinkHint(ws, Core::StringView("@InputLayers/src/Nohere")).View().Contains(Core::StringView("linked just now")), "not for a link it has");
 
 		// A path whose link the solution has but which holds nothing there: where to look inside that link, not the workspace.
 		const Core::String missed = Ai::MissingPathHint(ws, Core::StringView("@InputLayers/src/Nohere"), FS::Path((root / "Game").View()), Core::StringView(""));

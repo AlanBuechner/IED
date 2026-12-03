@@ -368,6 +368,10 @@ namespace Ai
 		out.Append("; the solution links:");
 		for (int64 i = 0; i < links.Count() && i < c_LinkNamesShown; ++i) { out.Append(" "); out.Append(links[i].View()); }
 		if (links.Count() > c_LinkNamesShown) out.Append(" ...");
+		bool known = false;
+		for (const IED::Project& each : ws.m_Projects) known = known || each.m_Link.View() == wanted.View();
+		// A package added a moment ago (a new dependency, nuke init --ied) is linked once IED reads the rewritten solution again.
+		if (!known) out.Append("; a project linked just now is known once IED reads the solution again: project_list shows when it has");
 		return out.ToString();
 	}
 
