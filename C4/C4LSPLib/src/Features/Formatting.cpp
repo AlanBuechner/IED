@@ -445,8 +445,9 @@ namespace C4LSP::Features
 				return builtIn.count(text.substr(tokens[i - 1].start, tokens[i - 1].end - tokens[i - 1].start)) > 0;
 			}
 
-			// `) -> T {`: a lambda's return type, spaced on both sides. Member access never reaches a `{` through
-			// type tokens alone (`f()->x) {` meets the `)` first), so it stays glued.
+			// `) -> T {`: a lambda's return type, spaced on both sides - a list's too (`) -> [bool, Core::String] {`, BUG-516).
+			// Member access never reaches a `{` through type tokens alone (`f()->x) {` and `f()->a[i]) {` meet a `)` or a
+			// number first), so it stays glued.
 			bool IsReturnTypeArrow(size_t i) const
 			{
 				if (tokens[i].type != TokenType::Arrow || i == 0 || tokens[i - 1].type != TokenType::CloseParen)
@@ -458,6 +459,7 @@ namespace C4LSP::Features
 					case TokenType::OpenCurl: return j > i + 1;
 					case TokenType::Identifier: case TokenType::DoubleColon: case TokenType::Star: case TokenType::Ampersand:
 					case TokenType::Less: case TokenType::Greater: case TokenType::Comma: case TokenType::Const:
+					case TokenType::OpenBracket: case TokenType::CloseBracket:
 						continue;
 					default:
 						return false;

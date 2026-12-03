@@ -291,13 +291,17 @@ namespace Testing
 		std::string text = "void Run() {\n";
 		text += "\twalk.Run([files](Core::StringView path) -> bool { return true; });\n";
 		text += "\tauto f = [](int32 a)->Core::Array<int32>* { return nullptr; };\n";
-		text += "\tif (Get()->ok) { p->Next(); }\n}\n";
+		text += "\tauto g = [](int32 a) -> [bool, Core::String] { return [true, Core::String()]; };\n";
+		text += "\tif (Get()->ok) { p->Next(); }\n";
+		text += "\tif (Get()->items[i]) { p->Next(); }\n}\n";
 		auto edits = Features::Formatting::Format(text, { 4, false });
 		std::string out = Apply(text, edits);
 
 		TEST_ASSERT(Contains(out, "(Core::StringView path) -> bool {"));      // kept
 		TEST_ASSERT(Contains(out, "(int32 a) -> Core::Array<int32>* {"));     // spaced
+		TEST_ASSERT(Contains(out, "(int32 a) -> [bool, Core::String] {"));    // a list's kept (BUG-516)
 		TEST_ASSERT(Contains(out, "if (Get()->ok) { p->Next(); }"));           // member access stays glued
+		TEST_ASSERT(Contains(out, "if (Get()->items[i]) { p->Next(); }"));    // indexed too
 		TEST_PASSED();
 	}
 
