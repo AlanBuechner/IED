@@ -85,6 +85,10 @@ namespace Ai
 	ToolCommand ShellCommandOf(const ToolInvocation& call, int64 defaultSeconds, int64 mostSeconds);
 	// build_run: the task to its end, its errors and warnings as path:line; *call.cancelled stops it.
 	ToolOutcome BuildRun(const ToolInvocation& call);
+	// What build_run answers before it runs the task to its end or in the background (`answered`): a run of the task going
+	// on already - left as it is for leave_running, refused when starting again would stop it (the toolbar's Run restarts)
+	// unless restart -, or leave_running's start, the run left to the workspace.
+	ToolOutcome BuildRunFirst(const ToolInvocation& call, bool& answered);
 	// "path:line:col: severity: message" for each error and warning in a diag snapshot's files (docs/10), the paths
 	// starting with `under` (empty: all), at most `most`; `errors` and `warnings` count them all.
 	Core::String ProblemLines(const Serialization::DomNode& files, Core::StringView under, bool errorsOnly, int64 most, int64& errors, int64& warnings);

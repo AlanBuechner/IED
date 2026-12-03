@@ -15,6 +15,7 @@ namespace Mcp
 	const int64 c_QuickExitMs = 60000;          // an exit this soon after its start counts toward giving up
 	const int64 c_MostQuickExits = 5;
 	const int64 c_MostRestartDelayMs = 30000;
+	const int64 c_FailedUrlRetryMs = 15000;     // a URL server's program (an editor) may have opened since it failed
 	const int64 c_EnsureMostWaitMs = 30000;
 	const int64 c_ListPagesMost = 50;
 	const int64 c_LogLinesKept = 40;
@@ -80,6 +81,7 @@ namespace Mcp
 		public int64 m_StartedMs;
 		public int64 m_LastUsedMs;
 		public int64 m_StartByMs;            // a start under way gives up then
+		public int64 m_FailedMs;             // when it last failed
 		public int64 m_Generation;           // bumped by each start and stop: an old connection's end is not the new one's
 		public int64 m_Calls;                // calls running now
 	}
@@ -193,6 +195,9 @@ namespace Mcp
 	Core::Array<McpResource*> ReadResourcesPage(const Serialization::DomNode& result, Core::String& cursor);
 	// The delay before the restart after `exits` exits in a row: 1, 2, 4, 8, 16 s, then 30 s.
 	int64 RestartDelayMs(int64 exits);
+	// Whether a turn's mcp.ensure starts a server whose tools are not known yet: a stopped one, or one reached by URL that
+	// failed c_FailedUrlRetryMs ago or longer - a program that serves MCP while it runs (an editor) may have opened since.
+	bool EnsureStarts(ServerState state, bool http, int64 failedMs, int64 nowMs);
 	// A tool's inputSchema as the chat's validator can load it and a model takes it: the server's less the keywords Bedrock's
 	// validator does not know (unevaluatedProperties, $dynamicRef, ...; named in `note`), or {"type":"object"} with `note`.
 	Core::String UsableSchema(const Serialization::DomNode& schema, Core::String& note);

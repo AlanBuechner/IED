@@ -50,6 +50,28 @@ namespace IED
 		return Core::String();
 	}
 
+	ActiveRun FindActiveRun(const Workspace& ws, Core::StringView project, Core::StringView key, Core::StringView slot, Core::String& problem) {
+		ActiveRun active;
+		Ied::CodeInstance* instance = Ied::ApiCaller(problem);
+		if (!instance) return active;
+		Ied::Server* server = instance->m_Runtime->m_Server;
+		Ied::ApiLock guard(server);
+		Ied::Workspace* found = Ied::PermittedWorkspace(instance, ws.m_Id.View(), "process.spawn", problem);
+		if (!found) return active;
+		try {
+			Ied::TaskRun* run = server->m_Tasks->ActiveRun(found, project, key, slot);
+			if (!run) return active;
+			active.m_RunId = run->m_RunId;
+			active.m_Label = run->m_Label;
+			active.m_Ms = run->m_StartedMs > 0 ? Platform::UnixTimeNs() / 1000000 - run->m_StartedMs : 0;
+			active.m_Restarts = run->m_Concurrency == Ied::Concurrency::Restart;
+		}
+		catch (Ied::RpcError& error) {
+			problem = error.m_Message;
+		}
+		return active;
+	}
+
 	bool TaskEnded(Core::StringView runId, TaskOutcome& outcome) {
 		Ied::CodeInstance* instance = Ied::ApiCaller(outcome.m_Problem);
 		if (!instance) return false;

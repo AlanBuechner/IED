@@ -17,6 +17,11 @@ namespace Mcp
 		return delay < c_MostRestartDelayMs ? delay : c_MostRestartDelayMs;
 	}
 
+	bool EnsureStarts(ServerState state, bool http, int64 failedMs, int64 nowMs) {
+		if (state == ServerState::Stopped) return true;
+		return state == ServerState::Failed && http && nowMs - failedMs >= c_FailedUrlRetryMs;
+	}
+
 	static bool NameTaken(const Core::Array<McpTool*>& tools, Core::StringView aiName) {
 		for (McpTool* tool : tools)
 			if (tool->m_AiName.View() == aiName) return true;
@@ -308,7 +313,10 @@ namespace Mcp
 					entry->m_State = ServerState::Stopped;
 					entry->m_RestartAtMs = ServiceNowMs() + RestartDelayMs(entry->m_QuickExits);
 				}
-				else entry->m_State = ServerState::Failed;
+				else {
+					entry->m_State = ServerState::Failed;
+					entry->m_FailedMs = ServiceNowMs();
+				}
 				line = Core::String("did not start: ") + error.View();
 			}
 			m_Changed.NotifyAll();
@@ -558,6 +566,7 @@ namespace Mcp
 			entry->m_Error = said.ToString();
 			if (entry->m_QuickExits >= c_MostQuickExits) {
 				entry->m_State = ServerState::Failed;
+				entry->m_FailedMs = now;
 				entry->m_Error = entry->m_Error + "; it exited 5 times in a row, each within a minute of its start, so it is not started again until you Restart it in Settings > AI > MCP Servers";
 				line = entry->m_Error;
 			}
@@ -811,7 +820,7 @@ namespace Mcp
 				ServerEntry* entry = place->m_Servers[i];
 				if (!entry->m_Config->m_Enabled || entry->m_ToolsKnown) continue;
 				int64 generation = 0;
-				if (entry->m_State == ServerState::Stopped && Begin(place, entry, generation)) {
+				if (EnsureStarts(entry->m_State, entry->m_Config->IsHttp(), entry->m_FailedMs, now) && Begin(place, entry, generation)) {
 					starting.Push(entry);
 					generations.Push(generation);
 				}

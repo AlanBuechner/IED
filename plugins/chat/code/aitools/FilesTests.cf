@@ -319,3 +319,17 @@ class FileToolTests {
 		assert_true(Ai::ApplyTextEdits(Core::StringView("a\n"), missing, result, error, unchanged) && unchanged.View().StartsWith(Core::StringView("edit 2:")), "a leftover need not be in the file: it changes nothing either way");
 	}
 }
+
+	[test("edit_missed_after_earlier_edits_says_they_count")]
+	public static void TestEditMissedAfterEarlierEdits() {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		// The second edit's old agrees best with what the first one wrote: the line it names is not on disk.
+		Serialization::DomNode edits = Serialization::ReadJson(Core::StringView("[{\"old\": \"one\\n\", \"new\": \"one\\nresult = total(width);\\n\"}, {\"old\": \"result = total(mode);\\n\", \"new\": \"x\"}]"), *doc).root;
+		Core::String result;
+		Core::String error;
+		Core::String unchanged;
+		assert_true(!Ai::ApplyTextEdits(Core::StringView("one\ntwo\n"), edits, result, error, unchanged), "the second edit misses");
+		assert_true(error.View().StartsWith(Core::StringView("edit 2: old was not found; line 2:")) && error.View().Contains(Core::StringView("(the file as this call's earlier edits left it: what they wrote counts)")), error.CStr());
+		Serialization::DomNode alone = Serialization::ReadJson(Core::StringView("[{\"old\": \"two;\\n\", \"new\": \"x\"}]"), *doc).root;
+		assert_true(!Ai::ApplyTextEdits(Core::StringView("one\ntwo\n"), alone, result, error, unchanged) && !error.View().Contains(Core::StringView("earlier edits")), "a first edit has none before it");
+	}

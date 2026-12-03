@@ -590,18 +590,31 @@ namespace Ied
 		return out.ToString();
 	}
 
-	TaskRun* Tasks::RunTask(Workspace* ws, Core::StringView projectName, Core::StringView key, Core::StringView slot, const Serialization::DomNode& context) {
-		TaskProject* project = ProjectNamed(ws, projectName.IsEmpty() ? StartupProject(ws).View() : projectName);
-		if (!project) throw RpcError(ErrorCode::NotFound, NoProjectMessage(ProjectsOf(ws), projectName).View());
-		OfferedTasks* offered = Offered(ws, project);
-		TaskDef* task = !key.IsEmpty() ? offered->Task(key) : offered->InSlot(slot);
-		if (!task) {
-			Core::String what = !key.IsEmpty() ? Core::String("no task ") + key : (((Core::String("the project ") + project->m_Name.View()) + " has no ") + slot) + " task";
+	ChosenTask Tasks::Choose(Workspace* ws, Core::StringView projectName, Core::StringView key, Core::StringView slot) {
+		ChosenTask chosen;
+		chosen.m_Project = ProjectNamed(ws, projectName.IsEmpty() ? StartupProject(ws).View() : projectName);
+		if (!chosen.m_Project) throw RpcError(ErrorCode::NotFound, NoProjectMessage(ProjectsOf(ws), projectName).View());
+		chosen.m_Offered = Offered(ws, chosen.m_Project);
+		chosen.m_Task = !key.IsEmpty() ? chosen.m_Offered->Task(key) : chosen.m_Offered->InSlot(slot);
+		if (!chosen.m_Task) {
+			Core::String what = !key.IsEmpty() ? Core::String("no task ") + key : (((Core::String("the project ") + chosen.m_Project->m_Name.View()) + " has no ") + slot) + " task";
 			throw RpcError(ErrorCode::NotFound, what.View());
 		}
-		TaskRun* run = Plan(ws, project, offered, task, context);
+		return chosen;
+	}
+
+	TaskRun* Tasks::RunTask(Workspace* ws, Core::StringView projectName, Core::StringView key, Core::StringView slot, const Serialization::DomNode& context) {
+		ChosenTask chosen = Choose(ws, projectName, key, slot);
+		TaskRun* run = Plan(ws, chosen.m_Project, chosen.m_Offered, chosen.m_Task, context);
 		Queue(run);
 		return run;
+	}
+
+	TaskRun* Tasks::ActiveRun(Workspace* ws, Core::StringView projectName, Core::StringView key, Core::StringView slot) {
+		ChosenTask chosen = Choose(ws, projectName, key, slot);
+		for (TaskRun* run : m_Runs)
+			if (run->m_Ws == ws && run->IsActive() && run->m_Project == chosen.m_Project->m_Name && run->m_Task == chosen.m_Task->m_Key) return run;
+		return nullptr;
 	}
 
 	TaskRun* Tasks::RunSolution(Workspace* ws, Core::StringView slot, const Serialization::DomNode& context) {
@@ -639,8 +652,8 @@ namespace Ied
 		Workspace* ws = m_Server->m_Workspaces->Get(params.Str("wsId").View());
 		if (!ws->m_Trusted) throw RpcError(ErrorCode::Forbidden, "tasks run the workspace's code: trust the workspace first");
 		TaskRun* run = params.Bool("solution", false)
-		? RunSolution(ws, params.Str("slot").View(), params.Field("context"))
-		: RunTask(ws, params.Str("project", Core::StringView("")).View(), params.Str("task", Core::StringView("")).View(), params.Str("slot", Core::StringView("")).View(), params.Field("context"));
+			? RunSolution(ws, params.Str("slot").View(), params.Field("context"))
+			: RunTask(ws, params.Str("project", Core::StringView("")).View(), params.Str("task", Core::StringView("")).View(), params.Str("slot", Core::StringView("")).View(), params.Field("context"));
 		JsonWriter json;
 		json.BeginObject();
 		json.Field("runId", run->m_RunId.View());

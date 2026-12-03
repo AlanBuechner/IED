@@ -777,15 +777,68 @@ namespace Ai
 		plan.m_Subject = (Core::String("task(") + task.View()) + ")";
 		plan.m_Summary = (Core::String("Run the ") + task.View()) + " task";
 		if (call.m_Args.Member("project").IsValid()) plan.m_Summary = (plan.m_Summary + " of ") + call.m_Args.Member("project").AsView();
+		if (call.m_Args.Member("leave_running").AsBool()) plan.m_Summary = plan.m_Summary + " and leave it running";
+		if (call.m_Args.Member("restart").AsBool()) plan.m_Summary = plan.m_Summary + ", stopping its run going on first";
 		if (!call.m_Ws.m_Trusted) plan.m_Error = Core::String("build_run: the workspace is not trusted, so nothing may run in it; ask the owner to trust it");
 		return plan;
+	}
+
+	static Core::String TaskOfCall(const ToolInvocation& call) { return call.m_Args.Member("task").IsValid() ? Core::String(call.m_Args.Member("task").AsView()) : Core::String(""); }
+
+	// The slot a task named by key alone leaves empty: no task named is the build.
+	static Core::StringView SlotOf(Core::StringView task) { return task.IsEmpty() ? Core::StringView("build") : Core::StringView(""); }
+
+	static Core::String RunAge(int64 ms) {
+		Core::StringBuilder said;
+		if (ms >= 60000) {
+			said.AppendInt(ms / 60000);
+			said.Append(" min");
+		}
+		else {
+			said.AppendInt(ms / 1000);
+			said.Append(" s");
+		}
+		return said.ToString();
+	}
+
+	static Core::String GoingOn(const IED::ActiveRun& going) { return ((((going.m_Label + " is running already (run ") + going.m_RunId.View()) + ", for ") + RunAge(going.m_Ms).View()) + ")"; }
+
+	// leave_running: the task started as the toolbar starts it and left to the workspace - no task of the chat, no
+	// timeout -, so the program stays open after the call.
+	static ToolOutcome LeaveRunning(const ToolInvocation& call, Core::StringView task) {
+		Core::String problem;
+		Core::String runId = IED::StartTask(call.m_Ws, call.m_Args.Member("project").AsView(), task, SlotOf(task), problem);
+		if (runId.IsEmpty()) return ToolError((Core::String("build_run: ") + problem.View()).View());
+		IED::ActiveRun started = IED::FindActiveRun(call.m_Ws, call.m_Args.Member("project").AsView(), task, SlotOf(task), problem);
+		Core::String label = started.m_Label.IsEmpty() ? Core::String("the task") : started.m_Label;
+		Core::String said = ((label + " started (run ") + runId.View()) + "): it builds first, then runs on after this call - not a task of this chat: the toolbar's Stop, Shift+F5, or the program's own exit ends it. Its output is in Output > Run.";
+		ToolOutcome outcome = ToolResult(said.View(), (((label + " started (run ") + runId.View()) + ")").View());
+		outcome.m_Source = Core::String("Output: Run");
+		return outcome;
+	}
+
+	ToolOutcome BuildRunFirst(const ToolInvocation& call, bool& answered) {
+		answered = true;
+		Core::String task = TaskOfCall(call);
+		Core::String problem;
+		IED::ActiveRun going = IED::FindActiveRun(call.m_Ws, call.m_Args.Member("project").AsView(), task.View(), SlotOf(task.View()), problem);
+		if (!problem.IsEmpty()) return ToolError((Core::String("build_run: ") + problem.View()).View());
+		const bool leave = call.m_Args.Member("leave_running").AsBool();
+		if (!going.m_RunId.IsEmpty() && !call.m_Args.Member("restart").AsBool()) {
+			if (leave) return ToolResult((GoingOn(going) + ": left as it is - use the program as it runs (an editor: its MCP tools); restart: true stops it and starts it again").View(), GoingOn(going).View());
+			// The toolbar's Run restarts: starting it again would close a program the owner may be using.
+			if (going.m_Restarts) return ToolError((Core::String("build_run: ") + GoingOn(going).View() + " - perhaps the owner's - and starting it again would stop it. Use the program as it runs (an editor: its MCP tools), or pass restart: true when it must be stopped (its code rebuilt)").View());
+		}
+		if (leave) return LeaveRunning(call, task.View());
+		answered = false;
+		return ToolOutcome();
 	}
 
 	// Runs the call's task to its end; the run being stopped, or `seconds` passing (0: no limit), cancels it, and
 	// `stopped` says which.
 	static IED::TaskOutcome AwaitTask(const ToolInvocation& call, Core::StringView task, int64 seconds, Core::String& stopped) {
 		IED::TaskOutcome outcome;
-		Core::String runId = IED::StartTask(call.m_Ws, call.m_Args.Member("project").AsView(), task, task.IsEmpty() ? Core::StringView("build") : Core::StringView(""), outcome.m_Problem);
+		Core::String runId = IED::StartTask(call.m_Ws, call.m_Args.Member("project").AsView(), task, SlotOf(task), outcome.m_Problem);
 		if (runId.IsEmpty()) return outcome;
 		const int64 deadline = seconds > 0 ? WorkNowMs() + seconds * 1000 : -1;
 		int64 cancelledAt = -1;
@@ -805,7 +858,10 @@ namespace Ai
 	}
 
 	ToolOutcome BuildRun(const ToolInvocation& call) {
-		Core::String task = call.m_Args.Member("task").IsValid() ? Core::String(call.m_Args.Member("task").AsView()) : Core::String("");
+		bool answered = false;
+		ToolOutcome first = BuildRunFirst(call, answered);
+		if (answered) return first;
+		Core::String task = TaskOfCall(call);
 		const int64 seconds = call.m_Args.Member("timeout_s").IsValid() ? call.m_Args.Member("timeout_s").AsInt() : 0;
 		Core::String stopped;
 		IED::TaskOutcome run = AwaitTask(call, task.View(), seconds, stopped);
@@ -866,8 +922,8 @@ namespace Ai
 		program->m_Plan = ProgramPlan;
 		program->m_Run = ProgramRun;
 		registry.Add(program);
-		ToolSpec* build = WorkSpec("build_run", "Run one of the project's tasks as the toolbar does and return the result with its errors and warnings as path:line: build (the default), test (runs the tests; failed ones as path:line, then the output's end) or run (the program, without arguments; the end of its output). A test or program that might not end: give timeout_s. Example: build_run({}) or build_run({\"task\": \"test\", \"project\": \"Game\", \"timeout_s\": 300})",
-			"{\"type\": \"object\", \"properties\": {\"project\": {\"type\": \"string\", \"description\": \"a project of the solution; the startup project when left out (one without tests fails test: name the project that has them). A project folder made since the solution was read is not one yet: project_import it first\"}, \"task\": {\"type\": \"string\", \"description\": \"build (default), test, run, or another task of the project by its key\"}, \"timeout_s\": {\"type\": \"integer\", \"minimum\": 1, \"description\": \"stop the task after this many seconds\"}, \"background\": {\"type\": \"boolean\", \"description\": \"start it and go on at once: you are told when it ends\"}}, \"additionalProperties\": false}",
+		ToolSpec* build = WorkSpec("build_run", "Run one of the project's tasks as the toolbar does and return the result with its errors and warnings as path:line: build (the default), test (runs the tests; failed ones as path:line, then the output's end) or run (the program, without arguments; the end of its output). A test or program that might not end: give timeout_s. A program to look at and leave open - an editor or a game, driven through its MCP tools or commands, never closed and reopened for another look: task run with leave_running. A run of the task going on already (perhaps the owner's) is never stopped unless restart: true. Example: build_run({}), build_run({\"task\": \"test\", \"project\": \"Game\", \"timeout_s\": 300}) or build_run({\"task\": \"run\", \"project\": \"GameEditor\", \"leave_running\": true})",
+			"{\"type\": \"object\", \"properties\": {\"project\": {\"type\": \"string\", \"description\": \"a project of the solution; the startup project when left out (one without tests fails test: name the project that has them). A project folder made since the solution was read is not one yet: project_import it first\"}, \"task\": {\"type\": \"string\", \"description\": \"build (default), test, run, or another task of the project by its key\"}, \"timeout_s\": {\"type\": \"integer\", \"minimum\": 1, \"description\": \"stop the task after this many seconds\"}, \"background\": {\"type\": \"boolean\", \"description\": \"start it and go on at once: you are told when it ends\"}, \"leave_running\": {\"type\": \"boolean\", \"description\": \"start it as the toolbar's Run does and answer at once: it runs on after the call, the workspace's run and not this chat's (no timeout; the toolbar's Stop or its own exit ends it); a run of it going on already is answered and left as it is\"}, \"restart\": {\"type\": \"boolean\", \"description\": \"stop the run of this task going on - perhaps a program the owner is using - and start it again: only when it must stop, as when its code was rebuilt\"}}, \"additionalProperties\": false}",
 			ToolClass::Exec, false);
 		build->m_Plan = BuildPlan;
 		build->m_Run = BuildRun;

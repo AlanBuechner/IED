@@ -228,6 +228,9 @@ namespace Ai
 	}
 
 	static ToolOutcome StartBuild(Chats* chats, Chat* chat, const ToolInvocation& call) {
+		bool answered = false;
+		ToolOutcome first = BuildRunFirst(call, answered);
+		if (answered) return first;
 		BackgroundTask* task = nullptr;
 		{
 			IED::HostLock guard(*call.m_Context);

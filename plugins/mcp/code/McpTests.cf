@@ -235,4 +235,15 @@ class McpToolTests {
 		assert_eq((int64)16000, Mcp::RestartDelayMs(5), "16 s");
 		assert_eq((int64)30000, Mcp::RestartDelayMs(9), "then 30 s");
 	}
+
+	[test("a_failed_url_server_is_tried_again")]
+	public static void TestFailedUrlTriedAgain() {
+		const int64 failed = 100000;
+		assert_true(Mcp::EnsureStarts(Mcp::ServerState::Stopped, false, 0, failed), "a stopped server starts");
+		assert_true(!Mcp::EnsureStarts(Mcp::ServerState::Running, true, 0, failed), "a running one does not");
+		assert_true(!Mcp::EnsureStarts(Mcp::ServerState::Starting, true, 0, failed), "nor a starting one");
+		assert_true(!Mcp::EnsureStarts(Mcp::ServerState::Failed, true, failed, failed + Mcp::c_FailedUrlRetryMs - 1), "a URL server that failed just now waits");
+		assert_true(Mcp::EnsureStarts(Mcp::ServerState::Failed, true, failed, failed + Mcp::c_FailedUrlRetryMs), "then its program may have opened: tried again");
+		assert_true(!Mcp::EnsureStarts(Mcp::ServerState::Failed, false, failed, failed + 10 * Mcp::c_FailedUrlRetryMs), "a failed command is not started again by a turn");
+	}
 }

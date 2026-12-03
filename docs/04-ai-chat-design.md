@@ -548,7 +548,9 @@ byte for byte the same - without starting the server, and the next call starts i
 call, when its configuration changes (its tools are listed again at its next start), when the workspace is untrusted, and with
 the server. A server that exits while up is started again after 1, 2, 4, 8, 16, then every 30 s; one that exited 5 times in a
 row, each within a minute of its start, is `failed` until Restart or a changed configuration (a call to it tries one start
-and fails with its last error). `notifications/tools/list_changed` lists its tools again, and the chat's next turn has the
+and fails with its last error). A server reached by URL that failed to answer before its tools were ever known - the
+program that serves it, an editor, was not open - is tried again by a turn's `mcp.ensure` once 15 s have passed
+(`EnsureStarts`, 2026-12-02: a Claymore editor opened after IED otherwise never gave the chats its tools). `notifications/tools/list_changed` lists its tools again, and the chat's next turn has the
 new list. `mcp.ensure` answers at once and says how long the caller may wait (`waitMs`, at most 30 s); the chat asks again
 every 250 ms until the starts it is waiting for are done, so a turn's first request has their tools, and a server that takes
 longer joins at the next turn.

@@ -17,11 +17,23 @@ namespace IED
 		public Core::String m_Problem;    // why it could not run
 	}
 
+	// A run of a task going on now, queued or running.
+	class ActiveRun
+	{
+		public Core::String m_RunId;      // empty: none goes on
+		public Core::String m_Label;
+		public int64 m_Ms;                // how long it has run
+		public bool m_Restarts;           // starting the task again stops it (its concurrency is restart: the toolbar's Run)
+	}
+
 	// Runs the task `key` (or the one in `slot`: "build", "run", "test") of `project` (empty: the startup project) of
 	// workspace `ws` and waits for its end; process.spawn, a trusted workspace.
 	TaskOutcome RunTask(const Workspace& ws, Core::StringView project, Core::StringView key, Core::StringView slot);
 	// Starts the task as RunTask does without waiting for it: the run's id, or empty with `problem`.
 	Core::String StartTask(const Workspace& ws, Core::StringView project, Core::StringView key, Core::StringView slot, Core::String& problem);
+	// The run of the task (named as StartTask names it) going on now - the owner's or anyone's -, its id empty when none
+	// does; `problem` when the task cannot be found.
+	ActiveRun FindActiveRun(const Workspace& ws, Core::StringView project, Core::StringView key, Core::StringView slot, Core::String& problem);
 	// Whether the run StartTask started has ended, with its outcome then; false while it runs (or for no such run, with
 	// outcome.problem saying so).
 	bool TaskEnded(Core::StringView runId, TaskOutcome& outcome);

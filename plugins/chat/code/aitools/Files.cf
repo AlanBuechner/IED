@@ -196,6 +196,8 @@ namespace Ai
 			if (ReplaceReindented(text.View(), fileOld.View(), WithBreaks(replacement, crlf).View(), text)) return true;
 			if (ReplaceRespaced(text.View(), fileOld.View(), WithBreaks(replacement, crlf).View(), text)) return true;
 			Core::String miss = EditMiss(text.View(), fileOld.View());
+			// The edits before it in the call are applied already: the place shown may be text one of them wrote.
+			if (!miss.IsEmpty() && number > 1) miss = miss + " (the file as this call's earlier edits left it: what they wrote counts)";
 			error = which.ToString() + ": old was not found" + (miss.IsEmpty() ? Core::String("; no part of it is in the file: is it the right file?") : Core::String("; ") + miss.View()) + "; copy the text from the file exactly, tabs included - and read those lines again first if you copied them from an earlier read: the file may have changed since (another chat, the editor, a formatter)";
 			return false;
 		}

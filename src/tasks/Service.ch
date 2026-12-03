@@ -15,6 +15,14 @@ namespace Ied
 	const int64 c_TaskRunsKept = 50;
 	const int64 c_TaskNestingDepth = 16;
 
+	// A project's task as a run names it: the project, what it offers and the task.
+	class ChosenTask
+	{
+		public TaskProject* m_Project;
+		public OfferedTasks* m_Offered;
+		public TaskDef* m_Task;
+	}
+
 	// A project as tasks see it: a solution's project, or a folder workspace as one.
 	class TaskProject
 	{
@@ -36,6 +44,8 @@ namespace Ied
 		// Starts the task `key` (or the one in `slot`) of `projectName` (empty: the startup project), as task.run does.
 		// Throws not_found and bad_request as task.run answers them.
 		public TaskRun* RunTask(Workspace* ws, Core::StringView projectName, Core::StringView key, Core::StringView slot, const Serialization::DomNode& context);
+		// The run of that task going on now (queued or running) - the owner's or anyone's -, or null. Throws as RunTask.
+		public TaskRun* ActiveRun(Workspace* ws, Core::StringView projectName, Core::StringView key, Core::StringView slot);
 		// Starts every project's task in `slot` (build, rebuild, clean or test) as one run, as task.run with `solution`
 		// does (VS's Build Solution). Throws not_found when no project has one.
 		public TaskRun* RunSolution(Workspace* ws, Core::StringView slot, const Serialization::DomNode& context);
@@ -64,6 +74,9 @@ namespace Ied
 		private Core::String ListJson(Workspace* ws, Core::StringView projectName);
 		private Core::String Snapshot(Workspace* ws);
 
+		// The task `key` (or the one in `slot`) of `projectName` (empty: the startup project); throws not_found naming
+		// what is missing.
+		private ChosenTask Choose(Workspace* ws, Core::StringView projectName, Core::StringView key, Core::StringView slot);
 		// The run of `task` planned for `project`; throws bad_request naming what does not expand or exist.
 		private TaskRun* Plan(Workspace* ws, const TaskProject* project, const OfferedTasks* offered, const TaskDef* task, const Serialization::DomNode& context);
 		// A run with its id, nothing planned in it yet.
