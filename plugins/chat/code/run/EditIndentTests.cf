@@ -45,6 +45,18 @@ class EditIndentTests {
 		assert_true(!Ai::ReplaceReindented(IndentView("\t\tif (a\n\t\t|| b) {\n"), IndentView("if (a\n|| c) {"), IndentView("x"), result), "a different line");
 	}
 
+	[test("old_beginning_mid_line_with_later_lines_indented_otherwise")]
+	public static void TestMidLine() {
+		Core::String result;
+		const bool done = Ai::ReplaceReindented(IndentView("\t\t{\n\t\t\t\"text\": \"one. two.\",\n\t\t\t\"class\": \"read\"\n\t\t}\n"),
+			IndentView("two.\",\n\t\t\t\t\"class\": \"read\""), IndentView("two. three.\",\n\t\t\t\t\"class\": \"read\",\n\t\t\t\t\"group\": \"g\""), result);
+		assert_true(done, "found though old starts mid-line and its second line has a tab too many");
+		assert_se("\t\t{\n\t\t\t\"text\": \"one. two. three.\",\n\t\t\t\"class\": \"read\",\n\t\t\t\"group\": \"g\"\n\t\t}\n", result.CStr(),
+			"the tail replaced and new's later lines shifted to the file's");
+		assert_true(!Ai::ReplaceReindented(IndentView("a x.\n\tb\nc x.\n\tb\n"), IndentView("x.\nb"), IndentView("y"), result), "two places: no match");
+		assert_true(!Ai::ReplaceReindented(IndentView("a x.\n\tb\n"), IndentView("x.\nc"), IndentView("y"), result), "a different later line");
+	}
+
 	[test("a_shift_new_cannot_take")]
 	public static void TestUnshiftable() {
 		Core::String result;

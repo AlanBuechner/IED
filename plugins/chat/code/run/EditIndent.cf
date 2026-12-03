@@ -101,11 +101,54 @@ namespace Ai
 		return true;
 	}
 
+	// old whose first line is the tail of a text line (it begins mid-line, as the last sentence of a long JSON string does):
+	// that tail exactly, its other lines whatever their indentation; new's later lines take the second line's shift.
+	static bool ReplaceFromMidLine(Core::StringView text, Core::StringView old, Core::StringView replacement, Core::String& result) {
+		Core::Array<Core::StringView> olds = old.Split('\n');
+		if (olds.Count() < 2 || IsBlankLine(olds[0])) return false;
+		Core::Array<Core::StringView> rest;
+		for (int64 k = 1; k < olds.Count(); ++k) rest.Push(olds[k]);
+		Core::Array<Core::StringView> lines = text.Split('\n');
+		Core::Array<int64> starts;
+		int64 at = 0;
+		for (Core::StringView line : lines) {
+			starts.Push(at);
+			at += line.ByteLength() + 1;
+		}
+		int64 found = -1;
+		int64 foundShift = 0;
+		int64 foundEnd = 0;
+		for (int64 t = 0; t + 1 < lines.Count(); ++t) {
+			Core::StringView line = lines[t];
+			if (line.ByteLength() <= olds[0].ByteLength() || !line.EndsWith(olds[0])) continue;
+			const int64 shift = IsBlankLine(rest[0]) ? 0 : LeadingTabs(lines[t + 1]) - LeadingTabs(rest[0]);
+			int64 end = 0;
+			if (!MatchesAt(lines, starts, t + 1, rest, shift, true, end)) continue;
+			if (found >= 0) return false;
+			found = t;
+			foundShift = shift;
+			foundEnd = end;
+		}
+		if (found < 0) return false;
+		Core::StringBuilder out;
+		out.Append(text.Substring(0, starts[found] + lines[found].ByteLength() - olds[0].ByteLength()));
+		Core::Array<Core::StringView> news = replacement.Split('\n');
+		out.Append(news[0]);
+		if (news.Count() > 1) {
+			out.Append("\n");
+			const int64 after = news[0].ByteLength() + 1;
+			if (!Shifted(replacement.Substring(after, replacement.ByteLength() - after), foundShift, out)) return false;
+		}
+		out.Append(text.Substring(foundEnd, text.ByteLength() - foundEnd));
+		result = out.ToString();
+		return true;
+	}
+
 	bool ReplaceShifted(Core::StringView text, Core::StringView old, Core::StringView replacement, Core::String& result) {
 		return ReplaceMatched(text, old, replacement, false, result);
 	}
 
 	bool ReplaceReindented(Core::StringView text, Core::StringView old, Core::StringView replacement, Core::String& result) {
-		return ReplaceMatched(text, old, replacement, true, result);
+		return ReplaceMatched(text, old, replacement, true, result) || ReplaceFromMidLine(text, old, replacement, result);
 	}
 }
