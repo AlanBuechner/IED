@@ -121,7 +121,7 @@ A task that needs the owner **keeps its place**, so nothing starts on top of hal
 
 Starting a task makes a chat titled `T-12 <title>` in the Chats list's **Tasks** section, for the use `task`, on the task's model and effort (none: `taskboard.ai.model` / `taskboard.ai.effort`, else the default chain), in its mode - Agent (do it), Plan (plan only, changes nothing) or Ask - and sends it the task: title, description, checklist, comments, the links with the tools that read them, and its files (images go with the message, so a model that sees images sees them; the rest by path). The task is told to it as the owner's; scratch pad pages and other tasks are only named.
 
-The owner can: **Ready** / **Not Ready**, reorder the queue, **Run Now** (to the front), **Pause Queue** (what runs goes on), **Stop** (the chat's turn stops, the task goes back to its open column), **Continue** (a task that needs them: their words, or "Continue", sent to its chat), **Request Changes** (a comment, and the front of the queue: its next start sends the comment to the same chat) and **Accept** (to Done).
+The owner can: **Ready** / **Not Ready**, reorder the queue, **Run Now** (to the front), **Pause Queue** (what runs goes on), **Stop** (the chat's turn stops, the task goes back to its open column; the next task starts once that turn has really ended), **Continue** (a task that needs them: their words, or "Continue", sent to its chat), **Request Changes** (a comment, and the front of the queue: its next start sends the comment to the same chat) and **Accept** (to Done).
 
 A task is never started because a file says so or because the AI asked: `ticket_ready` refuses unless `taskboard.ai.mayQueue` is on (F-ORC-13: the AI's tasks land in the Backlog).
 

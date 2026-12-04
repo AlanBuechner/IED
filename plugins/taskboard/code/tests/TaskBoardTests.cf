@@ -133,6 +133,9 @@ class TicketBoardTests
 		board.m_Runs.Push(run);
 		assert_true(board.Shown(*first)->m_Kind == TaskBoard::ColumnKind::Active, "running, it is in In Progress");
 		assert_true(board.Taken(false) == 1 && board.Taken(true) == 0, "one that needs the owner keeps its place unless the queue goes past it");
+		board.Ending(Core::StringView("c9"), 1);
+		assert_true(board.Taken(true) == 1, "a stopped chat takes a place until its turn has ended");
+		board.m_Ending.Clear();
 	}
 
 	[test("the_columns_keep_one_of_each_kind_the_queue_needs")]

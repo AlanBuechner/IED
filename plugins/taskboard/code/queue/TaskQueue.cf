@@ -10,6 +10,7 @@ namespace TaskBoard
 	const int64 c_LookNs = 2000000000;          // how often the chats being followed are asked
 	const int64 c_IdleNs = 30000000000;         // with nothing queued or running
 	const int64 c_CutOffMs = 30000;             // how long a chat a restart cut off has to go on by itself
+	const int64 c_EndingMs = 60000;             // how long a stopped chat's turn may take to end
 	const int64 c_RetryAfterNs = 30000000000;   // before a task that could not start is tried again
 
 	ChatLook ReadLook(const Serialization::DomNode& state) {
@@ -148,6 +149,24 @@ namespace TaskBoard
 		}
 	}
 
+	// Asks each stopped task's chat whether its turn has ended: only then is there room for the next.
+	static void FollowEnding(TaskBoardService* service, TicketBoard* board) {
+		Core::Array<EndingChat*> ending;
+		{
+			IED::HostLock guard(*service->m_Context);
+			for (EndingChat* each : board->m_Ending) ending.Push(each);
+		}
+		for (EndingChat* each : ending) {
+			IED::Result state = IED::CallBinding(Core::StringView("chat.state"), StateArgs(each->m_ChatId.View(), false).View());
+			Serialization::DomDoc doc;
+			const bool running = state.Ok() && Serialization::ReadJson(state.m_Json.View(), doc).root.Member("running").AsBool();
+			IED::HostLock guard(*service->m_Context);
+			if (running && NowMs() - each->m_SinceMs < c_EndingMs) continue;
+			for (int64 i = board->m_Ending.Count() - 1; i >= 0; --i)
+				if (board->m_Ending[i] == each) board->m_Ending.RemoveAt(i);
+		}
+	}
+
 	// What starts one task, read inside the lock.
 	class Start
 	{
@@ -263,7 +282,10 @@ namespace TaskBoard
 		{
 			IED::HostLock guard(*service->m_Context);
 			ActiveRun* run = board->RunOf(start.m_Id.View());
-			if (!run || !run->m_ChatId.IsEmpty()) stopped = true;   // the owner stopped it meanwhile
+			if (!run || !run->m_ChatId.IsEmpty()) {   // the owner stopped it meanwhile
+				stopped = true;
+				board->Ending(chatId.View(), NowMs());
+			}
 			else if (problem.IsEmpty()) {
 				run->m_ChatId = chatId;
 				run->m_State = Core::String("running");
@@ -281,6 +303,7 @@ namespace TaskBoard
 
 	static void Step(TaskBoardService* service, TicketBoard* board) {
 		Follow(service, board);
+		FollowEnding(service, board);
 		const int64 parallel = Math::Max((int64)1, service->Number(Core::StringView("taskboard.queue.parallel"), board->m_WsId.View(), 1));
 		const bool pastProblems = service->Text(Core::StringView("taskboard.queue.onProblem"), board->m_WsId.View()) == "continue";
 		// What the last pass changed is kept before a chat starts on it.

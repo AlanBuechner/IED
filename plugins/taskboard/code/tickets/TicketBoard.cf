@@ -162,10 +162,18 @@ namespace TaskBoard
 	}
 
 	int64 TicketBoard::Taken(bool pastProblems) const {
-		int64 taken = 0;
+		int64 taken = m_Ending.Count();
 		for (ActiveRun* run : m_Runs)
 			if (!pastProblems || !run->NeedsOwner()) taken += 1;
 		return taken;
+	}
+
+	void TicketBoard::Ending(Core::StringView chatId, int64 nowMs) {
+		if (chatId.IsEmpty()) return;
+		EndingChat* ending = new EndingChat();
+		ending->m_ChatId = Core::String(chatId);
+		ending->m_SinceMs = nowMs;
+		m_Ending.Push(ending);
 	}
 
 	// --- Columns ---------------------------------------------------------------------------------------------------------

@@ -41,6 +41,13 @@ namespace TaskBoard
 		public bool NeedsOwner() const { return m_State == "needs"; }
 	}
 
+	// The chat of a task that was stopped, whose turn may not have ended yet.
+	class EndingChat
+	{
+		public Core::String m_ChatId;
+		public int64 m_SinceMs;
+	}
+
 	class TicketBoard
 	{
 		public Core::String m_WsId;
@@ -49,6 +56,7 @@ namespace TaskBoard
 		public Core::Array<Ticket*> m_Tickets;
 		public Core::Array<QueueEntry*> m_Queue;
 		public Core::Array<ActiveRun*> m_Runs;
+		public Core::Array<EndingChat*> m_Ending;   // each takes a place until its turn has ended
 		public bool m_Paused;
 		public Core::String m_Problem;  // why the queue cannot go on ("no model fast in ai.models")
 		public Core::Array<Core::String> m_Pages;
@@ -83,8 +91,11 @@ namespace TaskBoard
 		// The queued task that starts next: the first that waits for none (while the queue is paused, a Run Now); null for
 		// none.
 		public QueueEntry* NextReady() const;
-		// How many places of the queue's `parallel` are taken: every run, or - `pastProblems` - those not needing the owner.
+		// How many places of the queue's `parallel` are taken: every run, or - `pastProblems` - those not needing the owner,
+		// and the chats still stopping.
 		public int64 Taken(bool pastProblems) const;
+		// The chat was told to stop: the next task waits until its turn has ended, so that two never work at once.
+		public void Ending(Core::StringView chatId, int64 nowMs);
 	}
 
 	void DefaultColumns(Core::Array<Column*>& columns);

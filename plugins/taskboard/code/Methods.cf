@@ -188,6 +188,7 @@ namespace TaskBoard
 			ActiveRun* run = board->RunOf(ticket->m_Id.View());
 			if (run) {
 				chatId = run->m_ChatId;
+				if (!run->NeedsOwner() || run->m_Detail == "approval" || run->m_Detail == "answer") board->Ending(chatId.View(), NowMs());
 				service->EndRun(board, run, "stopped", Core::StringView(""), Core::StringView(""));
 				service->Changed(board, ticket);
 			}
