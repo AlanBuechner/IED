@@ -46,6 +46,25 @@ class RepliesTests {
 		assert_true(Ai::SuspendBlockOf(waiting) == Ai::SuspendBlock::None, "a reply it required wakes it");
 	}
 
+	// Changing the mode (docs/04): what the model has yet to hear, and the change that asks it to wrap up.
+	[test("a_mode_change_waits_until_the_model_is_told")]
+	public static void TestModeUntold() {
+		Ai::Chat* chat = new Ai::Chat();
+		chat->m_Mode = Ai::ChatMode::Agent;
+		chat->m_Endless = true;
+		assert_true(!chat->ModeUntold(), "before its first turn there is nothing to change from");
+		chat->m_ToldMode = Core::String(chat->InstructionsName());
+		assert_true(chat->m_ToldMode == "agent-endless", chat->m_ToldMode.CStr());
+		assert_true(!chat->ModeUntold(), "told");
+		chat->m_Endless = false;
+		assert_true(chat->ModeUntold() && chat->ModeWrapsUp(), "until stopped to Agent wraps up");
+		chat->m_Mode = Ai::ChatMode::Ask;
+		assert_true(chat->ModeUntold() && !chat->ModeWrapsUp(), "until stopped to Ask is a plain change");
+		chat->m_Mode = Ai::ChatMode::Agent;
+		chat->m_Endless = true;
+		assert_true(!chat->ModeUntold(), "changed back before it heard: nothing to tell");
+	}
+
 	// The newest debt acts: a chat that owes may sleep only on something asked for after the newest reply it owes.
 	[test("a_debtor_suspends_only_on_something_newer")]
 	public static void TestNewestActs() {

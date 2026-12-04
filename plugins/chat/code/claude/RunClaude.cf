@@ -43,7 +43,6 @@ namespace Ai
 	bool TurnRun::StartClaude(Core::String& problem) {
 		Core::String model = ClaudeModel();
 		Core::String effort;
-		Core::String toolList;
 		{
 			IED::HostLock guard(*m_Context);
 			if (!m_Claude) {
@@ -66,13 +65,12 @@ namespace Ai
 				session->m_User = TurnUser(m_Turn);
 				m_Claude = session;
 			}
-			toolList = McpToolsResult(m_Tools->RequestTools(m_Chat->m_Mode, true, m_Chat->m_Endless).View());
 			effort = Core::String(EffortOf(m_Chat->m_Effort.View(), m_Role.m_Effort.View()));
 			m_Turn->m_Effort = effort;
 		}
 		const uint64 hash = m_System.View().Hash();
 		if (m_Claude->Running() && (m_Claude->m_SystemHash != hash || m_Claude->m_Effort != effort)) m_Claude->Stop();
-		m_Claude->SetTools(toolList.View());
+		SetClaudeTools();
 		if (!m_Claude->Running()) {
 			FS::Path file = ChatFolder(LocalStateOf(m_Ws), m_Chat->m_ChatId.View()) / "claude-system.md";
 			FS::MakeDirectories(file.Parent().CStr());
@@ -113,6 +111,15 @@ namespace Ai
 			if (!m_Claude->Running() && !m_Claude->Start(command, m_Ws.m_Root.View(), file.View(), problem)) return false;
 		}
 		return m_Claude->m_Model == model || m_Claude->SetModel(model.View(), problem);
+	}
+
+	void TurnRun::SetClaudeTools() {
+		Core::String tools;
+		{
+			IED::HostLock guard(*m_Context);
+			tools = McpToolsResult(m_Tools->RequestTools(m_Chat->m_Mode, true, m_Chat->m_Endless).View());
+		}
+		m_Claude->SetTools(tools.View());
 	}
 
 	// An image of a message or a result, read for the CLI; false when it cannot be sent.
@@ -476,7 +483,17 @@ namespace Ai
 	void TurnRun::AnswerClaude(Core::StringView toolUseId, const ToolOutcome& outcome, bool last) {
 		ClaudeLine* call = m_Claude->AwaitCall(toolUseId, c_ClaudeCallWaitMs);
 		if (!call) return;
-		if (last && !m_Ending) DeliverMessages(true);
+		if (last && !m_Ending) {
+			bool changed = false;
+			{
+				IED::HostLock guard(*m_Context);
+				changed = m_Chat->ModeUntold();
+				TellMode();
+			}
+			// The tools the new mode gives come before the note that names them: the CLI's next request follows this result.
+			if (changed) SetClaudeTools();
+			DeliverMessages(true);
+		}
 		Core::StringView content = outcome.m_Content.View();
 		Core::String kept = content.ByteLength() <= c_RunKeptToolResultBytes ? outcome.m_Content : Core::String(content.Substring(0, c_RunKeptToolResultBytes)) + "\n[result truncated]";
 		Core::Array<IED::ToolImage> shown = outcome.m_Images;

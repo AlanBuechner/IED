@@ -22,6 +22,14 @@ namespace Ai
 		return true;
 	}
 
+	const char* ModeInstructionsName(ChatMode mode, bool endless) { return endless && mode == ChatMode::Agent ? "agent-endless" : ChatModeName(mode); }
+
+	const char* ModeLabel(Core::StringView instructions) {
+		if (instructions == "ask") return "Ask";
+		if (instructions == "plan") return "Plan";
+		return instructions == "agent-endless" ? "Agent, until stopped" : "Agent";
+	}
+
 	const char* PermissionModeName(PermissionMode mode) {
 		const char*[4] names = { "plan", "ask", "acceptEdits", "auto" };
 		return names[(int32)mode];

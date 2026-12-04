@@ -102,6 +102,12 @@ namespace Ai
 		// A note to the model, shown as a grey harness line; UiNote only shows it.
 		private void HarnessNote(Core::StringView kind, Core::StringView text);
 		private void UiNote(Core::StringView kind, Core::StringView text);
+		// Tells the model the chat's mode when the owner changed it since it was last told (docs/04 "Changing the mode"): the
+		// new instructions as a note, or, from until stopped to Agent, to wrap up and finish. The lock is held.
+		private void TellMode();
+		// The context was compacted, which may have left such a note out, while the system message still says the mode the
+		// turn started in: the note is due again. The lock is held.
+		private void ModeNoteLost();
 		// The messages sent while the turn ran, given to the model as plain messages and shown where it got them (docs/12
 		// "Messages while a turn runs"); with `inResult` they go with a tool result (Claude mid-query), each saying it is
 		// the owner's. The lock is not held.
@@ -166,6 +172,8 @@ namespace Ai
 		// One step: what the session has not seen sent, the CLI's stream read to the response's end.
 		private StepResult* ClaudeStep(const StepEvents& events);
 		private bool StartClaude(Core::String& problem);
+		// The tools the chat's mode offers now, to the CLI: a list that changed is announced to it.
+		private void SetClaudeTools();
 		private void SendToClaude();
 		// The turn's messages the session has not seen, set aside for the next tool result while a query runs. The lock is
 		// held.
@@ -207,6 +215,7 @@ namespace Ai
 		private RoleModel m_Role;
 		private Core::String m_Chosen;        // the model the chat names first: its own, else its use's (Uses.ch)
 		private Core::String m_System;
+		private Core::String m_SystemMode;    // the instructions m_System holds (ModeInstructionsName)
 		// The core tools and the workspace's plugins' tools, as the turn started.
 		private ToolRegistry* m_Tools;
 		private PermissionRules m_Rules;

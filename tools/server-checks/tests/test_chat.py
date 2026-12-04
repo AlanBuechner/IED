@@ -892,6 +892,101 @@ class ChatTests(ChatCase):
 		summary = await self.summary(chat_id)
 		self.assertEqual((2, 2), (summary["tasksDone"], summary["tasksTotal"]))
 
+	# Changing the mode while a turn runs (docs/04 "Changing the mode"): owner, 2026-12-03: "start in agent until stopped
+	# then switch to agent when i want the AI to wrap up what it was working on and come to a stop".
+	async def test_until_stopped_to_agent_tells_the_ai_to_wrap_up(self):
+		chat_id, topic = await self.chat(mode="agent", endless=True)
+		slow = inline({"text": "word " * 200, "chunk": 4, "delayMs": 150}, {"toolCall": {"id": "c1", "name": "fs_list", "arguments": {"path": "src"}}}, {"finish": "tool_calls"})
+		self.model.queue(slow, call_step("finish", {"summary": "Wrapped up", "verification": "looked"}))
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Keep going"})
+		await self.client.wait_for(topic, lambda f: f.get("kind") == "segment.delta", timeout=20)
+		await self.client.request("chat.set", {"chatId": chat_id, "mode": "agent", "endless": False})
+		end = (await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=30))[-1]["data"]
+		self.assertEqual("finished", end["stop"], end)
+		first, second = [r["body"] for r in self.model.requests()[-2:]]
+		names = lambda body: [t["function"]["name"] for t in body["tools"]]
+		self.assertNotIn("finish", names(first), "until stopped has no finish")
+		self.assertIn("finish", names(second), "the next step has it")
+		told = second["messages"][-1]
+		self.assertEqual("user", told["role"])
+		self.assertIn('from "Agent, until stopped" to "Agent": wrap up and come to a stop', told["content"])
+		self.assertIn("finish(summary, verification)", told["content"])
+		self.assertEqual(first["messages"][0], second["messages"][0], "the turn's system message stays, so its server reads it once")
+		notes = [s["text"] for s in self.segments(await self.last_turn(chat_id), "harness") if s["kind"] == "mode_changed"]
+		self.assertEqual(["The mode changed to Agent; the AI was told to wrap up and finish"], notes, "the owner sees it was told")
+
+	async def test_a_reply_before_the_change_is_heard_is_not_nudged(self):
+		chat_id, topic = await self.chat(mode="agent", endless=True)
+		self.model.queue(inline({"text": "word " * 400, "chunk": 4, "delayMs": 150}, {"finish": "stop"}), call_step("finish", {"summary": "s", "verification": "v"}))
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Keep going"})
+		await self.client.wait_for(topic, lambda f: f.get("kind") == "segment.delta", timeout=20)
+		await self.client.request("chat.set", {"chatId": chat_id, "mode": "agent", "endless": False})
+		end = (await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=30))[-1]["data"]
+		self.assertEqual("finished", end["stop"], end)
+		kinds = [s["kind"] for s in self.segments(await self.last_turn(chat_id), "harness")]
+		self.assertEqual(["mode_changed"], kinds, "one note, with no nudge to call finish before it")
+
+	async def test_a_step_budget_starts_at_the_change_from_until_stopped(self):
+		await self.client.request("settings.set", {"tier": "app", "key": "ai.maxSteps", "value": 3})
+		chat_id, topic = await self.chat(mode="agent", endless=True)
+		steps = [call_step("fs_list", {"path": "src"}) for _ in range(5)]
+		slow = inline({"text": "word " * 200, "chunk": 4, "delayMs": 150}, {"toolCall": {"id": "c9", "name": "fs_read", "arguments": {"path": "src/main.c"}}}, {"finish": "tool_calls"})
+		self.model.queue(*steps, slow, call_step("finish", {"summary": "s", "verification": "v"}))
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Keep going"})
+		await self.client.wait_for(topic, lambda f: f.get("kind") == "segment.delta" and "word" in f["data"].get("text", ""), timeout=20)
+		await self.client.request("chat.set", {"chatId": chat_id, "mode": "agent", "endless": False})
+		end = (await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=30))[-1]["data"]
+		self.assertEqual("finished", end["stop"], "the steps before the change do not use up the budget: %s" % end)
+
+	async def test_a_mode_change_while_a_turn_runs_gives_the_new_instructions(self):
+		chat_id, topic = await self.chat(mode="agent")
+		slow = inline({"text": "word " * 200, "chunk": 4, "delayMs": 150}, {"toolCall": {"id": "c1", "name": "fs_list", "arguments": {"path": "src"}}}, {"finish": "tool_calls"})
+		self.model.queue(slow, text_step("Here is the answer."))
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Work"})
+		await self.client.wait_for(topic, lambda f: f.get("kind") == "segment.delta", timeout=20)
+		await self.client.request("chat.set", {"chatId": chat_id, "mode": "ask", "endless": False})
+		end = (await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=30))[-1]["data"]
+		self.assertEqual("finished", end["stop"], "a reply without a call ends an Ask turn")
+		told = self.model.requests()[-1]["body"]["messages"][-1]["content"]
+		self.assertIn('from "Agent" to "Ask" while you were working', told)
+		self.assertIn("# Mode: Ask", told, "with the mode's own instructions")
+
+	async def test_a_mode_change_between_turns_is_told_with_the_next_message(self):
+		chat_id, topic = await self.chat(mode="agent", endless=True)
+		self.model.queue(inline({"text": "word " * 400, "chunk": 4, "delayMs": 150}, {"finish": "stop"}))
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Keep going"})
+		await self.client.wait_for(topic, lambda f: f.get("kind") == "segment.delta", timeout=20)
+		await self.client.request("chat.stop", {"chatId": chat_id})
+		await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=20)
+		await self.client.request("chat.set", {"chatId": chat_id, "mode": "agent", "endless": False})
+		self.model.post("/_fake/reset", {})
+		self.model.queue(call_step("finish", {"summary": "s", "verification": "v"}), call_step("finish", {"summary": "s", "verification": "v"}))
+		self.assertEqual("finished", (await self.turn(chat_id, "Do this one thing"))["stop"])
+		sent = self.model.requests()[-1]["body"]["messages"]
+		self.assertIn('from "Agent, until stopped" to "Agent" since your last turn', sent[-1]["content"])
+		self.assertTrue(sent[-1]["content"].startswith("Do this one thing"), "the note follows the owner's words")
+		self.assertNotIn("wrap up", sent[-1]["content"], "the owner's own message says what to do")
+		self.assertRegex(sent[0]["content"], r"# Mode: Agent\r?\n", "and the system message is the new mode's")
+		turn = await self.last_turn(chat_id)
+		self.assertEqual("Do this one thing", turn["user"]["text"], "the note is the model's alone")
+		self.assertEqual("finished", (await self.turn(chat_id, "And this"))["stop"])
+		self.assertNotIn("changed this chat's mode", self.model.requests()[-1]["body"]["messages"][-1]["content"], "told once")
+
+	async def test_a_mode_change_stops_a_wait(self):
+		chat_id, topic = await self.chat(mode="agent", endless=True, permission="auto")
+		self.model.queue(
+			call_step("shell_run", {"command": "ping -n 60 127.0.0.1", "background": True}),
+			call_step("background_wait", {"seconds": 50}),
+			call_step("finish", {"summary": "s", "verification": "v"}))
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Keep going"})
+		await self.client.wait_for(topic, lambda f: f.get("kind") == "tool.state" and f["data"]["state"] == "running" and f["data"].get("tool", "background_wait") == "background_wait", timeout=20)
+		await asyncio.sleep(1)
+		began = time.monotonic()
+		await self.client.request("chat.set", {"chatId": chat_id, "mode": "agent", "endless": False})
+		end = (await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=30))[-1]["data"]
+		self.assertEqual("finished", end["stop"], end)
+		self.assertLess(time.monotonic() - began, 20, "it did not wait the task out")
+
 	async def test_the_ai_names_a_chat_with_no_name(self):
 		"""Owner, 2026-11-05: "agents should make a name for the tab so i can better find a chat"."""
 		chat_id, _ = await self.chat()

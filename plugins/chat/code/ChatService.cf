@@ -398,6 +398,14 @@ namespace Ai
 		chat->m_Turns.Push(turn);
 		if (chat->m_Title == c_NewChatTitle) chat->m_Title = TitleFrom(text);
 		if (Unnamed(chat)) message->m_Note = m_Prompts.Note("name_chat");
+		// A turn IED starts itself goes on with the work there was, so it wraps that up; the owner's message, and a chat's
+		// to one that had stopped, say what to do themselves (docs/04 "Changing the mode").
+		if (chat->ModeUntold()) {
+			const bool goesOn = !turn->m_Resumed.IsEmpty() || !turn->m_Origin.IsEmpty() || (chat->m_State == ChatState::Suspended && !sent.m_FromChatId.IsEmpty());
+			Core::String changed = m_Prompts.ModeChanged(chat->m_ToldMode.View(), Core::StringView(chat->InstructionsName()), false, goesOn && chat->ModeWrapsUp());
+			message->m_Note = message->m_Note.IsEmpty() ? changed : (message->m_Note + "\n\n") + changed.View();
+		}
+		chat->m_ToldMode = Core::String(chat->InstructionsName());
 		chat->m_Run = new ChatRun();
 		chat->m_Run->m_Turn = turn;
 		chat->m_State = ChatState::Running;

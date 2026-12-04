@@ -165,10 +165,16 @@ namespace Ai
 		m_Tools = Core::String(result);
 		ClaudeProcess* process = m_Process;
 		if (!process || !process->Running()) return;
+		const Core::StringView changed = Core::StringView("{\"subtype\":\"mcp_message\",\"server_name\":\"ied\",\"message\":{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}}");
+		// Mid-query the CLI may answer only once it is done with what it waits for, such as a call's result from IED: it is
+		// told without waiting, and its tools/list is served among the step's lines.
+		if (m_Querying) {
+			process->Send(ControlRequestLine(Core::StringView("ied-tools"), changed).View());
+			return;
+		}
 		Core::String error;
 		ClaudeSession* self = this;
-		process->Request(Core::StringView("{\"subtype\":\"mcp_message\",\"server_name\":\"ied\",\"message\":{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}}"),
-			c_ClaudeRequestMs, error, [self](ClaudeLine* line) { self->Serve(line); });
+		process->Request(changed, c_ClaudeRequestMs, error, [self](ClaudeLine* line) { self->Serve(line); });
 	}
 
 	void ClaudeSession::Settle(Core::StringView note, bool interrupt, int32 waitMs, ClaudeServe other) {

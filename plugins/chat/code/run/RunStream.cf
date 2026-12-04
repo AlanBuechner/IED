@@ -292,6 +292,32 @@ namespace Ai
 		m_Turn->m_Messages.Push(message);
 	}
 
+	void TurnRun::TellMode() {
+		if (m_Run->m_Cancelled || m_Ending || !m_Chat->ModeUntold()) return;
+		const Core::String from = m_Chat->m_ToldMode;
+		const Core::String to = Core::String(m_Chat->InstructionsName());
+		const bool wrapsUp = m_Chat->ModeWrapsUp();
+		m_Chat->m_ToldMode = to;
+		Core::StringBuilder shown;
+		shown.Append("The mode changed to ");
+		shown.Append(ModeLabel(to.View()));
+		shown.Append(wrapsUp ? "; the AI was told to wrap up and finish" : "; the AI was told");
+		UiNote(Core::StringView("mode_changed"), shown.View());
+		ModelMessage* message = new ModelMessage();
+		message->m_Role = Core::String("user");
+		message->m_Content = m_Chats->m_Prompts.ModeChanged(from.View(), to.View(), true, wrapsUp);
+		m_Turn->m_Messages.Push(message);
+		// The steps of a chat that ran until stopped are not a budget's, and replies before the change are not held against it.
+		if (from == "agent-endless") m_Steps = 0;
+		m_NoProgress = 0;
+		SaveChatHeader(LocalStateOf(m_Ws), m_Chat);
+		SaveRunning();
+	}
+
+	void TurnRun::ModeNoteLost() {
+		if (m_SystemMode.View() != Core::StringView(m_Chat->InstructionsName())) m_Chat->m_ToldMode = m_SystemMode;
+	}
+
 	// Taken under the lock, their mentions read without it; a turn stopped meanwhile leaves them for End to queue.
 	void TurnRun::DeliverMessages(bool inResult) {
 		Core::Array<OwnerMessage*> arrived;

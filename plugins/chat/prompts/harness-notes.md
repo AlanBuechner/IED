@@ -64,6 +64,17 @@ The call {tool} ({call_id}) was interrupted by a restart; its effect is unknown.
 ## steering_chat
 [Sent by another chat while you were working - not the owner's message; {chain}]: {text}
 
+## mode_changed
+[The owner changed this chat's mode from "{from}" to "{to}" since your last turn. Work as the system message's mode section says now.]
+
+## mode_changed_mid_turn
+[The owner changed this chat's mode from "{from}" to "{to}" while you were working. From now on, follow these instructions in place of the system message's mode section.]
+
+{instructions}
+
+## mode_changed_wrap_up
+[The owner changed this chat's mode from "{from}" to "{to}": wrap up and come to a stop. The chat no longer runs until stopped, whatever the system message says.] Finish the piece of work you are on and verify it; start nothing new. If a helper chat or a background task still does part of it, suspend until it is back. Mark the tasks you will not get to as skipped, with a note on what is left. Then call finish(summary, verification), which ends the turn.
+
 ## budget_warning
 You have used {percent}% of this run's {budget} budget. Wrap up: finish the current task, verify, and report.
 

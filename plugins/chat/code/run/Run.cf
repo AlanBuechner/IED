@@ -153,6 +153,7 @@ namespace Ai
 		Core::Array<Core::String> contributed;
 		m_Tools = TurnTools(m_Chats, m_Chat, m_Ws, contributed);
 		m_System = TurnSystem(m_Chats, m_Chat, m_Ws, m_Tools, m_Turn->m_UserText.View(), models, contributed);
+		m_SystemMode = Core::String(m_Chat->InstructionsName());
 		for (const Core::String& problem : contributed) m_Context->Log(problem.View());
 		return true;
 	}
@@ -314,6 +315,7 @@ namespace Ai
 				Finish(Core::StringView("user_cancelled"));
 				return;
 			}
+			TellMode();
 			// A chat that runs until stopped has no step budget: the owner ends it.
 			if (m_MaxSteps > 0 && m_Steps >= m_MaxSteps && !m_Chat->m_Endless) {
 				Pause(Core::StringView("budget"), Core::StringView("the turn used its step budget (ai.maxSteps); send a message to continue"));
@@ -336,7 +338,11 @@ namespace Ai
 			}
 			Core::String ended = m_Chats->TellEnded(m_Chat);
 			if (!ended.IsEmpty()) HarnessNote(Core::StringView("background_ended"), ended.View());
-			if (m_ClaudeCompacted) TellTasksAfterCompaction();
+			if (m_ClaudeCompacted) {
+				ModeNoteLost();
+				TellMode();
+				TellTasksAfterCompaction();
+			}
 		}
 		// Room in a local model's context before every step (docs/04 "Context management"), the running turn's own
 		// messages included: the mechanical tier, then a compaction with a summary. Claude compacts its own.
@@ -344,6 +350,10 @@ namespace Ai
 			const RoomMade made = MakeRoom(false, 0);
 			IED::HostLock guard(*m_Context);
 			if (made != RoomMade::None) m_Turn->m_Recoveries.Push(CompressedAt(made));
+			if (made == RoomMade::Compacted) {
+				ModeNoteLost();
+				TellMode();
+			}
 			if (m_Run->m_Cancelled) {
 				Finish(Core::StringView("user_cancelled"));
 				return;
@@ -416,7 +426,8 @@ namespace Ai
 			Progress();
 			RecordAssistant(result, false);
 			if (m_Chat->m_Mode != ChatMode::Agent) Finish(Core::StringView("finished"));
-			else NoProgress();
+			// A reply to a mode the owner has changed since: the next step tells it, which is all the nudge it needs.
+			else if (!m_Chat->ModeUntold()) NoProgress();
 		}
 		else if (verdict == StepVerdict::AnnouncedNoAction) {
 			RecordAssistant(result, false);
@@ -642,6 +653,7 @@ namespace Ai
 		const RoomMade made = MakeRoom(true, refused);
 		IED::HostLock guard(*m_Context);
 		if (made == RoomMade::Compacted) {
+			ModeNoteLost();
 			m_Turn->m_Recoveries.Push(Counted(Core::StringView("compacted after context_overflow"), count + 1));
 			return;
 		}

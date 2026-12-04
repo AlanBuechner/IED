@@ -740,6 +740,30 @@ Owner, 2026-11-11: "we should make sure we keep whatever is typed in the chats a
 
 Owner, 2026-11-07: "edit IED to add an option in the chat to disable the finish tool so you will run on an indefinite loop until i turn you off". The Mode menu's fourth choice, **Agent, until stopped**, is Agent mode with the chat's `endless` flag (`chat.set {mode: "agent", endless: true}`; kept in `chat.json`, in a chat's summary): the chat is offered no tool that ends its turn (`ToolSpec::m_EndsTurn`, finish), its system message takes `mode-agent-endless.md` in place of Agent's instructions (keep working: record what a step gave and go on with the next), a reply with no tool call is answered with `endless_no_finish` rather than `agent_no_finish`, a finish called from memory is refused with `endless_finish_refused`, and `ai.maxSteps` does not pause it. It still pauses as any turn does where it cannot go on - the model replying three times running without a call, a usage limit, an error - and the owner stops it with Stop. Choosing another mode clears the flag.
 
+## Changing the mode (built, 2026-12-03)
+
+Owner, 2026-12-03: "we should be able to change the mode of a chat an tell the AI what mode it was changed to. that way i can start in "agent until stopped" then switch to "agent" when i want the AI to wrap up what it was working on and come to a stop." Before this, `chat.set {mode}` changed the tools and the rules at once, but the AI was never told, so it kept following the old instructions.
+
+The chat now keeps which mode its AI was last told (`m_ToldMode`, `toldMode` in `chat.json`). When that differs from the mode the chat is in, IED tells the AI:
+
+| When | What the AI is told (`harness-notes.md`) |
+|---|---|
+| While a turn runs | `mode_changed_mid_turn`: the old and new mode, and the new mode's instructions. It comes before the next step. |
+| While a turn runs, from Agent until stopped to Agent | `mode_changed_wrap_up`: finish the piece of work in hand, start nothing new, mark the other tasks skipped, then call `finish`. |
+| Between turns | `mode_changed`, after the owner's message. That message says what to do, so nothing about wrapping up. |
+| On a turn IED starts itself (a restart, a background task's end, a reply a suspended chat waited for), from Agent until stopped to Agent | `mode_changed_wrap_up`, since that turn goes on with the old work. |
+
+- **Shown:** a change told while a turn runs is a line in the transcript (`mode_changed`).
+- **System message:** it stays as the turn began, so the model's server does not read the whole prompt again for it. (Changed tools still cost one re-read.) The next turn has the new one.
+- **After a compaction** the note may be gone from the context, so it is sent again while the system message is still the old mode's.
+- **Waits:** a change stops `chat_wait` and `background_wait`, as a message does.
+- **Step budget:** `ai.maxSteps` counts from the change when the chat ran until stopped before it.
+- **The menu stays clickable:** the composer's buttons are drawn again only when what they show changes. They used to be rebuilt at every piece of a streaming reply (3,000 times in ten seconds, measured), so a click on the Mode menu did nothing until the reply ended.
+- **No extra nudge:** a reply with no tool call, made before the AI heard of the change, is not nudged. The note follows it.
+- **Claude:** the note goes with the step's last tool result, and the CLI is told its tools changed just before. While a query runs, IED does not wait for the CLI's answer to that. Whether the real CLI offers `finish` on the very next request is not checked (only `tools/fake-claude` is); if it does not, the reply is nudged and `finish` is there for the next one.
+
+Checks: `test_chat.py` (`mode_change`, `until_stopped`, `reply_before_the_change`, `step_budget_starts`), `test_chat_background.py` (`woken_after`), `test_claude.py` (`mode_change`), unit `server.ai.replies.a_mode_change_waits_until_the_model_is_told`, `chat composer: a streaming reply leaves the buttons be...`, e2e `chat_mode_change_wraps_up`.
+
 ## Deleting a chat (built, 2026-10-22)
 
 Deleting a chat keeps it (owner, 2026-10-22: "it will get archived for 30 days before it gets fully deleted that way you can recover it later"). `chat.delete` moves the chat's folder whole to `chats-deleted/<chatId>/` beside `chats/` in the local state, with `deleted.json {deletedMs}`; the chat leaves the workspace's chats (its topic and Claude Code session go) and is listed under `deleted` on `chats:<wsId>` with `purgeMs`, when it goes for good. `chat.restore` moves it back and loads it as it was - turns, tasks, queue, allowed rules, its Claude session id - and `chat.purge` removes it at once. The server purges a chat deleted `ai.chats.keepDeletedDays` (30 by default, app or solution tier) ago when its workspace opens and every hour after (`plugins/chat/code/chats/DeletedChats.cf`). A running chat cannot be deleted (`conflict`): stop it first.

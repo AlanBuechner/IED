@@ -38,6 +38,30 @@ function paste(input, data) {
 	return event;
 }
 
+test("chat composer: a streaming reply leaves the buttons be - they are drawn again only when what they show changed", () => {
+	const [made] = composer();
+	try {
+		const model = { summary: { title: "T", state: "running", mode: "agent", endless: true, permission: "auto" }, running: () => true, pending: [], queued: ["next"], lastTurn: () => null, context: null, model: "m" };
+		const mode = () => made.el.querySelector(".chat-dd[title='Mode']");
+		const edit = () => made.el.querySelector(".chat-queued [title='Edit']");
+		made.update(model);
+		const before = [mode(), edit()];
+		made.update(model);
+		assertTrue(mode() === before[0] && edit() === before[1], "nothing changed: the same buttons, so a press on one is a click");
+		model.summary = Object.assign({}, model.summary, { endless: false });
+		made.update(model);
+		assertTrue(mode() !== before[0] && edit() === before[1], "the mode changed: only the selectors are drawn again");
+		assertEqual(mode().textContent, "Agent", "and show it");
+		assertEqual(made.el.querySelector(".chat-queued [title='Send it now']"), null, "no sending a queued message now while a turn runs");
+		model.running = () => false;
+		made.update(model);
+		assertTrue(made.el.querySelector(".chat-queued [title='Send it now']"), "the turn ended: it can be sent");
+	}
+	finally {
+		made.el.remove();
+	}
+});
+
 test("chat composer: pasted text is made plain - line breaks, spaces and invisible marks - its indentation kept", () => {
 	assertEqual(plainText("a\r\nb\rc"), "a\nb\nc", "Windows and old Mac line breaks");
 	assertEqual(plainText("one" + NBSP + "two" + EM_SPACE + "three"), "one two three", "other spaces are spaces");

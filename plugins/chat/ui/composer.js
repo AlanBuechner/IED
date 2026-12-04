@@ -224,7 +224,7 @@ export class Composer {
 		this.sendButton.title = waiting ? "Stop the wait and send it: the AI reads it at once; what it waited on goes on (Enter)"
 			: this.running ? "Send it into the running turn: the AI gets it after its current step (Enter)" : "Send (Enter)";
 		this.stopButton.hidden = !this.running;
-		replace(this.queuedEl, ...model.pending.map((text) => this.pendingRow(text)), ...model.queued.map((text, index) => this.queuedRow(text, index)));
+		this.renderQueued(model);
 		this.renderSelectors(summary, model);
 		this.renderTelemetry(model);
 	}
@@ -253,7 +253,21 @@ export class Composer {
 		this.focus();
 	}
 
+	// Drawn again only when what they show changed, as the selectors are: a streaming reply updates the composer many
+	// times a second, and a button replaced between a press and its release takes no click.
+	renderQueued(model) {
+		const shows = JSON.stringify([model.pending, model.queued, this.running]);
+		if (shows === this.queuedShown) return;
+		this.queuedShown = shows;
+		replace(this.queuedEl, ...model.pending.map((text) => this.pendingRow(text)), ...model.queued.map((text, index) => this.queuedRow(text, index)));
+	}
+
 	renderSelectors(summary, model) {
+		this.lastSelectors = [summary, model];
+		const shows = JSON.stringify([summary.mode, summary.endless, summary.permission, summary.privacy, summary.pinnedModel, summary.effort, summary.use, model.model, model.defaultEffort, this.solutionPrivacy]);
+		if (shows === this.selectorsShown && this.choices === this.choicesShown) return;
+		this.selectorsShown = shows;
+		this.choicesShown = this.choices;
 		const mode = modeChoice(summary);
 		const permission = PERMISSIONS.find(([id]) => id === summary.permission) || PERMISSIONS.find(([id]) => id === "auto");
 		// Each label with its menu, so a narrow chat (a board's, beside it) wraps them as pairs.
@@ -296,7 +310,6 @@ export class Composer {
 				if (choices && this.lastSelectors) this.renderSelectors(...this.lastSelectors);
 			});
 		}
-		this.lastSelectors = [summary, model];
 		// The model the next turn starts on, by name - a chat not sent yet too, from its use's settings - never "Default".
 		const name = nextModel(this.choices, { model: summary.pinnedModel || "", now: model.model || "", use: summary.use });
 		const label = choiceLabel(name, this.choices);

@@ -101,6 +101,7 @@ class Cli:
 		self.tools = []
 		self.next_id = 0
 		self.interrupted = False
+		self.stale_tools = False   # IED said its tools changed while a query ran
 		self.started = False
 
 	def flag(self, name):
@@ -147,7 +148,18 @@ class Cli:
 				self.answer(message, {"still_queued": []})
 				self.interrupted = True
 				continue
+			if self.tools_changed(message):
+				continue
 			held.append(message)
+
+	def tools_changed(self, message):
+		"""IED's word that its tools changed, answered at once; the query lists them again before its next response."""
+		request = message.get("request", {}) if message.get("type") == "control_request" else {}
+		if request.get("subtype") != "mcp_message" or request.get("message", {}).get("method") != "notifications/tools/list_changed":
+			return False
+		self.answer(message, {})
+		self.stale_tools = True
+		return True
 
 	def mcp(self, message):
 		return self.ask({"subtype": "mcp_message", "server_name": "ied", "message": message}).get("mcp_response", {})
@@ -274,7 +286,7 @@ class Cli:
 				if message.get("type") == "control_request" and message["request"].get("subtype") == "interrupt":
 					self.answer(message, {"still_queued": []})
 					self.interrupted = True
-				else:
+				elif not self.tools_changed(message):
 					self.backlog.append(message)
 		except queue.Empty:
 			return
@@ -289,6 +301,9 @@ class Cli:
 		self.state.log({"query": message.get("message", {}).get("content")})
 		self.interrupted = False
 		while True:
+			if self.stale_tools:
+				self.stale_tools = False
+				self.list_tools()
 			response = self.state.next_response() or {"blocks": [{"text": "(the fake has no response queued)"}]}
 			calls = self.respond(response)
 			if calls is None:

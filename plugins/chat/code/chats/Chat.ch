@@ -14,6 +14,11 @@ namespace Ai
 
 	const char* ChatModeName(ChatMode mode);
 	bool ReadChatMode(Core::StringView text, ChatMode& mode);
+	// The instructions a chat in `mode` works under (prompts/mode-<name>.md): the mode's name, or "agent-endless" for an
+	// Agent chat that runs until stopped.
+	const char* ModeInstructionsName(ChatMode mode, bool endless);
+	// Those instructions as the Mode menu names them: "Agent, until stopped".
+	const char* ModeLabel(Core::StringView instructions);
 	const char* PermissionModeName(PermissionMode mode);
 	bool ReadPermissionMode(Core::StringView text, PermissionMode& mode);
 	const char* ChatStateName(ChatState state);
@@ -381,6 +386,9 @@ namespace Ai
 		public Core::String m_Effort;                   // low, medium, high, xhigh or max; empty: its role's
 		public Core::String m_PinnedModel;              // a model of ai.models over its group's primary; empty: the group's
 		public bool m_Endless;                          // Agent, until stopped (docs/04 "Until stopped"): no finish, the turn goes on until the owner stops it
+		// The instructions its model was last told it works under (ModeInstructionsName), by a system message or a note;
+		// empty before its first turn. Kept in chat.json (docs/04 "Changing the mode").
+		public Core::String m_ToldMode;
 		public ChatPrivacy m_Privacy;                   // its own; a solution's ai.privacy.* adds to it (Privacy.ch)
 		public Core::String m_StartedBy;                // the chat whose chat_create or agent_run started it; "" for the owner's
 		public Core::String m_ClaudeSession;            // the Claude Code session holding its conversation (docs/04)
@@ -440,6 +448,11 @@ namespace Ai
 		public TurnLines* m_Lines;                      // its turns.jsonl indexed for pages; null until a page is read
 
 		public Turn* Current() const { return m_Turns.IsEmpty() ? nullptr : m_Turns[m_Turns.Count() - 1]; }
+		// The instructions its mode gives now, and whether its model has yet to hear they changed.
+		public const char* InstructionsName() const { return ModeInstructionsName(m_Mode, m_Endless); }
+		public bool ModeUntold() const { return !m_ToldMode.IsEmpty() && m_ToldMode.View() != Core::StringView(InstructionsName()); }
+		// Whether the change its model has yet to hear is the one that asks it to wrap up: from until stopped to Agent.
+		public bool ModeWrapsUp() const { return m_ToldMode == "agent-endless" && m_Mode == ChatMode::Agent && !m_Endless; }
 		// What the summary says of its turns, offloaded or not.
 		public int64 TurnCount() const { return m_Offloaded ? m_OffloadedTurns : m_Turns.Count(); }
 		public Core::String LastStop() const;

@@ -2824,6 +2824,40 @@ def chat_message_joins_the_running_turn(run):
 	run.shot("joined")
 
 
+@scenario(viewports=("desktop", "phone"), targets=("real",))
+def chat_mode_change_wraps_up(run):
+	"""The owner picks Agent in the Mode menu of a chat that runs until stopped, while its turn runs: the transcript says
+	the AI was told to wrap up, and the turn comes to an end (docs/04 "Changing the mode")."""
+	page = run.open()
+	# A model of its own with room for every tool: an Agent chat is sent about 27k tokens of them, and a compaction would
+	# take the scripted replies.
+	run.target.configure_model(nCtx=262144)
+	run.request("settings.set", {"tier": "app", "key": "ai.models", "value": {"roomy": {"endpoint": run.target.model_url + "/v1", "watchdog": {"prefillRate": 1000000}}}})
+	run.chat_id = run.request("chat.create", {"wsId": page.evaluate("ied_shell.wsId"), "mode": "agent", "endless": True, "permission": "auto", "model": "roomy"})["chatId"]
+	show_chat(run)
+	mode = ".view[data-ref='chat:%s'] .chat-selectors .chat-dd[title='Mode']" % run.chat_id
+	run.wait_text(mode, "Agent, until stopped")
+	run.target.queue_model(model_script({"text": "word " * 600, "chunk": 5, "delayMs": 300}, {"toolCall": {"name": "fs_list", "arguments": {"path": "."}}}, {"finish": "tool_calls"}),
+		model_script({"text": "Wrapping up.", "chunk": 6}, {"toolCall": {"name": "finish", "arguments": {"summary": "Stopped at a clean point", "verification": "Looked at the files"}}}, {"finish": "tool_calls"}))
+	send(page, "keep improving it")
+	streaming(page)
+	page.click(mode)
+	page.wait_for_selector(".menu .menu-item:has-text('Agent, until stopped')")
+	run.shot("menu")
+	page.locator(".menu .menu-item").get_by_text("Agent", exact=True).click()
+	run.wait_text(".chat-harness", "The mode changed to Agent; the AI was told to wrap up and finish", timeout=30000)
+	page.wait_for_selector(".chat-turn:last-child .chat-foot:has-text('Finished')", timeout=60000)
+	check("Agent, until stopped" not in page.text_content(mode), "the Mode menu shows Agent")
+	run.shot("wrapped-up")
+	# The browser closed and opened again: the note and the mode are the server's.
+	run.reload()
+	if run.phone or not page.is_visible(mode):
+		show_chat(run)
+	run.wait_text(".chat-harness", "the AI was told to wrap up and finish")
+	run.shot("reopened")
+	run.target.configure_model(nCtx=32768)
+
+
 THOUGHT_LINES = [
 	"The loop reads input, steps the simulation and renders; the question is where the fixed step comes from.",
 	"main sets dt to 1/60 and never changes it, so every frame advances the player by the same amount, whatever the frame actually took - "

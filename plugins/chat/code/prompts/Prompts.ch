@@ -34,6 +34,11 @@ namespace Ai
 		// The harness note `name` with each {key} replaced by its value in `values` ("key", "value", "key", ...).
 		public Core::String Note(const char* name, const Core::Array<Core::String>& values) const;
 		public Core::String Note(const char* name) const;
+		// What tells the model the owner changed the chat's mode (docs/04 "Changing the mode"): `from` and `to` instructions
+		// names. A turn's first message says only that it changed, since that turn's system message has the new
+		// instructions; while a turn runs (`midTurn`) the note carries them. With `wrapsUp`, from until stopped to Agent, it
+		// asks the model to wrap up and finish instead.
+		public Core::String ModeChanged(Core::StringView from, Core::StringView to, bool midTurn, bool wrapsUp) const;
 		// `text`, a message `sent` while a turn ran, as that turn reads it: the owner's under the note "steering", another
 		// chat's under "steering_chat" - it is not the owner's, and `chain` says where the count of chats messaging each other
 		// stands now (TurnChainNote).

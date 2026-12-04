@@ -75,8 +75,7 @@ namespace Ai
 		out.Append("\n\n");
 		out.Append(m_Style.View());
 		out.Append("\n\n");
-		const bool endless = context.m_Endless && mode == ChatMode::Agent;
-		out.Append(m_Modes.Get(Core::String(endless ? "agent-endless" : ChatModeName(mode))).View());
+		out.Append(m_Modes.Get(Core::String(ModeInstructionsName(mode, context.m_Endless))).View());
 		Core::StringView agentsMd = context.m_AgentsMd.View();
 		if (!agentsMd.IsEmpty()) {
 			out.Append("\n\n# The project's AGENTS.md\n\n");
@@ -135,6 +134,17 @@ namespace Ai
 	}
 
 	Core::String Prompts::Note(const char* name) const { return Note(name, Core::Array<Core::String>()); }
+
+	Core::String Prompts::ModeChanged(Core::StringView from, Core::StringView to, bool midTurn, bool wrapsUp) const {
+		Core::Array<Core::String> values;
+		values.Push(Core::String("from"));
+		values.Push(Core::String(ModeLabel(from)));
+		values.Push(Core::String("to"));
+		values.Push(Core::String(ModeLabel(to)));
+		values.Push(Core::String("instructions"));
+		values.Push(m_Modes.Get(Core::String(to)));
+		return Note(wrapsUp ? "mode_changed_wrap_up" : midTurn ? "mode_changed_mid_turn" : "mode_changed", values);
+	}
 
 	Core::String Prompts::Steering(const OwnerMessage& sent, const Core::String& text, const Core::String& chain) const {
 		Core::Array<Core::String> values;

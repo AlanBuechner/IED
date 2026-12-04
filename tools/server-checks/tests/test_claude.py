@@ -334,6 +334,25 @@ class ClaudeTurnTests(ClaudeCase):
 			"it reached Claude with the result of the round it came in, saying whose it is")
 		self.assertNotIn("use tabs", json.dumps(results["toolu_r"]))
 
+	async def test_a_mode_change_rides_with_the_steps_result_and_gives_the_new_tools(self):
+		await self.use_claude()
+		self.script({"blocks": [{"text": "Writing it."}, {"tool": "fs_write", "input": {"path": "notes.txt", "content": "hi\n"}, "id": "toolu_w"}]},
+			{"blocks": [{"tool": "finish", "input": {"summary": "s", "verification": "v"}, "id": "toolu_f"}]},
+			{"blocks": [{"text": "Done."}]})
+		chat_id, topic = await self.chat(mode="agent", endless=True)
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Keep going"})
+		approval = (await self.client.wait_for(topic, lambda f: f.get("kind") == "approval.request", timeout=30))[-1]["data"]
+		await self.client.request("chat.set", {"chatId": chat_id, "mode": "agent", "endless": False})
+		await self.client.request("chat.approve", {"chatId": chat_id, "approvalId": approval["approvalId"], "decision": "allow"})
+		end = (await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=30))[-1]["data"]
+		self.assertEqual("finished", end["stop"], end)
+		self.assertIn("wrap up and come to a stop", self.tool_results()["toolu_w"]["result"]["content"][0]["text"], "it reached Claude with the first result after the change")
+		log = self.log()
+		offered = [i for i, entry in enumerate(log) if "finish" in entry.get("tools", [])]
+		called = [i for i, entry in enumerate(log) if entry.get("toolResult", {}).get("id") == "toolu_f"]
+		self.assertTrue(offered and called and offered[0] < called[0], "the CLI listed finish before the response that calls it")
+		self.assertEqual(1, len(self.sessions_started()), "the session goes on")
+
 	async def test_a_message_during_the_last_answer_is_sent_before_the_turn_ends(self):
 		await self.use_claude()
 		self.script({"blocks": [{"text": " ".join(["word"] * 200)}], "delayMs": 20}, {"blocks": [{"text": "Using tabs."}]})

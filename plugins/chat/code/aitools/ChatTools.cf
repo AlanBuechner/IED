@@ -12,7 +12,7 @@ namespace Ai
 
 	Core::String AnswerOf(const Turn* turn) { return turn->Answer(); }
 
-	bool WaitInterrupted(const Chat* chat) { return chat && !chat->m_Pending.IsEmpty(); }
+	bool WaitInterrupted(const Chat* chat) { return chat && (!chat->m_Pending.IsEmpty() || chat->ModeUntold()); }
 
 	static Core::StringView FirstLine(Core::StringView text) {
 		int64 end = text.IndexOf('\n', 0);

@@ -55,6 +55,19 @@ class BackgroundTests(ChatCase):
 		finally:
 			other.abort()
 
+	# docs/04 "Changing the mode": a turn IED starts to go on with the work wraps it up when the mode changed meanwhile.
+	async def test_a_chat_woken_after_until_stopped_became_agent_wraps_up(self):
+		chat_id, topic = await self.chat(mode="agent", endless=True, permission="auto")
+		self.model.queue(call_step("shell_run", {"command": SLEEP, "background": True}, "b1"), call_step("suspend", {"reason": "waiting for it"}),
+			call_step("finish", {"summary": "s", "verification": "v"}))
+		self.assertEqual("suspended", (await self.turn(chat_id, "Keep going"))["stop"])
+		await self.client.request("chat.set", {"chatId": chat_id, "mode": "agent", "endless": False})
+		started, ended = await self.wake(topic)
+		self.assertEqual("background", started["user"].get("origin"), started)
+		self.assertEqual("finished", ended["stop"], ended)
+		told = self.model.requests()[-1]["body"]["messages"][-1]["content"]
+		self.assertIn("wrap up and come to a stop", told, "the work it goes on with is wrapped up")
+
 	async def test_the_ai_waits_for_a_background_task_and_is_not_told_twice(self):
 		chat_id, topic = await self.chat(permission="auto")
 		self.model.queue(call_step("shell_run", {"command": WAITED_SLEEP, "background": True}, "b1"), call_step("background_status", {}, "s1"),
