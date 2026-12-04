@@ -51,7 +51,7 @@ namespace Ai
 	static bool CallFromObject(const Serialization::DomNode& node, TextToolCall& call) {
 		if (node.Kind() != Serialization::DomKind::Object || node.Member("name").Kind() != Serialization::DomKind::String) return false;
 		Serialization::DomNode arguments = node.Member("arguments").IsValid() ? node.Member("arguments") : node.Member("parameters");
-		if (!arguments.IsValid()) return false;
+		if (!arguments.IsValid() || !IsToolName(node.Member("name").AsView())) return false;
 		call.m_Name = Core::String(node.Member("name").AsView());
 		call.m_Arguments = arguments.Kind() == Serialization::DomKind::String ? Core::String(arguments.AsView()) : IED::NodeJson(arguments);
 		return true;
@@ -94,6 +94,7 @@ namespace Ai
 	static void Qwen(Core::StringView text, Core::Array<CallSpan>& spans) {
 		Core::Regex pattern = Core::Regex("(?s)<tool_call>\\s*<function=([^>\\s]+)>(.*?)</function>\\s*</tool_call>");
 		for (const Core::RegexMatch& found : pattern.FindAll(text)) {
+			if (!IsToolName(found.Group(1))) continue;
 			CallSpan span;
 			span.m_Call.m_Name = Core::String(found.Group(1));
 			span.m_Call.m_Arguments = QwenArguments(found.Group(2));
@@ -171,8 +172,21 @@ namespace Ai
 		return calls;
 	}
 
+	bool IsToolName(Core::StringView name) {
+		if (name.IsEmpty() || name.ByteLength() > 128) return false;
+		for (int64 i = 0; i < name.ByteLength(); ++i) {
+			const int32 c = name.ByteAt(i);
+			const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+			if (letter) continue;
+			if (i == 0 || !((c >= '0' && c <= '9') || c == '.' || c == '-' || c == ':')) return false;
+		}
+		return true;
+	}
+
+	// A Qwen opener names its tool at once: "<function=" before anything a name starts with is the model writing about
+	// the format (a regex, a test), not a call.
 	int64 TextToolCallStart(Core::StringView text) {
-		Core::Regex opener = Core::Regex("<tool_call>|<function=|\\[TOOL_CALLS\\]|(?:<\\|start\\|>assistant)?<\\|channel\\|>\\S*\\s*to=functions\\.|```json\\s*\\{\\s*\"name\"");
+		Core::Regex opener = Core::Regex("<tool_call>|<function=[A-Za-z_]|\\[TOOL_CALLS\\]|(?:<\\|start\\|>assistant)?<\\|channel\\|>\\S*\\s*to=functions\\.|```json\\s*\\{\\s*\"name\"");
 		Core::RegexMatch found;
 		return opener.Search(text, found) ? found.Start() : -1;
 	}

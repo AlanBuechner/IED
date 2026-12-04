@@ -289,7 +289,14 @@ namespace Ai
 		ModelMessage* message = new ModelMessage();
 		message->m_Role = Core::String("user");
 		message->m_Content = Core::String(note);
-		m_Turn->m_Messages.Push(message);
+		if (m_InCalls) m_HeldNotes.Push(message);
+		else m_Turn->m_Messages.Push(message);
+	}
+
+	void TurnRun::ReleaseHeldNotes() {
+		m_InCalls = false;
+		for (ModelMessage* message : m_HeldNotes) m_Turn->m_Messages.Push(message);
+		m_HeldNotes.Clear();
 	}
 
 	void TurnRun::TellMode() {

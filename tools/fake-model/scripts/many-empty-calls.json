@@ -1,7 +1,7 @@
 {
 	"description": "One reply of six fs_read calls with empty arguments {} (missing the required path), as a small model looping on its tool format sends them; every request the same.",
 	"stopClass": "loop_detected",
-	"harness": "The third identical failure pauses with loop_detected; the three calls that never ran end interrupted, not streaming (no card spins after the turn).",
+	"harness": "The third identical failure is a loop: the three calls after it are refused at once ('Not run: ...'), and the stuck note follows the reply's last result, never between results.",
 	"responses": [
 		{
 			"steps": [

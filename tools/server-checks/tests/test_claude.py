@@ -15,7 +15,7 @@ import os
 import sys
 import time
 
-from test_chat import ChatCase, call_step, text_step
+from test_chat import ChatCase, call_step, harness_notes, text_step
 from server import REPO
 
 FAKE_CLAUDE = os.path.join(REPO, "tools", "fake-claude", "fake_claude.py")
@@ -629,14 +629,23 @@ class ClaudeUsageTests(ClaudeCase):
 		self.assertEqual(("claude-opus", []), (last["model"], self.notes(last)), "the next turn asks Claude again")
 		self.assertEqual("Opus again.", self.segments(last, "text")[-1]["text"].strip())
 
-	async def test_a_usage_limit_without_a_fallback_pauses(self):
+	# Nothing stops a turn by itself (docs/12 "Recovery policy"): with nothing in the chain to take over, it waits for the
+	# limit to free, and a message from the owner asks Claude again at once.
+	async def test_a_usage_limit_without_a_fallback_waits_for_claude(self):
 		await self.use_claude(fallback_model="none")
-		self.script({"error": "rate_limit", "text": "Claude AI usage limit reached|%d" % (int(time.time()) + HOUR)})
-		chat_id, _ = await self.chat()
-		end = await self.turn(chat_id)
-		self.assertEqual("usage_limit", end["stop"], end)
-		self.assertEqual("paused", (await self.summary(chat_id))["state"])
-		self.assertTrue(any("Claude refused the request" in n for n in self.notes(await self.last_turn(chat_id), "paused")))
+		self.script({"error": "rate_limit", "text": "Claude AI usage limit reached|%d" % (int(time.time()) + HOUR)}, {"blocks": [{"text": "Claude has room again."}]})
+		chat_id, topic = await self.chat()
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Hello"})
+		frames = await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end" or (f.get("kind") == "segment.start" and f["data"].get("kind") == "waiting"), timeout=60)
+		self.assertNotEqual("turn.end", frames[-1].get("kind"), frames[-1].get("data"))
+		note = frames[-1]["data"]["text"]
+		self.assertIn("Claude refused the request", note)
+		self.assertIn("so it waits for Claude - until the limit frees - and goes on then", note)
+		self.assertEqual("running", (await self.summary(chat_id))["state"], "no pause")
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Try again"})
+		end = (await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=60))[-1]["data"]
+		self.assertEqual("finished", end["stop"], end)
+		self.assertEqual("Claude has room again.", self.segments(await self.last_turn(chat_id), "text")[-1]["text"].strip())
 
 	async def test_a_weeks_pace_over_the_work_week(self):
 		"""ai.claude.paceDays "workweek": a weekly window's pace counts only the work days of the server's local time zone, and
@@ -853,8 +862,9 @@ class ClaudeSubscriptionTests(ClaudeCase):
 		await self.use_claude(fallback_model="none")
 		self.put("auth.json", {"loggedIn": True, "authMethod": "api_key", "apiProvider": "firstParty"})
 		chat_id, _ = await self.chat()
-		end = await self.turn(chat_id)
-		self.assertEqual("not_subscription", end["stop"], end)
+		end = await self.turn_until(chat_id, lambda seen: bool(harness_notes(seen, ("waiting",))))
+		self.assertEqual("user_cancelled", end["stop"], end)
+		self.assertIn("so it waits for Claude - asking again every minute at most", harness_notes(self.frames, ("waiting",))[0][1])
 		self.assertEqual([], self.sessions_started(), "no session was started")
 		self.assertEqual([], self.received("user"), "nothing was sent")
 		usage = await self.client.request("ai.usage", {})

@@ -40,6 +40,7 @@ namespace Ai
 	bool LooksLikeTextToolCall(Core::StringView text);
 	// Where the first tool-call opener in `text` starts; -1 when there is none.
 	int64 TextToolCallStart(Core::StringView text);
-	// Where the first tool-call opener in `text` starts; -1 when there is none.
-	int64 TextToolCallStart(Core::StringView text);
+	// Whether `name` could be a tool's: a letter or underscore, then letters, digits, "_", ".", "-" or ":", at most 128
+	// bytes. A name that is not (the "([^" of a regex the model wrote about) is the model's own text read as a call.
+	bool IsToolName(Core::StringView name);
 }

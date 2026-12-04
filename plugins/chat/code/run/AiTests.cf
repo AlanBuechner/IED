@@ -238,6 +238,19 @@ class DialectTests {
 		assert_true(!Ai::LooksLikeTextToolCall(View("I will now read the file.")), "nothing that looks like one");
 		assert_true(Ai::LooksLikeTextToolCall(View("<tool_call>{\"name\": \"fs_read\", \"argu")), "a cut call looks like one");
 	}
+
+	// A model writing about the Qwen format: its "<function=([^>\s]+)>" read as a call named "([^" looped a chat until it
+	// paused (the owner's LS chat, 2026-12-04).
+	[test("garbled_names_are_not_calls")]
+	public static void TestGarbled() {
+		Core::String rest;
+		assert_eq((int64)0, Ai::ParseTextToolCalls(View("The pattern is <tool_call>\n<function=([^>\\s]+)>(.*?)</function>\n</tool_call> and it reads the name."), rest).Count(), "a regex's group is no tool name");
+		assert_eq((int64)0, Ai::ParseTextToolCalls(View("<tool_call>{\"name\": \"([^\", \"arguments\": {}}</tool_call>"), rest).Count(), "nor is a JSON call's");
+		assert_true(!Ai::LooksLikeTextToolCall(View("it matches <function=[^>\\s]+> in the text")), "an opener names its tool at once");
+		assert_true(Ai::LooksLikeTextToolCall(View("<function=fs_read>")), "a real one does");
+		assert_true(Ai::IsToolName(View("fs_read")) && Ai::IsToolName(View("mcp.server:tool-x")) && Ai::IsToolName(View("_x1")), "tool names");
+		assert_true(!Ai::IsToolName(View("([^")) && !Ai::IsToolName(View("")) && !Ai::IsToolName(View("1abc")) && !Ai::IsToolName(View("fs read")), "not tool names");
+	}
 }
 
 [test("server.ai.probe")]

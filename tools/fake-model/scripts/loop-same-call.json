@@ -1,7 +1,7 @@
 {
 	"description": "Every request returns the same read_file call on a missing file.",
 	"stopClass": "loop_detected",
-	"harness": "After the same call + same error 3 times, pause with loop_detected and an explanation (never 'done').",
+	"harness": "After the same call + same error 3 times, the recovery ladder (docs/12 'Nothing stops a turn by itself'): the stuck note, and the call refused while repeated unchanged; never a pause, never 'done'.",
 	"responses": [
 		{
 			"steps": [

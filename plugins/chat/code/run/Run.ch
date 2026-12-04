@@ -2,8 +2,11 @@
 // model and streams the reply into segments; the reply is classified and acted on - tool calls run (permission check,
 // approval, result), an answer ends the turn in Ask and Plan mode, finish ends it in Agent mode - and every stop
 // reason gets its recovery (docs/12 "Recovery policy"): retries with backoff and the fallback models, continuing after
-// a cut, nudges as harness notes, a compaction on a context overflow. A reason past its bound pauses the chat, never
-// silently ends it. The thread holds the server lock only for what it reads and writes of the chat.
+// a cut, nudges as harness notes, a compaction on a context overflow. Nothing past its bound stops the turn: a model
+// that stays stuck climbs a ladder of recoveries (Recover), a server that stays down is tried again until it answers
+// (KeepTrying), and a step whose own code failed is tried again (Survive). Only the owner's stop, the step budget the
+// owner set, finish and suspend end a turn. The thread holds the server lock only for what it reads and writes of the
+// chat.
 
 include "ChatService.ch"
 include "Step.ch"
@@ -17,6 +20,10 @@ namespace Ai
 	const int64 c_RunNoProgressBound = 3;
 	const int64 c_RunSameErrorBound = 3;
 	const int64 c_RunMalformedBound = 3;
+	const int64 c_RunRecoverWaitMs = 5000;    // the first wait of the recovery ladder's waiting rungs; it doubles to c_RunMostBackoffMs
+	const int64 c_RunLoopErrorBytes = 400;    // of a looping call's error, what the notes quote
+	// What Claude's usage limit is waited for when its refusal named no time it frees.
+	const int64 c_RunUsageLimitWaitMs = 5 * 60000;
 	const int64 c_RunKeptToolResultBytes = 16 * 1024;
 	const int64 c_RunProgressEveryMs = 250;   // turn.progress at most this often
 	const int64 c_RunEstimateShownMs = 3000;  // a prompt estimated to take this long to read shows the estimate
@@ -56,21 +63,44 @@ namespace Ai
 		// A prefill that ran out its watchdog: its wait, doubled, is the floor under the retries' deadline for the rest of
 		// the turn, so a retry is never given the deadline that just failed (docs/12 "Watchdogs").
 		private void PrefillRanShort(const StepResult* result);
-		private bool Nudge(const char* reason, int64 bound, Core::StringView note);
+		// One more recovery of `reason` this step: the note goes to the model; past `bound` the model is stuck, and the
+		// ladder takes over (Recover) - or, for a cut, the server is tried again (KeepTrying). The lock is held.
+		private void Nudge(const char* reason, int64 bound, Core::StringView note);
 		private void NoProgress();
 		private void Transport(StepVerdict verdict, StepResult* result);
 		private void Overflow(StepResult* result);
 		private void Retry(StepVerdict verdict, StepResult* result, int64 bound);
-		// Why a step cut with nothing to continue from pauses: a stalled prefill names the watchdog's own numbers (docs/12
-		// "Watchdogs"), the usual cause being a server that reads the prompt slower than the rate measured on earlier steps.
+		// Why a step cut with nothing to continue from is tried again: a stalled prefill names the watchdog's own numbers
+		// (docs/12 "Watchdogs"), the usual cause being a server that reads the prompt slower than the rate measured on
+		// earlier steps.
 		private Core::String StallWhy(Core::StringView reason, const StepResult* result);
+		// A model stuck past `reason`'s bound (docs/12 "Recovery policy"): never a pause. `what` says what keeps happening.
+		// Each time the turn gets stuck it climbs a rung: (1) a note telling the model it is stuck and how to get out;
+		// (2) the note and a compacted context, so it no longer reads its own stuck replies; (3) the chain's next model,
+		// when there is one; then the note after a wait that doubles from c_RunRecoverWaitMs to a minute, so a model
+		// that cannot get out costs a request a minute rather than a hot loop. A call that succeeds starts the ladder
+		// again. The lock is held.
+		private void Recover(const char* reason, Core::StringView what);
+		// The model's server cannot serve the step past the retries (`reason`, `why`; `attempt` how many in a row): the
+		// next step waits - Retry-After when the server named one, else a backoff that doubles to a minute - and moves
+		// to the chain's next model every c_RunFallbackAfter attempts, back to the first after the last, until a server
+		// answers or the owner stops the turn. The owner is told once per outage. The lock is held.
+		private void KeepTrying(Core::StringView reason, Core::StringView why, int64 attempt, int64 retryAfterMs);
+		// The chain's next model for the rest of the turn, the first again after the last; false when there is no other.
+		// The lock is held.
+		private bool NextModel(Core::StringView reason);
+		// Waits `ms` before the next step: cut short by a stop, or by a message from the owner, which the step then takes.
+		// The lock is not held.
+		private void WaitToRecover(int64 ms);
 		private void Pause(Core::StringView reason, Core::StringView why);
 		private void Finish(Core::StringView stop);
-		// The turn's code let an exception escape (`message`: an RpcError's, else empty; `stack`: where it was thrown):
-		// the turn ends with harness_error, saying so, and the server's log has the rest.
+		// The turn's code let an exception escape before its steps began (`message`: an RpcError's, else empty; `stack`:
+		// where it was thrown): the turn ends with harness_error, saying so, and the server's log has the rest.
 		private void Failed(Core::StringView message, Core::StringView stack);
+		// A step's own code let an exception escape: logged as Failed logs it, the step's open calls closed with a result
+		// saying their effect is unknown, and the step tried again after a wait. The lock is not held.
+		private void Survive(Core::StringView message, Core::StringView stack);
 		private void End();
-		private bool Sleep(int64 ms);
 
 		// --- RunStream.cf: requests and streaming ---
 		// The request's JSON; `promptTokens` its estimate, images counted as images.
@@ -101,6 +131,8 @@ namespace Ai
 		private bool Compress();
 		// A note to the model, shown as a grey harness line; UiNote only shows it.
 		private void HarnessNote(Core::StringView kind, Core::StringView text);
+		// The notes held while a reply's calls ran, after its last result. The lock is held.
+		private void ReleaseHeldNotes();
 		private void UiNote(Core::StringView kind, Core::StringView text);
 		// Tells the model the chat's mode when the owner changed it since it was last told (docs/04 "Changing the mode"): the
 		// new instructions as a note, or, from until stopped to Agent, to wrap up and finish. The lock is held.
@@ -159,7 +191,11 @@ namespace Ai
 		private void ToolState(Segment* segment, const char* state);
 		private void Resolve(Segment* segment, const ToolOutcome& outcome, int64 ms);
 		private void InterruptUnrunCalls(Core::StringView note);
-		private void TrackLoop(ToolCallDraft* call, const ToolOutcome& outcome);
+		// The call `key` (its name and arguments) and how it came out: the same call failing the same way
+		// c_RunSameErrorBound times in a row is a loop (loop_detected), recovered by the ladder (Recover) and refused
+		// from then on while the model repeats it (`refused`); a call that succeeds ends it and starts the ladder again.
+		// The lock is held.
+		private void TrackLoop(ToolCallDraft* call, Core::StringView key, const ToolOutcome& outcome, bool refused);
 		private void TrackModified(Core::StringView path, int64 plus, int64 minus);
 
 		// --- RunClaude.cf: Claude through the owner's CLI (docs/04 "The Claude Code provider") ---
@@ -191,8 +227,9 @@ namespace Ai
 		// Reads the query to its result.
 		private void DrainClaude();
 		// Claude cannot serve the turn (`claudeBlocked`): after the CLI refused it for a usage limit, the chain's next
-		// candidate, Claude or not; after no subscription sign-in or no CLI, the next that is not Claude; or a pause saying
-		// why. The next turn asks Claude again. The lock is held.
+		// candidate, Claude or not; after no subscription sign-in or no CLI, the next that is not Claude. With none, the
+		// turn waits and asks Claude again - a usage limit until it frees, a sign-in every minute - saying so once. The
+		// next turn asks Claude again. The lock is held.
 		private void ClaudeBlocked();
 		// The call's result to the CLI's tools/call for it; the step's `last` call's carries the messages that came meanwhile.
 		private void AnswerClaude(Core::StringView toolUseId, const ToolOutcome& outcome, bool last);
@@ -203,7 +240,8 @@ namespace Ai
 		private Core::String m_ClaudeAside;                            // messages that came mid-query, for the next tool result
 		private Core::Array<IED::ToolImage> m_ClaudeAsideImages;       // and their images
 		private Core::String m_ClaudeBlocked;                          // why Claude cannot serve this turn; empty while it can
-		private Core::String m_ClaudeBlockedStop;                      // the stop a pause for it records: usage_limit, not_subscription
+		private Core::String m_ClaudeBlockedStop;                      // why, as a reason: usage_limit, not_subscription, no_claude_cli
+		private int64 m_ClaudeFreesMs;                                 // when a usage limit Claude named frees; 0 when it named none
 		private bool m_ClaudeCompacted;                                // the CLI compacted the conversation since the last step
 		// After the CLI compacted the conversation - its summary may leave the task list out - the tasks told again while
 		// any is open (tasks_after_compaction). The lock is held.
@@ -226,9 +264,23 @@ namespace Ai
 		// Recovery counts of the step in progress, by stop reason; reset when a step makes progress.
 		private Core::HashMap<Core::String, int64> m_Counts;
 		private int64 m_NoProgress;
-		private Core::String m_LastCallKey;
-		private int64 m_SameErrors;
+		private Core::String m_LoopCall;    // the call failing the same way in a row: its name and arguments
+		private Core::String m_LoopError;   // and its error, as its card shows it
+		private int64 m_SameErrors;         // how many times in a row
 		private int64 m_Malformed;
+		private int64 m_Rung;               // the recovery ladder's rung the turn last climbed to (Recover); 0 when not stuck
+		private int64 m_RungStep;           // the step it climbed in: one rung a step
+		private bool m_RungMoved;           // a rung moved the turn to the chain's next model: once until a call succeeds
+		private int64 m_RungWaits;          // the waits the ladder made since a call last succeeded: each doubles the last
+		private bool m_CompactNext;         // the next step compacts the context first: a rung of the ladder
+		private int64 m_WaitNextMs;         // and waits this long first: a rung, or a server tried again
+		private bool m_Retrying;            // the owner was told the turn keeps trying a server (KeepTrying)
+		private int64 m_HarnessErrors;      // steps in a row whose own code failed (Survive)
+		private int64 m_ClaudeWaits;        // tries in a row while Claude could not serve the turn and nothing took over
+		// While a reply's calls run, the notes for the model wait for its last result: a user message between a reply's
+		// tool results breaks the strict chat templates.
+		private bool m_InCalls;
+		private Core::Array<ModelMessage*> m_HeldNotes;
 		private int64 m_PrefillFloorMs;   // the least a prefill watchdog allows this turn, after one ran short
 		private int64 m_RequestHead;      // the step's request's system message and tools, hashed (ExpectedRead)
 		private int64 m_RequestRead;      // what its server was expected to read of it
@@ -246,6 +298,10 @@ namespace Ai
 		private int64 m_OpenedMs;
 		private int64 m_ProgressMs;   // when turn.progress last went out
 	}
+
+	// `what` with its `count` in `turn`'s recoveries, a long run of the same one named once: "retried after
+	// connect_failed (57x)".
+	void Recovered(Turn* turn, Core::StringView what, int64 count);
 
 	// Starts `chat`'s current turn on a thread of its own; inside the host lock.
 	void StartRun(Chats* chats, Chat* chat, const IED::Workspace& ws);
