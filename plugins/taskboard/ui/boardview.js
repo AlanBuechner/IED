@@ -59,8 +59,6 @@ export class BoardView extends ViewTab {
 		this.archived = false;
 		this.dragged = null;      // what is dragged: {id} a card, {column} a column's header
 		this.dropAt = null;
-		this.adding = null;       // the column whose quick add is open
-		this.addText = "";
 		this.phoneColumn = remembered(COLUMN_KEY);
 		this.uploads = new Uploads(this.store, () => this.renderStatus(), (text) => this.ied.toast(text, { level: "error" }));
 		this.status = h("span.tk-status.muted");
@@ -109,8 +107,6 @@ export class BoardView extends ViewTab {
 		if (phone && !all.some((c) => c.column.id === this.phoneColumn)) this.phoneColumn = all.length ? all[0].column.id : "";
 		const focused = document.activeElement && this.columns.contains(document.activeElement) ? document.activeElement.closest(".tk-card") : null;
 		const focusedId = focused ? focused.dataset.id : "";
-		const typing = this.columns.querySelector(".tk-quick textarea");
-		const caret = typing && document.activeElement === typing ? [typing.selectionStart, typing.selectionEnd] : null;
 		const scrolls = new Map([...this.columns.querySelectorAll(".tk-cards")].map((el) => [el.dataset.column, el.scrollTop]));
 		const across = this.columns.scrollLeft;
 		replace(this.phoneTabs, phone ? all.map(({ column, tasks }) => h("button.tk-phone-tab", {
@@ -124,11 +120,6 @@ export class BoardView extends ViewTab {
 		if (focusedId) {
 			const again = this.cardEl(focusedId);
 			if (again) again.focus({ preventScroll: true });
-		}
-		if (this.adding) {
-			const field = this.columns.querySelector(".tk-quick textarea");
-			if (field && !focusedId) field.focus({ preventScroll: true });
-			if (field && caret) field.setSelectionRange(caret[0], caret[1]);
 		}
 	}
 
@@ -187,7 +178,7 @@ export class BoardView extends ViewTab {
 		h("span.name", null, column.title), h("span.tk-count", null, String(tasks.length)),
 		column.kind === "ready" && board.queue.paused ? h("span.chip.warn", null, "Paused") : null,
 		h("span.grow"),
-		h("button.ib", { title: "Add a task to " + column.title, "aria-label": "Add a task to " + column.title, hidden: column.kind === "active" || column.kind === "review" || column.kind === "done", on: { click: () => this.startAdd(column.id) } }, icon("add")),
+		h("button.ib", { title: "Add a task to " + column.title, "aria-label": "Add a task to " + column.title, hidden: column.kind === "active" || column.kind === "review" || column.kind === "done", on: { click: () => this.newTask({ column: column.id }) } }, icon("add")),
 		h("button.ib", { title: "Column menu", "aria-label": column.title + " column menu", on: { click: (event) => this.columnMenu(column, event.currentTarget) } }, icon("ellipsis")));
 		return h("section.tk-column", { dataset: { column: column.id, kind: column.kind }, "aria-label": column.title }, header, cards, this.quickAdd(column));
 	}
@@ -200,38 +191,10 @@ export class BoardView extends ViewTab {
 		return h("div.tk-column-empty.muted", null, text);
 	}
 
+	// "Add a task" at a column's foot: New Task, the draft in this column (in Ready: queued when it is made).
 	quickAdd(column) {
 		if (column.kind === "active" || column.kind === "review" || column.kind === "done") return null;
-		if (this.adding !== column.id) return h("button.tk-quick-open", { on: { click: () => this.startAdd(column.id) } }, icon("add"), column.kind === "ready" ? "Add a ready task" : "Add a task");
-		const field = h("textarea.input-field", { rows: "2", placeholder: "What should be done (Enter adds it)", "aria-label": "Title of the new task", on: {
-			input: () => {
-				this.addText = field.value;
-			},
-			keydown: (event) => {
-				if (event.key === "Enter" && !event.shiftKey) {
-					event.preventDefault();
-					this.add(column.id, field);
-				}
-				else if (event.key === "Escape") this.endAdd();
-				event.stopPropagation();
-			},
-			paste: (event) => {
-				const lines = (event.clipboardData.getData("text/plain") || "").split("\n").map((line) => line.trim()).filter(Boolean);
-				if (lines.length < 2 || field.value.trim()) return;
-				event.preventDefault();
-				this.addMany(column.id, lines);
-			},
-		} });
-		field.value = this.addText;
-		return h("div.tk-quick", null, field, h("div.tk-quick-row", null,
-			h("button.btn.primary", { on: { click: () => this.add(column.id, field) } }, "Add"),
-			h("button.btn.flat", { on: { click: () => this.endAdd() } }, "Close"),
-			h("span.grow"),
-			h("button.btn.flat", { title: "Description, files, model and the rest", on: { click: () => {
-				const title = field.value.trim();
-				this.endAdd();
-				this.newTask({ column: column.id, title });
-			} } }, "More...")));
+		return h("button.tk-quick-open", { title: "A new task in " + column.title, on: { click: () => this.newTask({ column: column.id }) } }, icon("add"), column.kind === "ready" ? "Add a ready task" : "Add a task");
 	}
 
 	card(task) {
@@ -402,37 +365,6 @@ export class BoardView extends ViewTab {
 		if (!whole) return;
 		const links = (whole.task.links || []).filter((l) => l.kind !== link.kind || l.ref !== link.ref);
 		await this.actions.update(id, { links: [...links, link] });
-	}
-
-	// -----------------------------------------------------------------------------------------------------------------
-	// Adding
-
-	startAdd(column) {
-		this.adding = column;
-		this.addText = "";
-		this.draw();
-		const field = this.columns.querySelector(".tk-quick textarea");
-		if (field) field.focus();
-	}
-
-	endAdd() {
-		this.adding = null;
-		this.addText = "";
-		this.draw();
-	}
-
-	async add(column, field) {
-		const title = field.value.trim();
-		if (!title) return field.focus();
-		this.addText = "";
-		field.value = "";
-		field.focus();
-		if (!(await this.store.attempt("create", { set: { title }, column }))) this.addText = title;
-	}
-
-	async addMany(column, lines) {
-		if (!(await confirmDialog({ title: "Add " + lines.length + " tasks", message: "Each line you pasted becomes a task.", confirm: "Add" }))) return;
-		for (const line of lines) if (!(await this.store.attempt("create", { set: { title: line.slice(0, 200) }, column }))) return;
 	}
 
 	// -----------------------------------------------------------------------------------------------------------------

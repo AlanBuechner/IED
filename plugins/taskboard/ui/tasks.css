@@ -59,9 +59,6 @@
 .tk-quick-open { display: flex; align-items: center; gap: var(--space-2); height: 28px; padding: 0 var(--space-4); color: var(--text-2); font-size: var(--font-size-sm); text-align: left; flex: none; }
 .tk-quick-open:hover { color: var(--text-0); background: var(--veil); }
 .tk-quick-open .ci { width: 14px; height: 14px; }
-.tk-quick { padding: var(--space-2) var(--space-3) var(--space-3); flex: none; }
-.tk-quick textarea { width: 100%; height: auto; padding: var(--space-3); font: inherit; font-size: var(--font-size-ui); resize: none; line-height: 1.35; }
-.tk-quick-row { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
 
 .tk-phone-tabs { display: none; }
 
@@ -238,9 +235,6 @@ button.tk-th:hover { color: var(--text-0); background: var(--veil); }
 .tk-tgroup { display: flex; align-items: center; gap: var(--space-2); width: 100%; height: 28px; padding: 0 var(--space-3); background: var(--bg-1); border-bottom: var(--border-width) solid var(--border-0); color: var(--text-1); font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); text-align: left; }
 .tk-tgroup:hover { color: var(--text-0); }
 .tk-tgroup .ci { width: 12px; height: 12px; }
-.tk-tquick { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); }
-.tk-tquick > .ci { width: 14px; height: 14px; color: var(--text-2); flex: none; }
-.tk-tquick .input-field { flex: 0 1 520px; min-width: 0; }
 .tk-tquick-open { width: 100%; }
 .tk-table.phone { min-width: 0; }
 .tk-table.phone .tk-trow { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); min-height: 56px; padding: var(--space-3) var(--space-4); }

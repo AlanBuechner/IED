@@ -4132,6 +4132,14 @@ DROP = """([selector, name, data, board]) => {
 	at.dispatchEvent(new DragEvent('drop', where));
 	return marked;
 }"""
+PASTE_TEXT = """([selector, text]) => {
+	const carried = new DataTransfer();
+	carried.setData('text/plain', text);
+	const el = document.querySelector(selector);
+	el.focus();
+	el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: carried }));
+}"""
+
 PASTE = """([selector, name, data]) => {
 	const carried = new DataTransfer();
 	carried.items.add(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name, { type: 'image/png' }));
@@ -4154,22 +4162,40 @@ def task_board(run):
 	filtered, deleted and brought back; columns added, renamed and deleted."""
 	page = open_tasks(run)
 	show_column(run, "Backlog")
-	page.click(".tk-column[data-column='backlog'] .tk-quick-open")
-	page.keyboard.type("Pause menu")
-	page.keyboard.press("Enter")
-	page.wait_for_selector(".tk-card:has-text('Pause menu')")
-	page.keyboard.type("Settings page")
-	page.keyboard.press("Enter")
-	page.wait_for_selector(".tk-card:has-text('Settings page')")
-	page.keyboard.press("Escape")
-	page.wait_for_selector(".tk-quick", state="detached")
-
-	# New Task is a task's page, for a draft: it starts at the title and is on no column until Create.
-	page.click(".tk-board .tk-toolbar .btn.primary:has-text('New Task')")
+	# A column's Add a task is New Task in that column; lines pasted into its empty title are a task each.
 	draft = ".tk-task.draft"
+	page.click(".tk-column[data-column='backlog'] .tk-quick-open")
 	page.wait_for_selector(draft + " .tk-title")
 	page.wait_for_function("document.activeElement && document.activeElement.matches('.tk-task.draft .tk-title')")
-	page.keyboard.type("Fix the resize crash")
+	if page.is_visible(draft + " .tk-side-toggle"):
+		page.click(draft + " .tk-side-toggle")
+	check(page.eval_on_selector(draft + " .tk-side select[aria-label='Column']", "el => el.value") == "backlog", "the draft is in the column it was started from")
+	page.evaluate(PASTE_TEXT, [draft + " .tk-title", "- Pause menu\n- Settings page\n"])
+	page.click(".popup.dialog .btn.primary:has-text('Add')")
+	page.wait_for_selector(draft, state="detached")
+	if run.phone:
+		show_tasks(run)
+	wait_column(run, "Backlog", ["Pause menu", "Settings page"])
+	for _ in range(50):
+		if not page.evaluate(DRAFTS_STATE):
+			break
+		page.wait_for_timeout(100)
+	check(page.evaluate(DRAFTS_STATE) == [], "the draft the lines were pasted in is gone: %r" % page.evaluate(DRAFTS_STATE))
+
+	# New Task is a task's page, for a draft: it starts at the title and is on no column until Create. A title typed
+	# across its saves keeps each space (the server keeps it without its outer ones).
+	page.click(".tk-board .tk-toolbar .btn.primary:has-text('New Task')")
+	page.wait_for_selector(draft + " .tk-title")
+	page.wait_for_function("document.activeElement && document.activeElement.matches('.tk-task.draft .tk-title')")
+	page.keyboard.type("Fix the ")
+	for _ in range(50):
+		if page.evaluate(DRAFTS_STATE) == ["Fix the"]:
+			break
+		page.wait_for_timeout(100)
+	check(page.evaluate(DRAFTS_STATE) == ["Fix the"], "the title's first words saved: %r" % page.evaluate(DRAFTS_STATE))
+	page.wait_for_timeout(400)
+	page.keyboard.type("resize crash")
+	check(page.input_value(draft + " .tk-title") == "Fix the resize crash", "the space stayed: %r" % page.input_value(draft + " .tk-title"))
 	page.fill(draft + " .tk-description-field", "It dies at zero height.")
 	if page.is_visible(draft + " .tk-side-toggle"):
 		page.click(draft + " .tk-side-toggle")

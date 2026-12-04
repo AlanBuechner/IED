@@ -26,7 +26,6 @@ export class ListView extends ViewTab {
 		super(ctx, viewId);
 		this.archived = false;
 		this.folded = new Set();      // the groups shown closed
-		this.adding = false;
 		this.group = h("select.input-field.tk-group", { "aria-label": "Group by", title: "Group the rows", on: { change: () => {
 			this.group.blur();
 			this.change({ group: this.group.value });
@@ -99,21 +98,14 @@ export class ListView extends ViewTab {
 		this.count.textContent = tasks.length === 1 ? "1 task" : tasks.length + " tasks";
 		const focused = document.activeElement && this.body.contains(document.activeElement) && document.activeElement.closest(".tk-trow");
 		const focusedId = focused ? focused.dataset.id : "";
-		const typing = this.body.querySelector(".tk-tquick input");
-		const typed = typing ? typing.value : "";
-		const typingNow = typing && document.activeElement === typing;
 		this.body.classList.toggle("phone", phone);
 		replace(this.body,
 			phone ? null : this.headRow(),
 			tasks.length ? groups.map((group) => this.groupEl(group)) : h("div.tk-empty.muted", null, isFiltering(filter) ? "No task matches the filter." : "No tasks yet: New Task adds one."),
-			this.quickAdd(typed));
+			this.quickAdd());
 		if (focusedId) {
 			const again = this.body.querySelector(".tk-trow[data-id='" + CSS.escape(focusedId) + "']");
 			if (again) again.focus({ preventScroll: true });
-		}
-		if (typingNow) {
-			const field = this.body.querySelector(".tk-tquick input");
-			if (field) field.focus({ preventScroll: true });
 		}
 	}
 
@@ -200,36 +192,8 @@ export class ListView extends ViewTab {
 		event.preventDefault();
 	}
 
-	// "Add a task" at the foot: one title after another, into the first open column.
-	quickAdd(typed) {
-		if (!this.adding) return h("button.tk-quick-open.tk-tquick-open", { on: { click: () => {
-			this.adding = true;
-			this.redraw();
-			const field = this.body.querySelector(".tk-tquick input");
-			if (field) field.focus();
-		} } }, icon("add"), "Add a task");
-		const close = () => {
-			this.adding = false;
-			this.redraw();
-		};
-		const field = h("input.input-field", { type: "text", placeholder: "What should be done (Enter adds it)", "aria-label": "Title of the new task", value: typed, on: {
-			keydown: async (event) => {
-				event.stopPropagation();
-				if (event.key === "Escape") return close();
-				if (event.key !== "Enter") return;
-				event.preventDefault();
-				const title = field.value.trim();
-				if (!title) return;
-				field.value = "";
-				if (!(await this.store.attempt("create", { set: { title } }))) field.value = title;
-			},
-		} });
-		return h("div.tk-tquick", null, icon("add"), field,
-			h("button.btn.flat", { title: "Description, files, model and the rest", on: { click: () => {
-				const title = field.value.trim();
-				this.adding = false;
-				this.newTask({ title });
-			} } }, "More..."),
-			h("button.btn.flat", { on: { click: close } }, "Close"));
+	// "Add a task" at the foot: New Task, as the toolbar's (the draft goes in the first open column).
+	quickAdd() {
+		return h("button.tk-quick-open.tk-tquick-open", { title: "A new task", on: { click: () => this.newTask({}) } }, icon("add"), "Add a task");
 	}
 }

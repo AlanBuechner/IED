@@ -20,6 +20,11 @@ const RELOAD_AFTER_MS = 60;
 const LAST_SAVES = new Map();
 export const savedOf = (id) => LAST_SAVES.get(id) || Promise.resolve();
 
+// The lines of pasted text, each without a list's mark ("- ", "1. ", "- [ ] "), blank ones left out.
+function pastedLines(event) {
+	return (event.clipboardData.getData("text/plain") || "").split("\n").map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "").trim()).filter(Boolean);
+}
+
 export class TaskView {
 	constructor(ctx, id) {
 		this.ctx = ctx;
@@ -70,6 +75,13 @@ export class TaskView {
 				this.title.blur();
 			},
 			blur: () => this.leftField("title"),
+			paste: (event) => {
+				const lines = pastedLines(event);
+				if (lines.length < 2 || !this.blankDraft()) return;
+				event.preventDefault();
+				event.stopPropagation();
+				this.createMany(lines);
+			},
 		} });
 		this.description = h("div.tk-section");
 		this.checklist = h("div.tk-section");
@@ -231,8 +243,10 @@ export class TaskView {
 			this.tabDraft = draft;
 		}
 		this.renderHead();
-		// What is typed and not sent yet stays; a focus alone does not keep the title from coming.
-		if (!("title" in this.pending) && this.title.value !== this.task.title) this.title.value = this.task.title;
+		// What is typed and not sent yet stays; a focus alone does not keep the title from coming. The server keeps a title
+		// without its outer spaces: one being typed keeps the space before its next word.
+		const typed = document.activeElement === this.title && this.title.value.replace(/\n/g, " ").trim() === this.task.title;
+		if (!("title" in this.pending) && !typed && this.title.value !== this.task.title) this.title.value = this.task.title;
 		grow(this.title);
 		// A new task starts at its title.
 		if (draft && !this.focusedOnce && !this.task.title) {
@@ -320,9 +334,46 @@ export class TaskView {
 		}
 	}
 
+	// Nothing typed, attached or linked in this draft yet (its details beside it aside).
+	blankDraft() {
+		return !!(this.task && this.task.draft) && !this.title.value.trim() && !(this.task.description || "").trim() && !(this.task.checklist || []).length && !(this.task.files || []).length && !(this.task.links || []).length;
+	}
+
+	// Several lines pasted into a blank draft's title: a task each, made at once in the draft's column with its details
+	// (due date, priority, labels, model, what the AI should do); the draft itself is then gone.
+	async createMany(lines) {
+		const column = this.store.board.columns.find((c) => c.id === this.task.column);
+		const where = column ? " in " + column.title + (column.kind === "ready" ? ", in the queue" : "") : "";
+		if (!(await confirmDialog({ title: "Add " + lines.length + " tasks", message: "Each line you pasted becomes a task" + where + ".", confirm: "Add" }))) return;
+		if (this.creating || !this.blankDraft()) return;
+		this.creating = true;
+		try {
+			await this.flush();
+			while (this.saving) await this.inFlight;
+			const set = {};
+			for (const key of ["due", "priority", "labels", "mode", "model", "effort"]) {
+				const value = this.task[key];
+				if (value !== undefined && value !== "" && value !== null && !(Array.isArray(value) && !value.length)) set[key] = value;
+			}
+			const made = [];
+			for (const line of lines) {
+				const answer = await this.store.attempt("create", { set: Object.assign({}, set, { title: line.slice(0, 200) }), column: this.task.column || "" });
+				if (!answer) break;
+				made.push(answer.id);
+			}
+			if (!made.length) return;
+			this.pending = {};
+			clearTimeout(this.saveTimer);
+			await this.actions.discard(this.id);
+			this.ied.toast(made.length === 1 ? "Made " + made[0] + "." : "Made " + made.length + " tasks, " + made[0] + " to " + made[made.length - 1] + ".");
+		}
+		finally {
+			this.creating = false;
+		}
+	}
+
 	async discard() {
-		const blank = !this.title.value.trim() && !(this.task.description || "").trim() && !(this.task.checklist || []).length && !(this.task.files || []).length && !(this.task.links || []).length;
-		if (!blank && !(await confirmDialog({ title: "Discard this new task", message: "What you put in it goes to IED's trash.", confirm: "Discard", danger: true }))) return;
+		if (!this.blankDraft() && !(await confirmDialog({ title: "Discard this new task", message: "What you put in it goes to IED's trash.", confirm: "Discard", danger: true }))) return;
 		this.pending = {};
 		clearTimeout(this.saveTimer);
 		await this.actions.discard(this.id);
