@@ -18,6 +18,17 @@ namespace TaskBoard
 		public ColumnKind m_Kind;
 	}
 
+	// A saved way of looking at the tasks (docs/36 "In the UI"): a board, a list or a calendar, with its own filter.
+	class SavedView
+	{
+		public Core::String m_Id;
+		public Core::String m_Name;
+		public Core::String m_Kind;     // board, list, calendar
+		public Core::String m_Filter;   // as the filter box has it: "menu label:ui priority:high"
+		public Core::String m_Sort;     // a field, "-" before it for the other way; "" the board's order
+		public Core::String m_Group;    // "", column, priority, label, due
+	}
+
 	// A place in the queue.
 	class QueueEntry
 	{
@@ -52,6 +63,7 @@ namespace TaskBoard
 	{
 		public Core::String m_WsId;
 		public Core::Array<Column*> m_Columns;
+		public Core::Array<SavedView*> m_Views;
 		public int64 m_NextId;
 		public Core::Array<Ticket*> m_Tickets;
 		public Core::Array<QueueEntry*> m_Queue;
@@ -68,6 +80,7 @@ namespace TaskBoard
 
 		public Ticket* Find(Core::StringView id) const;
 		public Column* FindColumn(Core::StringView id) const;
+		public SavedView* FindView(Core::StringView id) const;
 		public Column* ColumnOf(ColumnKind kind) const;
 		// The first open column: where a task goes back to when its own column is gone or not one to rest in.
 		public Column* FirstOpen() const;
@@ -79,7 +92,7 @@ namespace TaskBoard
 		public Column* Resting(const Ticket& ticket) const;
 		// The tasks its `after` names that are not finished (in Review or Done, archived or gone).
 		public Core::Array<Core::String> Waits(const Ticket& ticket) const;
-		// The tasks resting in `column`, in order.
+		// The tasks resting in `column`, in order (drafts are in none).
 		public Core::Array<Ticket*> InColumn(Core::StringView column) const;
 		// Puts a task into `column` before task `before` ("": at the end); the tasks whose rank changed, it among them.
 		public Core::Array<Ticket*> Place(Ticket* ticket, Core::StringView column, Core::StringView before);
@@ -99,10 +112,16 @@ namespace TaskBoard
 	}
 
 	void DefaultColumns(Core::Array<Column*>& columns);
+	// A Board, a List and a Calendar.
+	void DefaultViews(Core::Array<SavedView*>& views);
+	// Sets what `set` has of a view - name, filter, sort, group, and its kind when it is `made` - each checked first;
+	// throws bad_request, with the view unchanged.
+	void SetView(SavedView& view, const Serialization::DomNode& set, bool made);
+	void WriteViews(IED::JsonWriter& json, const TicketBoard& board);
 	// The columns `list` ([{id, title, kind}]) names; throws bad_request when a kind is missing or there twice, or an id or
 	// title is.
 	Core::Array<Column*> ColumnsFrom(const Serialization::DomNode& list);
-	// board.json.
+	// board.json. Views a file has that cannot be used are left out; with none left, the default ones are shown.
 	Core::String WriteBoardFile(const TicketBoard& board);
 	// False when `text` is none; the board keeps its columns then.
 	bool ReadBoardFile(Core::StringView text, TicketBoard& board);

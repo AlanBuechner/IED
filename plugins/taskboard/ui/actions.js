@@ -1,5 +1,5 @@
-// actions.js - what can be done with a task from anywhere it is shown (docs/36 "In the UI"): the board's cards, the Tasks
-// tool window's rows and the task's own page share one menu and one set of calls.
+// actions.js - what can be done with a task from anywhere it is shown (docs/36 "In the UI"): the views' cards and rows, the
+// Tasks tool window's rows and the task's own page share one menu and one set of calls.
 
 import { h } from "/ui-kit/dom.js";
 import { MenuHost } from "/ui-kit/menu.js";
@@ -7,7 +7,6 @@ import { confirmDialog } from "/ui-kit/dialog.js";
 import { columnOfKind, modeOf, MODES, PRIORITIES, progressOf, queueIndex, runOf, sentence, shownColumn } from "./model.js";
 
 const PHONE = "(max-width: 719px)";
-const BOARD = "tasks:board";
 const TASK_SHARE = 0.45;
 const menus = new MenuHost();
 const modelNames = new Map();
@@ -57,16 +56,36 @@ export class TaskActions {
 		return this.store.board;
 	}
 
-	// The task's page: beside the board when that is shown - where the last one opened there is, so one page follows the
-	// cards - else as a tab.
-	open(id, { fromBoard = false } = {}) {
+	// The task's page: beside the view it is opened `from` (a view's tab) - in place of the task shown there, so one page
+	// follows the cards, unless that one is a draft - else as a tab.
+	open(id, { from = "" } = {}) {
 		const ref = "task:" + id;
 		const state = this.ied.tabs.state();
-		if (!fromBoard || isPhone() || state.open.includes(ref)) return this.ied.tabs.open(ref, { preview: false });
-		const boardGroup = (state.groups || []).find((g) => (g.tabs || []).includes(BOARD));
-		const beside = (state.groups || []).find((g) => g !== boardGroup && boardGroup && g.activity === boardGroup.activity && /^task:/.test(g.active || ""));
-		if (beside) return this.ied.tabs.replace(beside.active, ref);
-		return this.ied.tabs.openBeside(BOARD, ref, { size: TASK_SHARE });
+		if (!from || isPhone() || state.open.includes(ref) || !state.open.includes(from)) return this.ied.tabs.open(ref, { preview: false });
+		const home = (state.groups || []).find((g) => (g.tabs || []).includes(from));
+		const beside = (state.groups || []).find((g) => g !== home && home && g.activity === home.activity && /^task:/.test(g.active || ""));
+		if (beside && !this.isDraft(beside.active.slice("task:".length))) return this.ied.tabs.replace(beside.active, ref);
+		return this.ied.tabs.openBeside(from, ref, { size: TASK_SHARE });
+	}
+
+	isDraft(id) {
+		const task = this.store.task(id);
+		return !!(task && task.draft);
+	}
+
+	// A draft goes on the board (`ready`: and in the queue): the task's whole state, or null (said in a toast).
+	publish(id, ready) {
+		return this.store.attempt("publish", { id, ready: !!ready });
+	}
+
+	// A draft thrown away: a blank one is gone, another goes to the trash, with Undo.
+	async discard(id) {
+		const answer = await this.store.attempt("discard", { id });
+		if (!answer) return false;
+		const ref = "task:" + id;
+		if (this.ied.tabs.state().open.includes(ref)) this.ied.tabs.close(ref);
+		if (answer.trash && answer.trash.length) this.ied.toast("Discarded the draft " + id + ".", { action: { label: "Undo", run: () => this.restore(answer.trash, id) } });
+		return true;
 	}
 
 	openChat(chatId) {
@@ -201,6 +220,7 @@ export class TaskActions {
 	rows(id, context) {
 		const task = this.store.task(id);
 		if (!task) return { rows: [], act: {} };
+		if (task.draft) return this.draftRows(id, context);
 		const board = this.board;
 		const column = shownColumn(board, task);
 		const progress = progressOf(board, id);
@@ -215,7 +235,7 @@ export class TaskActions {
 		const line = () => {
 			if (rows.length && rows[rows.length - 1].kind !== "separator") rows.push({ kind: "separator" });
 		};
-		if (!context.page) item("open", "Open", () => this.open(id, { fromBoard: !!context.fromBoard }), "go-to-file");
+		if (!context.page) item("open", "Open", () => this.open(id, { from: context.from || "" }), "go-to-file");
 		if (run) item("chat", "Open Its Chat", () => this.openChat(run.chatId), "comment-discussion", !!run.chatId);
 		line();
 		if (progress && progress.needs) item("continue", "Continue...", () => this.goOn(id, true), "debug-continue");
@@ -244,6 +264,22 @@ export class TaskActions {
 		return { rows, act };
 	}
 
+	// A draft's menu: open it, create it, or throw it away.
+	draftRows(id, context) {
+		const rows = [];
+		const act = {};
+		const item = (key, label, fn, iconName) => {
+			rows.push({ kind: "item", id: key, label, enabled: true, icon: "$(" + iconName + ")" });
+			act[key] = fn;
+		};
+		if (!context.page) item("open", "Open", () => this.open(id, { from: context.from || "" }), "go-to-file");
+		item("publish", "Create", () => this.publish(id, false), "check");
+		item("publishReady", "Create and Mark Ready", () => this.publish(id, true), "play");
+		rows.push({ kind: "separator" });
+		item("discard", "Discard", () => this.discard(id), "trash");
+		return { rows, act };
+	}
+
 	submenu(id, menuId, act) {
 		const task = this.store.task(id);
 		if (!task) return [];
@@ -268,7 +304,8 @@ export class TaskActions {
 		return rows;
 	}
 
-	// The task's menu at `at` (an event, an element). `context`: {fromBoard, page, el - what a popup of it is put at}.
+	// The task's menu at `at` (an event, an element). `context`: {from - the view's tab it is shown in, page, el - what a
+	// popup of it is put at}.
 	menu(id, at, context = {}) {
 		const { rows, act } = this.rows(id, context);
 		if (!rows.length) return;

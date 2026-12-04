@@ -33,7 +33,7 @@
 			]
 		},
 		"activities": [
-			{ "id": "ied.taskboard", "title": "Tasks", "icon": "$(project)", "order": 36, "documents": ["tasks", "task", "scratch", "chat"], "emptyWell": ["ied.taskboard.show", "ied.taskboard.new", "ied.taskboard.scratch"], "newTab": "ied.taskboard.show" }
+			{ "id": "ied.taskboard", "title": "Tasks", "icon": "$(project)", "order": 36, "documents": ["tasks", "task", "scratch", "chat"], "emptyWell": ["ied.taskboard.show", "ied.taskboard.new", "ied.taskboard.scratch"], "newTab": "ied.taskboard.newView" }
 		],
 		"toolWindows": [
 			{ "id": "ied.taskboard.list", "title": "Tasks", "icon": "$(project)", "view": "TaskList", "defaultDock": "left", "activity": "ied.taskboard", "phoneNav": false }
@@ -42,6 +42,7 @@
 			{ "id": "ied.taskboard.show", "title": "Task Board", "category": "View", "icon": "$(project)" },
 			{ "id": "ied.taskboard.new", "title": "New Task...", "category": "Tasks", "icon": "$(add)" },
 			{ "id": "ied.taskboard.newAbout", "title": "New Task About This...", "category": "Tasks", "icon": "$(project)" },
+			{ "id": "ied.taskboard.newView", "title": "New View...", "category": "Tasks", "icon": "$(add)" },
 			{ "id": "ied.taskboard.open", "title": "Open Task", "category": "Tasks" },
 			{ "id": "ied.taskboard.scratch", "title": "Scratch Pad", "category": "Tasks", "icon": "$(notebook)" },
 			{ "id": "ied.taskboard.pause", "title": "Pause or Resume the Task Queue", "category": "Tasks", "icon": "$(debug-pause)" }
@@ -58,6 +59,12 @@
 			],
 			"tab/context": [
 				{ "command": "ied.taskboard.newAbout", "group": "8_tasks", "when": "tabKind == 'doc' || tabKind == 'board' || tabKind == 'chat'" }
+			],
+			// The Tasks strip's "+" makes a view (a Board, a List, a Calendar); its right button also starts a task or opens
+			// the scratch pad.
+			"tabs/new": [
+				{ "command": "ied.taskboard.new", "group": "1_tasks", "order": 1, "when": "tabKind == 'tasks' || tabKind == 'task' || tabKind == 'scratch'" },
+				{ "command": "ied.taskboard.scratch", "group": "1_tasks", "order": 2, "when": "tabKind == 'tasks' || tabKind == 'task' || tabKind == 'scratch'" }
 			]
 		},
 		"statusBarItems": [

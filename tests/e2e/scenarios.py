@@ -4003,7 +4003,7 @@ def preview_links_open_on_middle_click(run):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# The task board (docs/36): the board, a task's page, the queue and the scratch pad.
+# The task board (docs/36): the board, a task's page (a new task's too), the queue, the views and the scratch pad.
 
 TASKS_STATE = """async () => {
 	const m = await import('/plugins/ied.taskboard/ui/model.js');
@@ -4021,8 +4021,29 @@ TASK_VIDEO = """async () => { const c = document.createElement('canvas'); c.widt
 	return await new Promise((done) => { const f = new FileReader(); f.onload = () => done(f.result.split(',')[1]); f.readAsDataURL(new Blob(parts)); }); }"""
 
 
+VIEWS_STATE = """async () => {
+	const m = await import('/plugins/ied.taskboard/ui/model.js');
+	return m.viewsOf(m.storeOf(null, ied_shell.wsId).board);
+}"""
+DRAFTS_STATE = """async () => {
+	const m = await import('/plugins/ied.taskboard/ui/model.js');
+	return m.draftsOf(m.storeOf(null, ied_shell.wsId).board).map((t) => t.title);
+}"""
+DEFAULT_VIEWS = (("board", "Board", "board"), ("list", "List", "list"), ("calendar", "Calendar", "calendar"))
+
+
 def tasks_call(run, method, **params):
 	return run.request("ied.taskboard/" + method, dict({"wsId": run.page.evaluate("ied_shell.wsId")}, **params))
+
+
+def reset_views(run):
+	"""The views every board starts with, as they start; any other one deleted."""
+	have = [v["id"] for v in run.page.evaluate(VIEWS_STATE)]
+	for view, name, kind in DEFAULT_VIEWS:
+		tasks_call(run, "view", id=view, set={"name": name, "filter": "", "sort": "", "group": ""} if view in have else {"name": name, "kind": kind})
+	for view in have:
+		if view not in [v[0] for v in DEFAULT_VIEWS]:
+			tasks_call(run, "view", id=view, remove=True)
 
 
 def open_tasks(run):
@@ -4037,6 +4058,7 @@ def open_tasks(run):
 		tasks_call(run, "stop", id=task)
 	for task in state["tasks"]:
 		tasks_call(run, "delete", id=task)
+	reset_views(run)
 	page.wait_for_function("document.querySelectorAll('.tk-card').length === 0")
 	return page
 
@@ -4128,8 +4150,8 @@ def column_menu(run, title):
 
 @scenario(viewports=("desktop", "phone"), targets=("real",))
 def task_board(run):
-	"""Tasks made on the board and in New Task (with a picture), moved by hand, keyboard and menu, filtered, deleted and
-	brought back; columns added, renamed and deleted."""
+	"""Tasks made on the board and with New Task (on the task page, with a picture), moved by hand, keyboard and menu,
+	filtered, deleted and brought back; columns added, renamed and deleted."""
 	page = open_tasks(run)
 	show_column(run, "Backlog")
 	page.click(".tk-column[data-column='backlog'] .tk-quick-open")
@@ -4142,16 +4164,26 @@ def task_board(run):
 	page.keyboard.press("Escape")
 	page.wait_for_selector(".tk-quick", state="detached")
 
-	page.click(".tk-board .tk-toolbar .btn.primary")
-	page.wait_for_selector(".tk-new")
+	# New Task is a task's page, for a draft: it starts at the title and is on no column until Create.
+	page.click(".tk-board .tk-toolbar .btn.primary:has-text('New Task')")
+	draft = ".tk-task.draft"
+	page.wait_for_selector(draft + " .tk-title")
+	page.wait_for_function("document.activeElement && document.activeElement.matches('.tk-task.draft .tk-title')")
 	page.keyboard.type("Fix the resize crash")
-	page.fill(".tk-new textarea", "It dies at zero height.")
-	page.select_option(".tk-new select[aria-label='Priority']", "urgent")
-	page.set_input_files(".tk-new input[type=file]", [{"name": "mock up.png", "mimeType": "image/png", "buffer": base64.b64decode(page.evaluate(TASK_PICTURE))}])
-	page.wait_for_selector(".tk-extra:has-text('mock up.png')")
+	page.fill(draft + " .tk-description-field", "It dies at zero height.")
+	if page.is_visible(draft + " .tk-side-toggle"):
+		page.click(draft + " .tk-side-toggle")
+	page.select_option(draft + " .tk-side select[aria-label='Priority']", "urgent")
+	page.set_input_files(draft + " input[type=file]", [{"name": "mock up.png", "mimeType": "image/png", "buffer": base64.b64decode(page.evaluate(TASK_PICTURE))}])
+	page.wait_for_function("(document.querySelector('.tk-task.draft .tk-file.image img') || {}).naturalWidth === 320")
+	check(page.evaluate(DRAFTS_STATE) == ["Fix the resize crash"], "a draft until Create: %r" % page.evaluate(DRAFTS_STATE))
+	wait_column(run, "Backlog", ["Pause menu", "Settings page"])
 	run.shot("new")
-	page.click(".tk-new .btn.primary:has-text('Create')")
-	page.wait_for_selector(".tk-new", state="detached")
+	page.click(draft + " .tk-task-head .btn.primary:has-text('Create')")
+	page.wait_for_selector(draft, state="detached")
+	page.wait_for_selector(".tk-task .tk-task-head .tk-stage:has-text('Backlog')")
+	if run.phone:
+		show_tasks(run)
 	page.wait_for_selector(".tk-card:has-text('Fix the resize crash') img.tk-cover")
 	page.wait_for_function("document.querySelector('img.tk-cover').naturalWidth === 320")
 	wait_column(run, "Backlog", ["Pause menu", "Settings page", "Fix the resize crash"])
@@ -4390,13 +4422,13 @@ def task_queue(run):
 	run.wait_text(".view[data-ref='chat:%s']" % whole["runs"][0]["chatId"], "Make it warmer.")
 	run.shot("chat")
 
-	# New Task > Create and Mark Ready; Stop puts it back where it was.
+	# New Task About This... (a draft that links the file) > Create and Mark Ready; Stop puts it back where it was.
 	page.evaluate("void ied_shell.commands.run('ied.taskboard.newAbout', { path: 'README.md', kind: 'file' })")
-	page.wait_for_selector(".tk-new .tk-extra:has-text('README.md')")
-	page.fill(".tk-new input[aria-label='Title']", "Explain the readme")
+	page.wait_for_selector(".tk-task.draft .tk-link:has-text('README.md')")
+	page.fill(".tk-task.draft .tk-title", "Explain the readme")
 	run.target.queue_model({"description": "e2e", "stopClass": "none", "harness": "-", "responses": [{"steps": [{"role": "assistant"}, {"text": "Reading it. ", "chunk": 6}, {"stall": 200}, {"finish": "stop"}, {"usage": True}, {"done": True}]}]})
-	page.click(".tk-new .btn:has-text('Create and Mark Ready')")
-	page.wait_for_selector(".tk-new", state="detached")
+	page.click(".tk-task.draft .tk-task-head .btn:has-text('Create and Mark Ready')")
+	page.wait_for_selector(".tk-task.draft", state="detached")
 	wait_column(run, "In Progress", ["Explain the readme"])
 	page.evaluate("void ied_shell.commands.run('ied.taskboard.show')")
 	page.wait_for_selector(".tk-board .tk-column")
@@ -4431,6 +4463,149 @@ def task_queue(run):
 	wait_review(run, {"Write the goodbye", "Document main"})
 	run.request("settings.reset", {"tier": "app", "key": "ai.permissions"})
 	check(tasks_call(run, "read", id=third)["task"]["runs"][0]["result"] == "finished", "it finished once approved")
+
+
+def view_menu(run, label):
+	"""The view menu of the view shown, and what is picked in it."""
+	run.page.click(".tk-view-menu:visible")
+	run.page.click(".menu-item:has-text(\"%s\")" % label)
+
+
+def list_rows(run):
+	return run.texts(".tk-list-view:visible .tk-trow .tk-ttitle > .ellip")
+
+
+def close_tab(run, ref):
+	"""A tab closed as its person closes it: its x, on a phone the shell's own close."""
+	if run.phone:
+		run.page.evaluate("(ref) => ied_shell.closeTab(ref)", ref)
+	else:
+		run.page.click(".tab[data-ref='%s'] .x" % ref)
+
+
+@scenario(viewports=("desktop", "phone"), targets=("real",))
+def task_views(run):
+	"""Views as Jira has them: a List made with New View (filtered, sorted and grouped, all of it kept with the board), a
+	Calendar whose days take dragged tasks and start new ones, a view renamed and deleted. A new task is a draft until
+	Create: its page closed empty, it is gone; closed with a title, it is kept, and reopened and discarded."""
+	import datetime
+	page = open_tasks(run)
+	today = datetime.date.today()
+	other_day = today.replace(day=15 if today.day != 15 else 16).isoformat()
+	make_task(run, "Crash on resize", priority="urgent", labels=["bug"], due=today.isoformat())
+	make_task(run, "Save slots", "todo", labels=["feature"])
+	wrong = make_task(run, "Wrong font", priority="low", labels=["bug", "ui"])
+
+	# New View: the strip's "+" (a phone: the view menu), a List of the bugs.
+	if run.phone:
+		view_menu(run, "New View...")
+	else:
+		page.click(".dock-host:not([hidden]) .tabs-new")
+	page.wait_for_selector(".tk-new-view")
+	page.click(".tk-new-view .tk-kind[data-kind='list']")
+	page.fill(".tk-new-view .tk-dialog-field input >> nth=0", "Bugs")
+	page.fill(".tk-new-view .tk-dialog-field input >> nth=1", "label:bug")
+	run.shot("new-view")
+	page.click(".tk-new-view .btn.primary:has-text('Create')")
+	page.wait_for_selector(".tk-new-view", state="detached")
+	page.wait_for_function("document.querySelectorAll('.tk-list-view .tk-trow').length === 2")
+	bugs = [v for v in page.evaluate(VIEWS_STATE) if v["name"] == "Bugs"]
+	check(len(bugs) == 1 and bugs[0]["kind"] == "list" and bugs[0]["filter"] == "label:bug", "the view is the board's: %r" % bugs)
+	ref = "tasks:" + bugs[0]["id"]
+	if not run.phone:
+		page.wait_for_selector(".tab.on[data-ref='%s']:has-text('Bugs')" % ref)
+
+	# Sorted by priority, the other way, and grouped by label.
+	if run.phone:
+		view_menu(run, "Sort: Priority")
+		view_menu(run, "Sort: Priority")
+		view_menu(run, "Group: Label")
+	else:
+		page.click(".tk-th[data-field='priority']")
+		page.wait_for_selector(".tk-th[data-field='priority'][aria-sort='ascending']")
+		page.click(".tk-th[data-field='priority']")
+		page.wait_for_selector(".tk-th[data-field='priority'][aria-sort='descending']")
+		page.select_option(".tk-group", "label")
+	page.wait_for_function("document.querySelectorAll('.tk-tgroup').length === 2")
+	check(run.texts(".tk-tgroup .name") == ["bug", "ui"], "a group for each label: %r" % run.texts(".tk-tgroup .name"))
+	check(list_rows(run)[:2] == ["Wrong font", "Crash on resize"], "the lowest priority first: %r" % list_rows(run))
+	run.shot("list")
+	# All of it is the view's: it is there after a reload.
+	time.sleep(0.8)
+	run.reload()
+	page.wait_for_selector(".tk-list-view .tk-tgroup", timeout=20000)
+	check(list_rows(run)[:2] == ["Wrong font", "Crash on resize"], "kept: %r" % list_rows(run))
+
+	# The Calendar: a task on the day it is due; one dragged from No due date to a day is due then.
+	view_menu(run, "Calendar")
+	page.wait_for_selector(".tk-calendar-view .tk-month")
+	day = "[data-day='%s']" % today.isoformat()
+	page.wait_for_selector(".tk-calendar " + day + " .tk-chip-task:has-text('Crash on resize')")
+	page.wait_for_selector(".tk-undated .tk-chip-task:has-text('Save slots')")
+	if not run.phone:
+		drag_task(run, ".tk-undated .tk-chip-task:has-text('Wrong font')", ".tk-day[data-day='%s']" % other_day)
+		page.wait_for_selector(".tk-day[data-day='%s'] .tk-chip-task:has-text('Wrong font')" % other_day)
+		check(tasks_call(run, "read", id=wrong)["task"]["due"] == other_day, "due on the day it was dropped on")
+	run.shot("calendar")
+
+	# A day's "+" starts a task due that day; Ctrl+Enter creates it.
+	if run.phone:
+		page.click(".tk-agenda-day" + day + " .tk-day-head button")
+	else:
+		page.click(".tk-day" + day + " .tk-day-add")
+	page.wait_for_function("document.activeElement && document.activeElement.matches('.tk-task.draft .tk-title')")
+	check(page.evaluate("document.querySelector('.tk-task.draft .tk-side input[type=date]').value") == today.isoformat(), "due that day")
+	page.keyboard.type("Ship the demo")
+	page.keyboard.press("Control+Enter")
+	page.wait_for_selector(".tk-task.draft", state="detached")
+	page.wait_for_selector(".toast:has-text('Made')")
+	if run.phone:
+		page.evaluate("void ied_shell.commands.run('ied.taskboard.show')")
+		page.wait_for_selector(".tk-board .tk-column")
+		view_menu(run, "Calendar")
+	page.wait_for_selector(".tk-calendar " + day + " .tk-chip-task:has-text('Ship the demo')")
+
+	# A new task's page closed with nothing in it: no task. Closed with a title: kept as a draft, reopened, discarded.
+	before = len(page.evaluate("async () => { const m = await import('/plugins/ied.taskboard/ui/model.js'); return [...m.storeOf(null, ied_shell.wsId).board.tasks.keys()]; }"))
+	page.click(".tk-calendar-view .tk-toolbar .btn.primary:has-text('New Task')")
+	page.wait_for_selector(".tk-task.draft .tk-title")
+	draft_ref = page.get_attribute(".view:has(.tk-task.draft)", "data-ref")
+	close_tab(run, draft_ref)
+	page.wait_for_function("async (n) => { const m = await import('/plugins/ied.taskboard/ui/model.js'); const b = m.storeOf(null, ied_shell.wsId).board; return b.tasks.size === n && !m.draftsOf(b).length; }", arg=before)
+	gone = page.evaluate("(id) => ied_shell.client.request('ied.taskboard/read', { wsId: ied_shell.wsId, id }).then(() => 'there', (e) => e.code)", draft_ref[len("task:"):])
+	check(gone == "not_found", "the empty draft is gone from the server: %s" % gone)
+	if run.phone:
+		page.evaluate("void ied_shell.commands.run('ied.taskboard.new')")
+	else:
+		page.click(".tk-calendar-view .tk-toolbar .btn.primary:has-text('New Task')")
+	page.wait_for_selector(".tk-task.draft .tk-title")
+	draft_ref = page.get_attribute(".view:has(.tk-task.draft)", "data-ref")
+	page.keyboard.type("Half an idea")
+	run.shot("draft")
+	close_tab(run, draft_ref)
+	page.wait_for_selector(".toast:has-text('as a draft')")
+	check(page.evaluate(DRAFTS_STATE) == ["Half an idea"], "kept, with what was typed: %r" % page.evaluate(DRAFTS_STATE))
+	if not run.phone:
+		page.wait_for_selector(".tk-list-window .tk-list-section:has-text('Drafts') .tk-row:has-text('Half an idea')")
+		run.shot("drafts-window")
+	page.click(".toast:has-text('as a draft') button:has-text('Reopen')")
+	page.wait_for_function("(document.querySelector('.tk-task.draft .tk-title') || {}).value === 'Half an idea'")
+	page.click(".tk-task.draft .tk-task-head .btn:has-text('Discard')")
+	page.click(".dialog .btn.danger")
+	page.wait_for_selector(".tk-task.draft", state="detached")
+	page.wait_for_function("async () => { const m = await import('/plugins/ied.taskboard/ui/model.js'); return m.draftsOf(m.storeOf(null, ied_shell.wsId).board).length === 0; }")
+
+	# The Bugs view renamed, then deleted: its tab shows another view.
+	page.evaluate("(ref) => void ied_shell.openTab(ref, { preview: false })", ref)
+	page.wait_for_selector(".tk-list-view .tk-tgroup")
+	view_menu(run, "Rename View...")
+	page.fill(".dialog input", "Open bugs")
+	page.click(".dialog .btn.primary")
+	page.wait_for_selector(".tk-view-menu:visible:has-text('Open bugs')")
+	view_menu(run, "Delete View...")
+	page.click(".dialog .btn.danger")
+	page.wait_for_function("async () => { const m = await import('/plugins/ied.taskboard/ui/model.js'); return !m.viewsOf(m.storeOf(null, ied_shell.wsId).board).some((v) => v.name === 'Open bugs'); }")
+	page.wait_for_selector(".view[data-ref='%s']" % ref, state="detached")
 
 
 def wait_review(run, titles):

@@ -2,8 +2,8 @@
 // when it changes and read again when they change on disk, and the queue that has the AI carry out the tasks marked
 // ready (queue/TaskQueue.cf).
 //
-// Topic ied.taskboard/ws:<wsId> - {columns, tasks, queue, pages}; events "task" (one task's summary), "task.gone" ({id}),
-// "board" ({columns}), "queue" and "pages" ({pages}).
+// Topic ied.taskboard/ws:<wsId> - {columns, views, tasks, queue, pages}; events "task" (one task's summary), "task.gone"
+// ({id}), "board" ({columns, views}), "queue" and "pages" ({pages}).
 //
 // Locks: a board changes inside IED::HostLock, so the topic's snapshot and its events agree. Files are read and written
 // under m_SaveLock, taken before the host's lock and never inside it. No binding is called inside either.
@@ -37,10 +37,17 @@ namespace TaskBoard
 		public void QueueChanged(TicketBoard* board);
 		// The clients get the queue when it is not what they last got (a task others wait for moved).
 		public void ShowQueue(TicketBoard* board);
+		// The columns or the views changed: board.json is to be written, and the clients get both.
 		public void ColumnsChanged(TicketBoard* board);
 		public void PagesChanged(TicketBoard* board);
-		// A new task, its fields from `fields`, at the end of the first open column (or `column`).
-		public Ticket* Create(TicketBoard* board, const Serialization::DomNode& fields, Core::StringView column);
+		// A new task, its fields from `fields`, at the end of the first open column (or `column`). A `draft` is on no column
+		// yet: `column` is where Publish puts it.
+		public Ticket* Create(TicketBoard* board, const Serialization::DomNode& fields, Core::StringView column, bool draft);
+		// A draft goes on the board, at the end of the column it names (queued when that is Ready, or with `ready`).
+		public void Publish(TicketBoard* board, Ticket* ticket, bool ready);
+		// A draft thrown away: a blank one is deleted for good (its number used again when it was the last), another goes
+		// to the trash, or with `ifEmpty` stays. The answer: {gone: true}, {trash: [ids]} or {gone: false}. Outside every lock.
+		public Core::String Discard(Core::StringView wsId, Core::StringView id, bool ifEmpty);
 		// The task to `column` before task `before` ("": at the end): Ready queues it, any other takes it out of the queue.
 		// Throws conflict for a task whose chat is in a turn.
 		public void Move(TicketBoard* board, Ticket* ticket, Core::StringView column, Core::StringView before);
@@ -81,6 +88,8 @@ namespace TaskBoard
 	}
 
 	IED::Workspace WorkspaceOrThrow(Core::StringView wsId);
+	// Throws conflict for a draft: what only a task on the board can do.
+	void NotDraft(const Ticket& ticket, const char* doing);
 	Core::String TicketPath(Core::StringView id);
 	Core::String Topic(Core::StringView wsId);
 	int64 NowMs();

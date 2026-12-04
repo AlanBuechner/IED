@@ -59,6 +59,10 @@ namespace TaskBoard
 		return id.ToString();
 	}
 
+	bool Ticket::IsBlank() const {
+		return m_Title.View().Trimmed().IsEmpty() && m_Description.View().Trimmed().IsEmpty() && m_Checklist.IsEmpty() && m_Files.IsEmpty() && m_Links.IsEmpty();
+	}
+
 	Core::String Ticket::Cover() const {
 		for (TicketFile* file : m_Files) {
 			if (file->IsImage()) return file->m_Path;
@@ -179,6 +183,7 @@ namespace TaskBoard
 		file.Text("format", Core::StringView("ied.task/1"));
 		file.Text("id", ticket.m_Id.View());
 		file.Text("title", ticket.m_Title.View());
+		if (ticket.m_Draft) file.Raw("draft", Core::StringView("true"));
 		file.Text("column", ticket.m_Column.View());
 		file.Int("rank", ticket.m_Rank);
 		if (ticket.m_Priority != "none") file.Text("priority", ticket.m_Priority.View());
@@ -224,6 +229,7 @@ namespace TaskBoard
 		json.Key(Core::StringView("after"));
 		WriteStrings(json, ticket.m_After);
 		json.BoolField("archived", ticket.m_Archived);
+		if (ticket.m_Draft) json.BoolField("draft", true);
 		json.IntField("createdMs", ticket.m_CreatedMs);
 		json.IntField("updatedMs", ticket.m_UpdatedMs);
 	}
@@ -367,6 +373,7 @@ namespace TaskBoard
 			ticket.m_Runs.Push(run);
 		}
 		ticket.m_Archived = root.Member("archived").AsBool();
+		ticket.m_Draft = root.Member("draft").AsBool();
 		ticket.m_CreatedMs = root.Member("createdMs").AsInt();
 		ticket.m_UpdatedMs = root.Member("updatedMs").AsInt();
 		return true;
@@ -452,7 +459,7 @@ namespace TaskBoard
 		// Everything is read and checked before anything is set.
 		const bool hasTitle = fields.Member("title").IsValid();
 		Core::String title = hasTitle ? Core::String(StringOf(fields, "title", c_TitleMostBytes).View().Trimmed()) : Core::String();
-		if (hasTitle && title.IsEmpty()) Refuse("a task needs a title");
+		if (hasTitle && title.IsEmpty() && !ticket.m_Draft) Refuse("a task needs a title");
 		const bool hasDescription = fields.Member("description").IsValid();
 		Core::String description = hasDescription ? StringOf(fields, "description", c_TextMostBytes) : Core::String();
 		const bool hasPriority = fields.Member("priority").IsValid();

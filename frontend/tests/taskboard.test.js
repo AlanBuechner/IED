@@ -1,8 +1,10 @@
 // taskboard.test.js - the task board's pure parts (docs/36): which column a task shows in and the order there, the filter,
-// dates and words, what a scratch pad selection becomes, the one change between two texts, links and page names.
+// dates and words, drafts, the views (a List's sorts and groups, a Calendar's days), what a scratch pad selection
+// becomes, the one change between two texts, links and page names.
 
 import { test, assertEqual } from "./harness.js";
-import { badgeOf, beforeAt, boardFrom, changeBetween, columnsOf, dueState, fileLook, fileUrl, foldEvent, labelColor, labelsOf, matches, modelText, offsetAt, parseFilter, positionAt, progressOf, queueStatus, sentence, shownColumn, sizeText, tasksFromLines, tookText } from "/plugins/ied.taskboard/ui/model.js";
+import { badgeOf, beforeAt, boardFrom, byDueDay, changeBetween, columnsOf, draftsOf, dueState, fileLook, fileUrl, foldEvent, freeViewName, groupTasks, labelColor, labelsOf, matches, modelText, monthDays, newViewId, offsetAt, parseFilter, positionAt, progressOf, queueStatus, sentence, shownColumn, sizeText, sortTasks, tasksFromLines, tasksOf, tookText, viewOf, viewsOf } from "/plugins/ied.taskboard/ui/model.js";
+import { listSections } from "/plugins/ied.taskboard/ui/tasklist.js";
 import { cardFacts, columnId } from "/plugins/ied.taskboard/ui/boardview.js";
 import { foldersOf, linkOfPath, linkOfTab, linkTitle } from "/plugins/ied.taskboard/ui/links.js";
 import { besideLink, movedOffset, pageProblem } from "/plugins/ied.taskboard/ui/scratch.js";
@@ -16,8 +18,8 @@ const COLUMNS = [
 
 const task = (id, column, rank, more) => Object.assign({ id, title: id, column, rank, priority: "none", labels: [] }, more);
 
-function board(tasks, queue) {
-	return boardFrom({ columns: COLUMNS, tasks, queue: Object.assign({ paused: false, order: [], running: [] }, queue), pages: [] });
+function board(tasks, queue, views) {
+	return boardFrom({ columns: COLUMNS, tasks, queue: Object.assign({ paused: false, order: [], running: [] }, queue), pages: [], views: views || [] });
 }
 
 const shown = (b, filter, archived) => Object.fromEntries(columnsOf(b, filter, archived).map((c) => [c.column.id, c.tasks.map((t) => t.id).join(" ")]));
@@ -97,6 +99,65 @@ test("task board: events of the topic", () => {
 	foldEvent(b, "task.gone", { id: "T-1" });
 	assertEqual([...b.tasks.keys()].join(), "T-2");
 	assertEqual(foldEvent(b, "something else", {}), false);
+});
+
+test("task board: a draft is on no view, in its own list, and shows the column Create puts it in", () => {
+	const b = board([task("T-1", "todo", 1, { labels: ["ui"] }), task("T-2", "review", 0, { draft: true, title: "", labels: ["secret"] }), task("T-3", "backlog", 0, { draft: true })]);
+	assertEqual(tasksOf(b, null, true).map((t) => t.id).join(), "T-1", "no view lists a draft");
+	assertEqual(shown(b).review, "", "not even in its column");
+	assertEqual(draftsOf(b).map((t) => t.id).join(), "T-3,T-2", "the newest first");
+	assertEqual(shownColumn(b, b.tasks.get("T-2")).id, "review");
+	assertEqual(labelsOf(b).join(), "ui", "a draft's labels are not offered yet");
+	assertEqual(listSections(b).map((s) => s.id + ":" + s.tasks.map((t) => t.id).join("+")).join(), "drafts:T-3+T-2", "the Tasks window lists them");
+});
+
+test("task board: the views - the defaults, a new one's id and name, the board event", () => {
+	const b = board([]);
+	assertEqual(viewsOf(b).map((v) => v.id + "=" + v.kind).join(), "board=board,list=list,calendar=calendar", "a board that names none");
+	assertEqual(newViewId([{ id: "v1" }, { id: "v3" }]), "v2");
+	assertEqual(freeViewName(viewsOf(b), "Timeline"), "Timeline");
+	assertEqual(freeViewName(viewsOf(b).concat({ name: "list 2" }), "List"), "List 3", "taken in any case");
+	foldEvent(b, "board", { columns: COLUMNS, views: [{ id: "v1", name: "Bugs", kind: "list", filter: "label:bug" }] });
+	assertEqual(viewsOf(b).map((v) => v.name).join(), "Bugs", "the server's views");
+	assertEqual(viewOf(b, "board"), null, "a deleted view is not there");
+	assertEqual(viewOf(b, "v1").filter, "label:bug");
+});
+
+test("task board: a List's sorts", () => {
+	const b = board([
+		task("T-1", "done", 1, { title: "beta", priority: "low", due: "2026-03-01", updatedMs: 10 }),
+		task("T-2", "backlog", 2, { title: "Alpha", priority: "urgent", updatedMs: 30 }),
+		task("T-3", "todo", 1, { title: "gamma 10", priority: "high", due: "2026-01-01", updatedMs: 20 }),
+		task("T-4", "backlog", 1, { title: "gamma 9", due: "2026-02-01" }),
+	]);
+	const ids = (sort) => sortTasks(b, tasksOf(b), sort).map((t) => t.id).join(" ");
+	assertEqual(ids(""), "T-4 T-2 T-3 T-1", "the board's order: column, then rank");
+	assertEqual(ids("id"), "T-1 T-2 T-3 T-4");
+	assertEqual(ids("-id"), "T-4 T-3 T-2 T-1");
+	assertEqual(ids("title"), "T-2 T-1 T-4 T-3", "in any case, numbers as numbers");
+	assertEqual(ids("priority"), "T-2 T-3 T-1 T-4");
+	assertEqual(ids("due"), "T-3 T-4 T-1 T-2", "no due date last");
+	assertEqual(ids("-due"), "T-1 T-4 T-3 T-2", "last the other way too");
+	assertEqual(ids("updated"), "T-2 T-3 T-1 T-4", "the latest change first");
+});
+
+test("task board: a List's groups", () => {
+	const b = board([task("T-1", "todo", 1, { labels: ["ui", "Bug"], priority: "high", due: "2026-01-01" }), task("T-2", "todo", 2, { due: "2026-01-10" }), task("T-3", "done", 3, { labels: ["bug"] })]);
+	const groups = (group) => groupTasks(b, tasksOf(b), group, "2026-01-10").map((g) => g.title + ":" + g.tasks.map((t) => t.id).join("+")).join(", ");
+	assertEqual(groups(""), ":T-1+T-2+T-3", "one group with no title");
+	assertEqual(groups("column"), "To Do:T-1+T-2, Done:T-3", "in the board's order, the empty ones left out");
+	assertEqual(groups("priority"), "High:T-1, No priority:T-2+T-3");
+	assertEqual(groups("label"), "Bug:T-1+T-3, ui:T-1, No label:T-2", "a task with two labels is in both; any case is one label");
+	assertEqual(groups("due"), "Overdue:T-1, Today:T-2, No due date:T-3");
+});
+
+test("task board: a Calendar's days", () => {
+	const days = monthDays(2026, 11);
+	assertEqual(days.length, 42, "six weeks");
+	assertEqual(days[0] + " " + days[2] + " " + days[41], "2026-11-29 2026-12-01 2027-01-09", "from the Sunday before the first");
+	assertEqual(monthDays(2026, 1)[0], "2026-02-01", "a month that starts on a Sunday");
+	const { days: due, none } = byDueDay([task("T-1", "todo", 1, { due: "2026-12-03" }), task("T-2", "todo", 2), task("T-3", "todo", 3, { due: "2026-12-03" })]);
+	assertEqual((due.get("2026-12-03") || []).map((t) => t.id).join() + "|" + none.map((t) => t.id).join(), "T-1,T-3|T-2");
 });
 
 test("task board: what a card says", () => {

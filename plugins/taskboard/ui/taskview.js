@@ -1,5 +1,6 @@
 // taskview.js - a task's page (docs/36 "In the UI"): everything about it, edited in place and saved as it changes. What is
-// being typed is never replaced by what arrives from the server; everything else follows it.
+// being typed is never replaced by what arrives from the server; everything else follows it. New Task is this page too,
+// for a draft: its header has Create, Create and Mark Ready and Discard instead of the queue's buttons.
 
 import { h, icon, isTextInput, replace } from "/ui-kit/dom.js";
 import { confirmDialog } from "/ui-kit/dialog.js";
@@ -13,6 +14,11 @@ import { carriesFiles, filesIn, Uploads } from "./upload.js";
 
 const SAVE_AFTER_MS = 600;
 const RELOAD_AFTER_MS = 60;
+
+// Each closed page's last save, so what is done once a page has closed (a draft thrown away when it is empty) waits for
+// what the page was still sending.
+const LAST_SAVES = new Map();
+export const savedOf = (id) => LAST_SAVES.get(id) || Promise.resolve();
 
 export class TaskView {
 	constructor(ctx, id) {
@@ -40,7 +46,11 @@ export class TaskView {
 		this.stop();
 		this.renderSoon.cancel();
 		clearTimeout(this.reloadTimer);
-		this.flush();
+		const id = this.id;
+		const saved = Promise.resolve(this.flush()).then(() => this.inFlight).catch(() => {}).finally(() => {
+			if (LAST_SAVES.get(id) === saved) LAST_SAVES.delete(id);
+		});
+		LAST_SAVES.set(id, saved);
 	}
 
 	focus() {
@@ -80,6 +90,11 @@ export class TaskView {
 		this.main = h("div.tk-main", null, this.description, this.checklist, this.files, this.links, this.activity);
 		this.body = h("div.tk-task-body", null, h("div.tk-top", null, this.title, this.sideToggle), this.main, this.side);
 		this.el = h("div.tk-task", { tabindex: "-1", on: {
+			keydown: (event) => {
+				if (!this.task || !this.task.draft || event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+				event.preventDefault();
+				this.create(event.shiftKey);
+			},
 			paste: (event) => this.pasted(event),
 			dragover: (event) => {
 				if (!carriesFiles(event.dataTransfer)) return;
@@ -158,11 +173,12 @@ export class TaskView {
 		const set = this.pending;
 		if (!Object.keys(set).length) return;
 		this.pending = {};
-		if ("title" in set && !set.title.trim()) delete set.title;
+		if ("title" in set && !set.title.trim() && !(this.task && this.task.draft)) delete set.title;
 		if (!Object.keys(set).length) return this.renderState();
 		this.saving++;
 		this.renderState();
-		const answer = await this.store.attempt("update", { id: this.id, set });
+		this.inFlight = this.store.attempt("update", { id: this.id, set });
+		const answer = await this.inFlight;
 		this.saving--;
 		if (answer) this.adopt(answer.task);
 		else this.load();
@@ -170,7 +186,7 @@ export class TaskView {
 	}
 
 	leftField() {
-		if (!this.title.value.trim() && this.task) {
+		if (!this.title.value.trim() && this.task && !this.task.draft) {
 			delete this.pending.title;
 			this.load();
 		}
@@ -206,10 +222,23 @@ export class TaskView {
 			replace(this.head, h("span.tk-id", null, this.id), h("span.muted", null, this.failed || "Loading..."));
 			return;
 		}
+		const draft = !!this.task.draft;
+		this.el.classList.toggle("draft", draft);
+		this.title.placeholder = draft ? "What should be done" : "Title";
+		if (this.ctx.tab && this.tabDraft !== draft) {
+			this.ctx.tab.setTitle(draft ? "New Task" : this.id);
+			this.ctx.tab.setIcon(draft ? "$(add)" : "$(tasklist)");
+			this.tabDraft = draft;
+		}
 		this.renderHead();
 		// What is typed and not sent yet stays; a focus alone does not keep the title from coming.
 		if (!("title" in this.pending) && this.title.value !== this.task.title) this.title.value = this.task.title;
 		grow(this.title);
+		// A new task starts at its title.
+		if (draft && !this.focusedOnce && !this.task.title) {
+			this.focusedOnce = true;
+			setTimeout(() => this.title.isConnected && document.activeElement !== this.title && this.title.focus({ preventScroll: true }), 0);
+		}
 		this.renderDescription();
 		this.renderChecklist();
 		this.renderFiles();
@@ -228,7 +257,12 @@ export class TaskView {
 		const queued = queueIndex(board, this.id) >= 0;
 		const button = (label, iconName, fn, primary, title) => h("button.btn" + (primary ? ".primary" : ""), { title: title || null, on: { click: fn } }, icon(iconName), h("span.lbl", null, label));
 		const buttons = [];
-		if (task.archived) buttons.push(button("Bring Back", "archive", () => this.actions.archive(this.id, false), true));
+		if (task.draft) {
+			buttons.push(button("Discard", "trash", () => this.discard(), false, "Throw this new task away"));
+			buttons.push(button("Create and Mark Ready", "play", () => this.create(true), false, "Ctrl+Shift+Enter: put it on the board and at the end of the queue"));
+			buttons.push(button("Create", "check", () => this.create(false), true, "Ctrl+Enter: put it on the board"));
+		}
+		else if (task.archived) buttons.push(button("Bring Back", "archive", () => this.actions.archive(this.id, false), true));
 		else if (run) {
 			if (progress.needs) buttons.push(button("Open Chat", "comment-discussion", () => this.actions.openChat(run.chatId), true, "Answer it in its chat"));
 			if (progress.needs && run.detail !== "approval" && run.detail !== "answer") buttons.push(button("Continue", "debug-continue", () => this.actions.goOn(this.id, true), false, "Send it a message and go on"));
@@ -253,13 +287,45 @@ export class TaskView {
 		replace(this.head,
 			h("button.ib.tk-to-board", { title: "The board", "aria-label": "The board", on: { click: () => this.ied.commands.run("ied.taskboard.show") } }, icon("project")),
 			h("span.tk-id", null, this.id),
-			progress ? h("span.tk-progress." + progress.tone, null, icon(progress.icon, progress.spin ? "spin" : ""), h("span.ellip", null, progress.text)) : h("span.chip.tk-stage", null, task.archived ? "Archived" : column.title),
+			task.draft ? h("span.chip.tk-stage.tk-draft-chip", { title: "Not on the board yet: Create puts it there" }, "New") : progress ? h("span.tk-progress." + progress.tone, null, icon(progress.icon, progress.spin ? "spin" : ""), h("span.ellip", null, progress.text)) : h("span.chip.tk-stage", null, task.archived ? "Archived" : column.title),
 			this.state, h("span.grow"), ...buttons, more);
 		this.renderState();
 	}
 
 	renderState() {
 		if (this.state) this.state.textContent = this.saving || Object.keys(this.pending).length ? "Saving..." : "";
+	}
+
+	// A draft goes on the board, everything typed in it first; the page stays, now the task's.
+	async create(ready) {
+		if (this.creating || !this.task || !this.task.draft) return;
+		if (!this.title.value.trim()) {
+			this.ied.toast("Give the task a title first.", { level: "error" });
+			this.title.focus();
+			return;
+		}
+		this.creating = true;
+		try {
+			await this.flush();
+			// A save already on its way lands first.
+			while (this.saving) await this.inFlight;
+			const answer = await this.actions.publish(this.id, ready);
+			if (answer) {
+				this.adopt(answer.task);
+				this.ied.toast((ready ? "Made " + this.id + " and put it in the queue." : "Made " + this.id + "."));
+			}
+		}
+		finally {
+			this.creating = false;
+		}
+	}
+
+	async discard() {
+		const blank = !this.title.value.trim() && !(this.task.description || "").trim() && !(this.task.checklist || []).length && !(this.task.files || []).length && !(this.task.links || []).length;
+		if (!blank && !(await confirmDialog({ title: "Discard this new task", message: "What you put in it goes to IED's trash.", confirm: "Discard", danger: true }))) return;
+		this.pending = {};
+		clearTimeout(this.saveTimer);
+		await this.actions.discard(this.id);
 	}
 
 	// What is typed is sent before the queue is given the task.
@@ -277,6 +343,8 @@ export class TaskView {
 	renderDescription() {
 		if (this.editing) return;
 		const text = this.task.description || "";
+		// A new task is written into at once.
+		if (this.task.draft && !text) return this.editDescription(false);
 		const edit = () => this.editDescription();
 		const body = text
 			? h("div.tk-description", { tabindex: "0", title: "Click to edit", on: {
@@ -296,13 +364,15 @@ export class TaskView {
 		replace(this.description, this.section("Description", 0, text ? h("button.btn.flat", { on: { click: edit } }, icon("edit"), "Edit") : null), body);
 	}
 
-	editDescription() {
+	editDescription(focus = true) {
 		this.editing = true;
 		const done = () => {
 			if (!this.editing) return;
 			this.editing = false;
 			this.flush();
-			this.renderDescription();
+			// A draft's empty field stays open; another click on the page would only open it again.
+			if (!(this.task.draft && !field.value.trim())) this.renderDescription();
+			else this.editing = true;
 		};
 		const field = h("textarea.input-field.tk-description-field", { "aria-label": "Description", dataset: { prose: "1" }, spellcheck: "true", placeholder: "Markdown. Paste or drop pictures, videos and files.", on: {
 			input: () => {
@@ -314,6 +384,8 @@ export class TaskView {
 					event.preventDefault();
 					event.stopPropagation();
 					done();
+					// A draft's Ctrl+Enter creates it, as anywhere on its page.
+					if (event.key === "Enter" && this.task && this.task.draft) this.create(event.shiftKey);
 				}
 			},
 			blur: (event) => {
@@ -322,9 +394,9 @@ export class TaskView {
 			},
 		} });
 		field.value = this.task.description || "";
-		replace(this.description, this.section("Description", 0, h("button.btn.flat", { title: "Ctrl+Enter", on: { click: done } }, icon("check"), "Done")), field);
+		replace(this.description, this.section("Description", 0, this.task.draft ? null : h("button.btn.flat", { title: "Ctrl+Enter", on: { click: done } }, icon("check"), "Done")), field);
 		grow(field);
-		field.focus();
+		if (focus) field.focus();
 	}
 
 	// --- The checklist ---------------------------------------------------------------------------------------------------
@@ -529,6 +601,9 @@ export class TaskView {
 
 	renderActivity() {
 		const task = this.task;
+		// A draft has no history yet: comments come once it is on the board.
+		this.activity.hidden = !!task.draft;
+		if (task.draft) return;
 		const field = this.activity.querySelector("textarea");
 		const typed = field ? field.value : "";
 		const focused = field && document.activeElement === field;
@@ -605,12 +680,13 @@ export class TaskView {
 		const task = this.task;
 		if (!board.loaded) return;
 		if (this.side.contains(document.activeElement) && isTextInput(document.activeElement)) return;
-		const key = JSON.stringify([task.priority, task.due, task.labels, task.model, task.effort, task.mode, task.after, task.archived, task.createdMs, task.updatedMs, shownColumn(board, task).id, board.columns, (task.after || []).map((id) => [this.store.task(id) && this.store.task(id).title, this.afterState(id)])]);
+		const key = JSON.stringify([task.draft, task.column, task.priority, task.due, task.labels, task.model, task.effort, task.mode, task.after, task.archived, task.createdMs, task.updatedMs, shownColumn(board, task).id, board.columns, (task.after || []).map((id) => [this.store.task(id) && this.store.task(id).title, this.afterState(id)])]);
 		if (key === this.sideKey) return;
 		this.sideKey = key;
 		const run = runOf(board, this.id);
 		replace(this.sideToggle, icon("chevron-right", "tk-side-chevron"), h("span.ellip", null, this.detailsText()));
-		const stage = h("select.input-field", { "aria-label": "Column", disabled: !!run, on: { change: () => this.withSaved(() => this.actions.move(this.id, stage.value)).then(() => stage.blur()) } },
+		// A draft's column is where Create puts it.
+		const stage = h("select.input-field", { "aria-label": "Column", title: task.draft ? "Where Create puts it" : "", disabled: !!run, on: { change: () => (task.draft ? this.pick({ column: stage.value }, stage) : this.withSaved(() => this.actions.move(this.id, stage.value)).then(() => stage.blur())) } },
 			board.columns.map((column) => h("option", { value: column.id }, column.title)));
 		stage.value = shownColumn(board, task).id;
 		const priority = h("select.input-field", { "aria-label": "Priority", on: { change: () => this.pick({ priority: priority.value }, priority) } }, PRIORITIES.map((p) => h("option", { value: p.id }, p.label)));
@@ -626,7 +702,7 @@ export class TaskView {
 			field("Column", stage), field("Priority", priority), field("Due", due), field("Labels", this.labelsEl()),
 			h("div.tk-side-head", null, "When the AI does it"),
 			field("Model", model), field("It should", mode), field("After", this.afterEl()),
-			h("div.tk-dates.muted", null, "Made " + agoText(task.createdMs) + (task.updatedMs > task.createdMs + 60000 ? ", changed " + agoText(task.updatedMs) : "")));
+			h("div.tk-dates.muted", null, task.draft ? "Not on the board yet." : "Made " + agoText(task.createdMs) + (task.updatedMs > task.createdMs + 60000 ? ", changed " + agoText(task.updatedMs) : "")));
 	}
 
 	// The details in a line, for the fold.

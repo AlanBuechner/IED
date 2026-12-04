@@ -39,6 +39,17 @@ static TaskBoard::ChatLook TtLook(const char* json) {
 	return TaskBoard::ReadLook(Serialization::ReadJson(Core::StringView(json), doc).root);
 }
 
+static bool TtViewRefused(TaskBoard::SavedView& view, const char* json, bool made) {
+	Serialization::DomDoc doc;
+	try {
+		TaskBoard::SetView(view, Serialization::ReadJson(Core::StringView(json), doc).root, made);
+	}
+	catch (IED::RpcError& error) {
+		return true;
+	}
+	return false;
+}
+
 [test("taskboard.ticket")]
 class TicketTests
 {
@@ -66,6 +77,25 @@ class TicketTests
 		assert_true(text.View().IndexOf(Core::StringView("\n{\"id\":\"k1\""), 0) > 0, "one entry to a line");
 		TaskBoard::Ticket other;
 		assert_true(!TaskBoard::ReadTicket(Core::StringView("{\"format\":\"ied.task/2\"}"), other, problem), "another format is refused");
+	}
+
+	[test("a_draft_says_so_and_may_have_no_title")]
+	public static void Draft() {
+		TaskBoard::Ticket ticket;
+		ticket.m_Id = Core::String("T-7");
+		ticket.m_Draft = true;
+		assert_true(ticket.IsBlank(), "nothing in it yet");
+		assert_true(!TtRefused(ticket, "{\"title\":\"\"}"), "a draft's title may be empty");
+		TtSet(ticket, "{\"due\":\"2026-12-24\"}");
+		assert_true(ticket.IsBlank(), "a due date alone leaves it blank");
+		TtSet(ticket, "{\"checklist\":[\"Sound\"]}");
+		assert_true(!ticket.IsBlank(), "a checklist entry is something in it");
+		TaskBoard::Ticket read;
+		Core::String problem;
+		assert_true(TaskBoard::ReadTicket(TaskBoard::WriteTicket(ticket).View(), read, problem) && read.m_Draft, "the file says it is a draft");
+		ticket.m_Draft = false;
+		assert_true(TtRefused(ticket, "{\"title\":\"\"}"), "a task on the board needs its title");
+		assert_true(TaskBoard::WriteTicket(ticket).View().IndexOf(Core::StringView("draft"), 0) < 0, "a task on the board's file does not say draft");
 	}
 
 	[test("what_cannot_be_set_changes_nothing")]
@@ -154,6 +184,49 @@ class TicketBoardTests
 		board.m_NextId = 7;
 		TaskBoard::TicketBoard again;
 		assert_true(TaskBoard::ReadBoardFile(TaskBoard::WriteBoardFile(board).View(), again) && again.m_Columns.Count() == 6 && again.m_NextId == 7, "board.json reads back");
+	}
+
+	[test("a_draft_is_in_no_column")]
+	public static void DraftsAreOff() {
+		TaskBoard::TicketBoard board;
+		TaskBoard::DefaultColumns(board.m_Columns);
+		TtTicket(board, "T-1", "todo");
+		TaskBoard::Ticket* draft = TtTicket(board, "T-2", "todo");
+		draft->m_Draft = true;
+		Core::Array<TaskBoard::Ticket*> order = board.InColumn(Core::StringView("todo"));
+		assert_true(order.Count() == 1 && order[0]->m_Id == "T-1", "only the task on the board");
+	}
+
+	[test("views_are_checked_and_read_back")]
+	public static void Views() {
+		TaskBoard::SavedView view;
+		assert_true(TtViewRefused(view, "{\"name\":\"Bugs\",\"kind\":\"gantt\"}", true), "an unknown kind");
+		assert_true(TtViewRefused(view, "{\"kind\":\"list\"}", true), "a new view needs a name");
+		assert_true(TtViewRefused(view, "{\"name\":\"Bugs\",\"kind\":\"list\",\"sort\":\"size\"}", true), "an unknown sort");
+		assert_true(TtViewRefused(view, "{\"name\":\"Bugs\",\"kind\":\"list\",\"group\":\"color\"}", true), "an unknown group");
+		assert_true(view.m_Name.IsEmpty(), "a refused view is unchanged");
+		assert_true(!TtViewRefused(view, "{\"name\":\" Bugs \",\"kind\":\"list\",\"filter\":\"label:bug\",\"sort\":\"-due\",\"group\":\"priority\"}", true), "a whole list view");
+		assert_true(view.m_Name == "Bugs" && view.m_Sort == "-due" && view.m_Group == "priority", "its fields");
+		assert_true(TtViewRefused(view, "{\"kind\":\"board\"}", false), "a view keeps its kind");
+		assert_true(TtViewRefused(view, "{\"name\":\"\"}", false), "a view keeps a name");
+
+		TaskBoard::TicketBoard board;
+		TaskBoard::DefaultColumns(board.m_Columns);
+		TaskBoard::DefaultViews(board.m_Views);
+		assert_true(board.m_Views.Count() == 3 && board.FindView(Core::StringView("board")) && board.FindView(Core::StringView("calendar")), "a board, a list and a calendar to begin with");
+		TaskBoard::SavedView* mine = new TaskBoard::SavedView();
+		mine->m_Id = Core::String("v1");
+		mine->m_Name = Core::String("Bugs");
+		mine->m_Kind = Core::String("list");
+		mine->m_Filter = Core::String("label:bug");
+		board.m_Views.Push(mine);
+		board.m_NextId = 9;
+		TaskBoard::TicketBoard again;
+		assert_true(TaskBoard::ReadBoardFile(TaskBoard::WriteBoardFile(board).View(), again), "board.json reads back");
+		assert_true(again.m_Views.Count() == 4 && again.m_Views[3]->m_Filter == "label:bug" && again.m_NextId == 9, "with its views");
+		TaskBoard::TicketBoard old;
+		assert_true(TaskBoard::ReadBoardFile(Core::StringView("{\"format\":\"ied.taskboard/1\",\"nextId\":3,\"columns\":[{\"id\":\"b\",\"title\":\"B\",\"kind\":\"open\"},{\"id\":\"r\",\"title\":\"R\",\"kind\":\"ready\"},{\"id\":\"a\",\"title\":\"A\",\"kind\":\"active\"},{\"id\":\"v\",\"title\":\"V\",\"kind\":\"review\"},{\"id\":\"d\",\"title\":\"D\",\"kind\":\"done\"}]}"), old), "a file from before views");
+		assert_true(old.m_Views.Count() == 3, "shows the default views");
 	}
 
 	[test("the_state_of_this_machine_reads_back")]

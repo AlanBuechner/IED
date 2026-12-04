@@ -1,13 +1,14 @@
-// boardview.js - the board (docs/36 "In the UI"): the columns and their cards, live. A card is dragged between columns and
+// boardview.js - a Board view (docs/36 "In the UI"): the columns and their cards, live. A card is dragged between columns and
 // up and down, opened with a click or Enter, and has its menu (right click, Shift+F10, or its button on a phone); files
 // dropped on one are attached to it. Columns are renamed, added, reordered and deleted from their own menu. A phone shows
 // one column at a time under a row of tabs.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { confirmDialog, promptDialog } from "/ui-kit/dialog.js";
-import { isPhone, showMenu, TaskActions } from "./actions.js";
-import { beforeAt, coalesced, columnsOf, dueState, dueText, fileUrl, isFiltering, labelColor, labelsOf, modeOf, parseFilter, priorityOf, progressOf, queueStatus, runOf, storeOf } from "./model.js";
+import { isPhone, showMenu } from "./actions.js";
+import { beforeAt, columnsOf, dueState, dueText, fileUrl, isFiltering, labelColor, labelsOf, modeOf, priorityOf, progressOf, queueStatus, runOf } from "./model.js";
 import { carriesFiles, filesIn, Uploads } from "./upload.js";
+import { ViewTab } from "./views.js";
 
 const DRAG_TYPE = "application/x-ied-task";
 const BOARD_DRAG_TYPE = "application/x-ied-board";   // the Boards window's rows (ied.board)
@@ -52,13 +53,9 @@ export function cardFacts(task, modelName = (model) => model) {
 	return facts;
 }
 
-export class BoardView {
-	constructor(ctx, newTask) {
-		this.ctx = ctx;
-		this.ied = ctx.ied;
-		this.store = storeOf(ctx.ied, ctx.wsId);
-		this.actions = new TaskActions(ctx.ied, this.store);
-		this.newTask = newTask;
+export class BoardView extends ViewTab {
+	constructor(ctx, viewId) {
+		super(ctx, viewId);
 		this.archived = false;
 		this.dragged = null;      // what is dragged: {id} a card, {column} a column's header
 		this.dropAt = null;
@@ -66,17 +63,13 @@ export class BoardView {
 		this.addText = "";
 		this.phoneColumn = remembered(COLUMN_KEY);
 		this.uploads = new Uploads(this.store, () => this.renderStatus(), (text) => this.ied.toast(text, { level: "error" }));
-		this.render = coalesced(() => this.draw());
-
-		this.filter = h("input.input-field.tk-filter", { type: "search", placeholder: "Filter: words, label:ui, priority:high, is:overdue", "aria-label": "Filter the tasks", spellcheck: "false", on: { input: () => this.draw() } });
 		this.status = h("span.tk-status.muted");
 		this.pauseButton = h("button.btn", { on: { click: () => this.actions.pause(!this.store.board.queue.paused) } });
 		this.columns = h("div.tk-columns", { on: { dragover: (event) => this.edges(event) } });
 		this.phoneTabs = h("div.tk-phone-tabs", { role: "tablist", "aria-label": "Columns" });
 		this.el = h("div.tk-board", null,
 			h("div.tk-toolbar", null,
-				h("button.btn.primary", { title: "New task (Ctrl+Alt+K)", on: { click: () => this.newTask({}) } }, icon("add"), "New Task"),
-				this.filter,
+				...this.headTools(),
 				h("span.grow"),
 				this.status,
 				this.pauseButton,
@@ -88,13 +81,11 @@ export class BoardView {
 		this.media = window.matchMedia("(max-width: 719px)");
 		this.onMedia = () => this.render();
 		this.media.addEventListener("change", this.onMedia);
-		this.stop = this.store.on(() => this.render());
-		this.draw();
+		this.follow();
 	}
 
 	dispose() {
-		this.stop();
-		this.render.cancel();
+		super.dispose();
 		this.media.removeEventListener("change", this.onMedia);
 	}
 
@@ -110,8 +101,9 @@ export class BoardView {
 		if (this.dragged) return this.renderStatus();      // the drag's own source must stay: drawn when it ends
 		this.renderStatus();
 		const board = this.store.board;
+		if (this.ctx.el.firstChild !== this.el) replace(this.ctx.el, this.el);
 		if (!board.loaded) return replace(this.columns, h("div.tk-empty.muted", null, "Loading the board..."));
-		const filter = parseFilter(this.filter.value);
+		const filter = this.parsedFilter();
 		const all = columnsOf(board, filter, this.archived);
 		const phone = isPhone();
 		if (phone && !all.some((c) => c.column.id === this.phoneColumn)) this.phoneColumn = all.length ? all[0].column.id : "";
@@ -249,11 +241,11 @@ export class BoardView {
 			tabindex: "0", role: "listitem", draggable: "true", dataset: { id: task.id, priority: task.priority || "none" },
 			"aria-label": task.id + " " + task.title + (progress ? ", " + progress.text : ""),
 			on: {
-				click: () => this.actions.open(task.id, { fromBoard: true }),
+				click: () => this.actions.open(task.id, { from: this.ref }),
 				keydown: (event) => this.key(event, task, el),
 				contextmenu: (event) => {
 					event.preventDefault();
-					this.actions.menu(task.id, event, { fromBoard: true, el });
+					this.actions.menu(task.id, event, { from: this.ref, el });
 				},
 				dragstart: (event) => {
 					event.stopPropagation();
@@ -274,7 +266,7 @@ export class BoardView {
 			facts.map((fact) => h("span.tk-fact" + (fact.tone ? "." + fact.tone : ""), { title: fact.title }, icon(fact.icon), h("span", null, fact.text)))),
 		h("button.ib.tk-card-menu", { title: "Task menu", "aria-label": task.id + " menu", on: { click: (event) => {
 			event.stopPropagation();
-			this.actions.menu(task.id, event.currentTarget, { fromBoard: true, el });
+			this.actions.menu(task.id, event.currentTarget, { from: this.ref, el });
 		} } }, icon("ellipsis")));
 		return el;
 	}
@@ -296,7 +288,7 @@ export class BoardView {
 			if (card) card.focus();
 		};
 		if (event.ctrlKey && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) this.keyMove(event.key, task, cards, at, columns, column);
-		else if (event.key === "Enter") this.actions.open(task.id, { fromBoard: true });
+		else if (event.key === "Enter") this.actions.open(task.id, { from: this.ref });
 		else if (event.key === "ArrowDown") go(cards[at + 1]);
 		else if (event.key === "ArrowUp") go(cards[at - 1]);
 		else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -309,7 +301,7 @@ export class BoardView {
 			}
 		}
 		else if (event.key === "Delete") this.actions.remove(task.id);
-		else if (event.key === "F10" && event.shiftKey) this.actions.menu(task.id, el, { fromBoard: true, el });
+		else if (event.key === "F10" && event.shiftKey) this.actions.menu(task.id, el, { from: this.ref, el });
 		else return;
 		event.preventDefault();
 	}
@@ -515,13 +507,9 @@ export class BoardView {
 		];
 		const labels = labelsOf(board).slice(0, 12);
 		if (labels.length) rows.push({}, ...labels.map((label) => ({ label: "Only '" + label + "'", icon: "tag", run: () => this.setFilter("label:" + label.toLowerCase().replace(/\s+/g, "-")) })));
-		showMenu(rows, at);
+		showMenu(rows.concat(this.draftRows()), at);
 	}
 
-	setFilter(text) {
-		this.filter.value = text;
-		this.draw();
-	}
 }
 
 export function labelChip(label, onRemove) {

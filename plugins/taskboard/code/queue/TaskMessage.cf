@@ -273,7 +273,7 @@ namespace TaskBoard
 		if (!archived) return out.ToString();
 		out.Append("\n## Archived\n");
 		for (Ticket* ticket : board.m_Tickets)
-			if (ticket->m_Archived) ListLine(out, board, *ticket);
+			if (ticket->m_Archived && !ticket->m_Draft) ListLine(out, board, *ticket);
 		return out.ToString();
 	}
 }

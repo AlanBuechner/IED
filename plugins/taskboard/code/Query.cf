@@ -19,7 +19,10 @@ namespace TaskBoard
 		}
 		int64 number = 0;
 		if (Core::ParseInt64(id.View(), number)) id = Core::String("T-") + id.View();
-		return service->TicketOf(board, id.View());
+		Ticket* ticket = service->TicketOf(board, id.View());
+		// A draft is the owner's until they create it.
+		if (ticket->m_Draft) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("no task ") + id.View()).View());
+		return ticket;
 	}
 
 	// A column by its id or title.
@@ -59,7 +62,7 @@ namespace TaskBoard
 	// The titles that share most words with a new one, so the same task is not made twice.
 	static Core::String SameTitle(const TicketBoard& board, const Ticket& made) {
 		for (Ticket* other : board.m_Tickets)
-			if (other != &made && !other->m_Archived && other->m_Title == made.m_Title && board.Shown(*other)->m_Kind != ColumnKind::Done) return other->m_Id;
+			if (other != &made && !other->m_Archived && !other->m_Draft && other->m_Title == made.m_Title && board.Shown(*other)->m_Kind != ColumnKind::Done) return other->m_Id;
 		return Core::String();
 	}
 
@@ -67,7 +70,7 @@ namespace TaskBoard
 		Core::StringView named = args.Member("column").AsView();
 		Column* column = named.IsEmpty() ? board->FirstOpen() : ColumnNamed(*board, named);
 		if (column->m_Kind != ColumnKind::Open) Refuse(Core::StringView("a new task goes to a column for planned work (backlog, todo); the owner marks it ready"));
-		Ticket* ticket = service->Create(board, args, column->m_Id.View());
+		Ticket* ticket = service->Create(board, args, column->m_Id.View(), false);
 		Core::StringBuilder out;
 		out.Append("Made ");
 		out.Append(ticket->m_Id.View());

@@ -1,17 +1,20 @@
 // tasklist.js - the Tasks tool window (docs/36 "In the UI"): what needs the owner, what runs, the queue in order (dragged to
-// reorder), what waits for review, and the scratch pad's pages. Typing in its field finds any task instead.
+// reorder), what waits for review, the drafts (new tasks not created yet), the views and the scratch pad's pages. Typing
+// in its field finds any task instead.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { showMenu, TaskActions } from "./actions.js";
-import { beforeAt, coalesced, columnOfKind, matches, parseFilter, priorityOf, progressOf, queueStatus, shownColumn, storeOf, taskNumber } from "./model.js";
+import { beforeAt, coalesced, columnOfKind, draftsOf, matches, parseFilter, priorityOf, progressOf, queueStatus, shownColumn, storeOf, taskNumber, viewKindOf, viewsOf } from "./model.js";
+import { startTask } from "./newtask.js";
 import { deletePage, FIRST_PAGE, newPage, openPage, renamePage } from "./scratch.js";
+import { deleteView, duplicateView, renameView, viewRef } from "./views.js";
 
 const DRAG_TYPE = "application/x-ied-task";
 const MOST_FOUND = 200;
 
 // The window's sections: [{id, title, tasks}], an empty one left out. Pure, for the tests.
 export function listSections(board) {
-	const tasks = [...board.tasks.values()].filter((t) => !t.archived);
+	const tasks = [...board.tasks.values()].filter((t) => !t.archived && !t.draft);
 	const of = (ids) => ids.map((id) => board.tasks.get(id)).filter(Boolean);
 	const needs = of(board.queue.running.filter((r) => r.state === "needs").map((r) => r.id));
 	const running = of(board.queue.running.filter((r) => r.state !== "needs").map((r) => r.id));
@@ -23,11 +26,12 @@ export function listSections(board) {
 		{ id: "running", title: "Running", tasks: running },
 		{ id: "queue", title: board.queue.paused ? "Queue (paused)" : "Queue", tasks: queued },
 		{ id: "review", title: "To Review", tasks: review },
+		{ id: "drafts", title: "Drafts", tasks: draftsOf(board) },
 	].filter((section) => section.tasks.length);
 }
 
 export class TaskListView {
-	constructor(ctx, newTask) {
+	constructor(ctx) {
 		this.ctx = ctx;
 		this.ied = ctx.ied;
 		this.store = storeOf(ctx.ied, ctx.wsId);
@@ -40,7 +44,7 @@ export class TaskListView {
 		ctx.el.classList.add("tk-list-window");
 		replace(ctx.el,
 			h("div.panel-tools", null, this.search,
-				h("button.ib", { title: "New task (Ctrl+Alt+K)", "aria-label": "New task", on: { click: () => newTask({}) } }, icon("add")),
+				h("button.ib", { title: "New task (Ctrl+Alt+K)", "aria-label": "New task", on: { click: () => startTask(this.ied, {}) } }, icon("add")),
 				this.pauseButton,
 				h("button.ib", { title: "The board", "aria-label": "The board", on: { click: () => this.ied.commands.run("ied.taskboard.show") } }, icon("project"))),
 			h("div.scroll", null, this.list));
@@ -64,12 +68,19 @@ export class TaskListView {
 		const query = this.search.value.trim();
 		if (query) return this.drawFound(query);
 		const sections = listSections(board);
+		const working = sections.filter((s) => s.id !== "drafts");
+		const drafts = sections.filter((s) => s.id === "drafts");
 		const status = queueStatus(board);
+		const sectionEl = (section) => h("section.tk-list-section", null, h("div.tk-list-head", null, h("span", null, section.title), h("span.tk-count", null, String(section.tasks.length))),
+			section.tasks.map((task, index) => this.row(task, section, index)));
 		replace(this.list,
 			board.queue.problem ? h("div.tk-list-problem.c-warn", null, icon("warning"), board.queue.problem) : null,
-			sections.map((section) => h("section.tk-list-section", null, h("div.tk-list-head", null, h("span", null, section.title), h("span.tk-count", null, String(section.tasks.length))),
-				section.tasks.map((task, index) => this.row(task, section, index)))),
-			sections.length ? null : h("div.muted.tk-list-empty", null, status.text || "Nothing is queued. Mark a task ready on the board and the AI does it here, in order."),
+			working.map(sectionEl),
+			working.length ? null : h("div.muted.tk-list-empty", null, status.text || "Nothing is queued. Mark a task ready on the board and the AI does it here, in order."),
+			drafts.map(sectionEl),
+			h("section.tk-list-section", null,
+				h("div.tk-list-head", null, h("span", null, "Views"), h("span.grow"), h("button.ib", { title: "New view", "aria-label": "New view", on: { click: () => this.ied.commands.run("ied.taskboard.newView") } }, icon("add"))),
+				viewsOf(board).map((view) => this.viewRow(view))),
 			h("section.tk-list-section", null,
 				h("div.tk-list-head", null, h("span", null, "Scratch Pad"), h("span.grow"), h("button.ib", { title: "New page", "aria-label": "New page", on: { click: () => newPage(this.ied) } }, icon("add"))),
 				(board.pages.length ? board.pages : [FIRST_PAGE]).map((page) => this.pageRow(page))));
@@ -78,7 +89,7 @@ export class TaskListView {
 	drawFound(query) {
 		const board = this.store.board;
 		const filter = parseFilter(query);
-		const found = [...board.tasks.values()].filter((t) => matches(t, filter)).sort((a, b) => taskNumber(b.id) - taskNumber(a.id)).slice(0, MOST_FOUND);
+		const found = [...board.tasks.values()].filter((t) => !t.draft && matches(t, filter)).sort((a, b) => taskNumber(b.id) - taskNumber(a.id)).slice(0, MOST_FOUND);
 		replace(this.list, found.length ? found.map((task) => this.row(task, { id: "found" }, 0)) : h("div.muted.tk-list-empty", null, "No task matches."));
 	}
 
@@ -86,6 +97,7 @@ export class TaskListView {
 		const board = this.store.board;
 		const progress = progressOf(board, task.id);
 		const queue = section.id === "queue";
+		const draft = section.id === "drafts";
 		const priority = priorityOf(task.priority);
 		const el = h("div.row.tk-row", {
 			tabindex: "0", role: "button", title: task.id + " " + task.title + (progress ? "\n" + progress.text : ""), draggable: queue ? "true" : null, dataset: { id: task.id },
@@ -121,8 +133,8 @@ export class TaskListView {
 				},
 			},
 		},
-		progress && !queue ? icon(progress.icon, (progress.spin ? "spin " : "") + progress.tone) : queue ? h("span.tk-queue-number", null, String(index + 1)) : icon(section.id === "review" ? "eye" : "circle-outline", section.id === "review" ? "c-unsaved" : "muted"),
-		h("span.tk-id", null, task.id), h("span.name", null, task.title),
+		progress && !queue ? icon(progress.icon, (progress.spin ? "spin " : "") + progress.tone) : queue ? h("span.tk-queue-number", null, String(index + 1)) : draft ? icon("edit", "muted") : icon(section.id === "review" ? "eye" : "circle-outline", section.id === "review" ? "c-unsaved" : "muted"),
+		h("span.tk-id", null, task.id), h("span.name" + (task.title ? "" : ".muted"), null, task.title || "(no title)"),
 		priority.id === "urgent" || priority.id === "high" ? icon(priority.icon, priority.tone) : null,
 		h("span.meta", null, section.id === "found" ? shownColumn(board, task).title : queue && progress && progress.tone === "muted" ? "waits" : ""),
 		section.id === "review" ? h("button.ib", { title: "Accept", "aria-label": "Accept " + task.id, on: { click: (event) => {
@@ -134,6 +146,31 @@ export class TaskListView {
 			this.actions.menu(task.id, event.currentTarget, { el });
 		} } }, icon("ellipsis")));
 		return el;
+	}
+
+	viewRow(view) {
+		const kind = viewKindOf(view.kind);
+		const open = () => this.ied.tabs.open(viewRef(view.id), { preview: false });
+		const several = viewsOf(this.store.board).length > 1;
+		const menu = (at) => showMenu([
+			{ label: "Open", icon: kind.icon, run: open },
+			{ label: "Rename...", icon: "edit", run: () => renameView(this.store, view) },
+			{ label: "Duplicate", icon: "copy", run: () => duplicateView(this.ied, this.store, view) },
+			{ label: "Delete...", icon: "trash", enabled: several, run: () => deleteView(this.ied, this.store, view) },
+		], at);
+		return h("div.row.tk-row", { tabindex: "0", role: "button", title: view.name + (view.filter ? "\nShows only: " + view.filter : ""), dataset: { view: view.id }, on: {
+			click: open,
+			keydown: (event) => {
+				if (event.key === "Enter") open();
+			},
+			contextmenu: (event) => {
+				event.preventDefault();
+				menu(event);
+			},
+		} }, icon(kind.icon), h("span.name", null, view.name), h("span.meta", null, kind.label), h("button.ib.tk-row-menu", { title: "View menu", "aria-label": view.name + " menu", on: { click: (event) => {
+			event.stopPropagation();
+			menu(event.currentTarget);
+		} } }, icon("ellipsis")));
 	}
 
 	pageRow(page) {

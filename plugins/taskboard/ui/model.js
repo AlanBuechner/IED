@@ -1,6 +1,6 @@
 // model.js - the task board as a client has it (docs/36 "Protocol"): one store per workspace that follows its topic, and
-// what the views make of it - the column a task shows in, the order there, the filter, the words for its state. The
-// functions are pure, for the tests (frontend/tests/taskboard.test.js).
+// what the views make of it - the column a task shows in, the order there, the filter, sorting and grouping, the days of
+// a month, the words for its state. The functions are pure, for the tests (frontend/tests/taskboard.test.js).
 
 export const PRIORITIES = [
 	{ id: "urgent", label: "Urgent", tone: "c-error", icon: "flame" },
@@ -25,11 +25,46 @@ export const LINK_KINDS = {
 	url: { label: "Web Page", icon: "globe" },
 };
 
+// The kinds of view (docs/36 "In the UI").
+export const VIEW_KINDS = [
+	{ id: "board", label: "Board", icon: "project", text: "Columns of cards, dragged from one to the next." },
+	{ id: "list", label: "List", icon: "list-flat", text: "A table, sorted and grouped as you like." },
+	{ id: "calendar", label: "Calendar", icon: "calendar", text: "A month, with each task on the day it is due." },
+];
+
+// What a board that says nothing of its views shows (the server's own default ones).
+export const DEFAULT_VIEWS = [
+	{ id: "board", name: "Board", kind: "board" },
+	{ id: "list", name: "List", kind: "list" },
+	{ id: "calendar", name: "Calendar", kind: "calendar" },
+];
+
+// A List view's sorts and groupings: [{id, label}].
+export const SORTS = [
+	{ id: "", label: "Board order" },
+	{ id: "id", label: "Number" },
+	{ id: "title", label: "Title" },
+	{ id: "column", label: "Column" },
+	{ id: "priority", label: "Priority" },
+	{ id: "due", label: "Due date" },
+	{ id: "updated", label: "Changed" },
+	{ id: "created", label: "Made" },
+];
+
+export const GROUPS = [
+	{ id: "", label: "None" },
+	{ id: "column", label: "Column" },
+	{ id: "priority", label: "Priority" },
+	{ id: "label", label: "Label" },
+	{ id: "due", label: "Due date" },
+];
+
 const LABEL_SERIES = 8;
 const SOON_DAYS = 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const priorityOf = (id) => PRIORITIES.find((p) => p.id === id) || PRIORITIES[PRIORITIES.length - 1];
+export const viewKindOf = (kind) => VIEW_KINDS.find((k) => k.id === kind) || VIEW_KINDS[0];
 export const modeOf = (id) => MODES.find((m) => m.id === id) || MODES[0];
 export const taskNumber = (id) => parseInt(String(id).replace(/^T-/i, ""), 10) || 0;
 
@@ -72,6 +107,7 @@ export const queueIndex = (board, id) => board.queue.order.findIndex((q) => q.id
 // (docs/36 "Columns and stages"); a column that is gone, or Ready without a place in the queue, is the first open one.
 export function shownColumn(board, task) {
 	const first = board.columns.find((c) => c.kind === "open") || board.columns[0];
+	if (task.draft) return board.columns.find((c) => c.id === task.column) || first;
 	if (runOf(board, task.id)) return columnOfKind(board, "active") || first;
 	if (queueIndex(board, task.id) >= 0) return columnOfKind(board, "ready") || first;
 	const own = board.columns.find((c) => c.id === task.column);
@@ -81,7 +117,7 @@ export function shownColumn(board, task) {
 // [{column, tasks}]: every column with its tasks in order - Ready in the queue's, what runs before the rest of In
 // Progress, Done newest first, the others by rank. `filter`: what parseFilter made; `archived`: the archived ones too.
 export function columnsOf(board, filter, archived) {
-	const shown = [...board.tasks.values()].filter((task) => (archived || !task.archived) && matches(task, filter));
+	const shown = tasksOf(board, filter, archived);
 	return board.columns.map((column) => {
 		const tasks = shown.filter((task) => shownColumn(board, task) === column);
 		const running = (task) => (runOf(board, task.id) ? 0 : 1);
@@ -89,6 +125,16 @@ export function columnsOf(board, filter, archived) {
 		else tasks.sort((a, b) => running(a) - running(b) || a.rank - b.rank || taskNumber(a.id) - taskNumber(b.id));
 		return { column, tasks };
 	});
+}
+
+// The tasks a view shows: every one on the board (no draft), the archived ones too when asked, that the filter lets by.
+export function tasksOf(board, filter, archived) {
+	return [...board.tasks.values()].filter((task) => !task.draft && (archived || !task.archived) && matches(task, filter));
+}
+
+// The drafts: New Tasks not created yet, the newest first.
+export function draftsOf(board) {
+	return [...board.tasks.values()].filter((task) => task.draft).sort((a, b) => taskNumber(b.id) - taskNumber(a.id));
 }
 
 // The task a dropped one goes before when it is put at `index` of `tasks` (which may hold it already); "" at the end.
@@ -128,7 +174,7 @@ export function matches(task, filter, today) {
 // Every label in use, the most used first.
 export function labelsOf(board) {
 	const counts = new Map();
-	for (const task of board.tasks.values()) for (const label of task.labels || []) counts.set(label, (counts.get(label) || 0) + 1);
+	for (const task of board.tasks.values()) if (!task.draft) for (const label of task.labels || []) counts.set(label, (counts.get(label) || 0) + 1);
 	return [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b));
 }
 
@@ -214,7 +260,7 @@ export function queueStatus(board) {
 	const running = board.queue.running.length - needs;
 	const waiting = board.queue.order.length;
 	const reviewColumn = columnOfKind(board, "review");
-	const review = [...board.tasks.values()].filter((t) => !t.archived && shownColumn(board, t) === reviewColumn).length;
+	const review = [...board.tasks.values()].filter((t) => !t.archived && !t.draft && shownColumn(board, t) === reviewColumn).length;
 	const parts = [];
 	if (needs) parts.push(needs + (needs === 1 ? " needs you" : " need you"));
 	if (running) parts.push(running + " running");
@@ -230,6 +276,119 @@ export function badgeOf(board) {
 	const attention = status.needs + status.review;
 	if (attention) return { count: attention, tone: status.needs ? "warn" : "info", title: "Tasks: " + status.text };
 	return status.running ? { count: status.running, tone: "info", title: "Tasks: " + status.text } : null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Views
+
+// The board's views, or the default ones while it names none.
+export const viewsOf = (board) => (board.views && board.views.length ? board.views : DEFAULT_VIEWS);
+export const viewOf = (board, id) => viewsOf(board).find((v) => v.id === id) || null;
+
+// An id no view of `views` has: v1, v2, ...
+export function newViewId(views) {
+	let number = 1;
+	while (views.some((v) => v.id === "v" + number)) number++;
+	return "v" + number;
+}
+
+// A view's name not taken yet: "List", then "List 2".
+export function freeViewName(views, name) {
+	const taken = (text) => views.some((v) => v.name.toLowerCase() === text.toLowerCase());
+	if (!taken(name)) return name;
+	let number = 2;
+	while (taken(name + " " + number)) number++;
+	return name + " " + number;
+}
+
+// Where a task is in the board's order: its column's place, then its place in the column (the queue's in Ready).
+function boardPlace(board) {
+	const columns = new Map(board.columns.map((c, i) => [c.id, i]));
+	return (task) => {
+		const column = shownColumn(board, task);
+		const within = column.kind === "ready" ? queueIndex(board, task.id) : runOf(board, task.id) ? -1e15 : task.rank;
+		return [columns.get(column.id) || 0, within, taskNumber(task.id)];
+	};
+}
+
+const PRIORITY_ORDER = ["urgent", "high", "medium", "low", "none"];
+
+// `tasks` sorted by `sort`: a SORTS id, "-" before it for the other way; "" the board's order. A task without a due date
+// is last either way.
+export function sortTasks(board, tasks, sort) {
+	const down = (sort || "").startsWith("-");
+	const field = down ? sort.slice(1) : sort || "";
+	const place = boardPlace(board);
+	const byPlace = (a, b) => {
+		const x = place(a);
+		const y = place(b);
+		return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+	};
+	const key = {
+		id: (a, b) => taskNumber(a.id) - taskNumber(b.id),
+		title: (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true }),
+		column: (a, b) => place(a)[0] - place(b)[0],
+		priority: (a, b) => PRIORITY_ORDER.indexOf(a.priority || "none") - PRIORITY_ORDER.indexOf(b.priority || "none"),
+		updated: (a, b) => (b.updatedMs || 0) - (a.updatedMs || 0),
+		created: (a, b) => (b.createdMs || 0) - (a.createdMs || 0),
+	}[field];
+	const sorted = tasks.slice();
+	if (field === "due") {
+		sorted.sort((a, b) => (!a.due - !b.due) || (down ? (b.due || "").localeCompare(a.due || "") : (a.due || "").localeCompare(b.due || "")) || byPlace(a, b));
+		return sorted;
+	}
+	sorted.sort((a, b) => (key ? (down ? -key(a, b) : key(a, b)) : 0) || byPlace(a, b));
+	return sorted;
+}
+
+// `tasks` (in their order) in groups: [{id, title, tasks}], those without tasks left out. "label": a task with two labels
+// is in both groups.
+export function groupTasks(board, tasks, group, today) {
+	if (!group) return [{ id: "", title: "", tasks }];
+	const groups = new Map();
+	const put = (id, title, task) => {
+		if (!groups.has(id)) groups.set(id, { id, title, tasks: [] });
+		groups.get(id).tasks.push(task);
+	};
+	if (group === "column") for (const column of board.columns) groups.set(column.id, { id: column.id, title: column.title, tasks: [] });
+	if (group === "priority") for (const p of PRIORITIES) groups.set(p.id, { id: p.id, title: p.id === "none" ? "No priority" : p.label, tasks: [] });
+	const DUE = [["overdue", "Overdue"], ["today", "Today"], ["soon", "In the next two days"], ["later", "Later"], ["", "No due date"]];
+	if (group === "due") for (const [id, title] of DUE) groups.set(id, { id, title, tasks: [] });
+	for (const task of tasks) {
+		if (group === "column") put(shownColumn(board, task).id, shownColumn(board, task).title, task);
+		else if (group === "priority") put(task.priority || "none", "", task);
+		else if (group === "due") put(dueState(task.due, today), "", task);
+		else if (group === "label") {
+			if (!(task.labels || []).length) put("none", "No label", task);
+			for (const label of task.labels || []) put("label:" + label.toLowerCase(), label, task);
+		}
+	}
+	const all = [...groups.values()].filter((g) => g.tasks.length);
+	if (group === "label") all.sort((a, b) => (a.id === "none") - (b.id === "none") || a.title.localeCompare(b.title));
+	return all;
+}
+
+// The 42 days a month's page shows, "2026-12-01" each: from the Sunday on or before its first day, six weeks.
+export function monthDays(year, month) {
+	const first = new Date(year, month, 1, 12);
+	const start = new Date(year, month, 1 - first.getDay(), 12);
+	const days = [];
+	for (let i = 0; i < 42; i++) days.push(dayOf(new Date(start.getFullYear(), start.getMonth(), start.getDate() + i, 12)));
+	return days;
+}
+
+// The tasks by due date: Map("2026-12-20" -> [task]), and those with none.
+export function byDueDay(tasks) {
+	const days = new Map();
+	const none = [];
+	for (const task of tasks) {
+		if (!task.due) none.push(task);
+		else {
+			if (!days.has(task.due)) days.set(task.due, []);
+			days.get(task.due).push(task);
+		}
+	}
+	return { days, none };
 }
 
 // The lines of a scratch pad selection as tasks: [{title, checklist, line}]. A list item, a heading or a plain line is a
@@ -295,14 +454,17 @@ export function storeOf(ied, wsId) {
 }
 
 export function emptyBoard() {
-	return { loaded: false, columns: [], tasks: new Map(), queue: { paused: false, order: [], running: [] }, pages: [] };
+	return { loaded: false, columns: [], views: [], tasks: new Map(), queue: { paused: false, order: [], running: [] }, pages: [] };
 }
 
 // One event of the topic folded into the board; whether it was one of its kinds.
 export function foldEvent(board, kind, data) {
 	if (kind === "task") board.tasks.set(data.id, data);
 	else if (kind === "task.gone") board.tasks.delete(data.id);
-	else if (kind === "board") board.columns = data.columns || [];
+	else if (kind === "board") {
+		board.columns = data.columns || [];
+		if (data.views) board.views = data.views;
+	}
 	else if (kind === "queue") board.queue = { paused: !!data.paused, problem: data.problem ? sentence(data.problem) : "", order: data.order || [], running: data.running || [] };
 	else if (kind === "pages") board.pages = data.pages || [];
 	else return false;
@@ -313,6 +475,7 @@ export function boardFrom(snapshot) {
 	const board = emptyBoard();
 	board.loaded = true;
 	board.columns = snapshot.columns || [];
+	board.views = snapshot.views || [];
 	for (const task of snapshot.tasks || []) board.tasks.set(task.id, task);
 	foldEvent(board, "queue", snapshot.queue || {});
 	board.pages = snapshot.pages || [];

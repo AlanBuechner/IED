@@ -52,12 +52,16 @@ namespace TaskBoard
 	static Ticket* Named(TaskBoardService* service, TicketBoard* board, const IED::Params& params) { return service->TicketOf(board, params.Str("id").View()); }
 
 	static Core::String CreateMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
-		return IdAnswer("id", service->Create(board, params.Field("set"), params.Str("column", Core::StringView("")).View())->m_Id.View());
+		return IdAnswer("id", service->Create(board, params.Field("set"), params.Str("column", Core::StringView("")).View(), params.Bool("draft", false))->m_Id.View());
 	}
 
 	static Core::String UpdateMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
 		Ticket* ticket = Named(service, board, params);
+		// A draft's column is where Create puts it; a task on the board moves with `move`.
+		Core::StringView column = params.Field("set").Member("column").AsView();
+		if (ticket->m_Draft && !column.IsEmpty() && !board->FindColumn(column)) throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String("no column ") + column).View());
 		SetFields(*ticket, params.Field("set"));
+		if (ticket->m_Draft && !column.IsEmpty()) ticket->m_Column = Core::String(column);
 		service->Changed(board, ticket);
 		service->ShowQueue(board);   // `after` says what waits
 		service->Poke();
@@ -71,6 +75,47 @@ namespace TaskBoard
 		if (!item) throw IED::RpcError(IED::ErrorCode::NotFound, "the checklist has no such entry any more");
 		item->m_Done = params.Bool("done", true);
 		service->Changed(board, ticket);
+		return Done();
+	}
+
+	static Core::String PublishMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		Ticket* ticket = Named(service, board, params);
+		service->Publish(board, ticket, params.Bool("ready", false));
+		return WholeAnswer(board, *ticket);
+	}
+
+	// A view made, changed, moved or removed (docs/36 "Protocol").
+	static Core::String ViewMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		Core::String id = Core::String(params.Str("id").View().Trimmed());
+		if (id.IsEmpty() || id.ByteLength() > 80) throw IED::RpcError(IED::ErrorCode::BadRequest, "a view needs an id of at most 80 characters");
+		SavedView* view = board->FindView(id.View());
+		if (params.Bool("remove", false)) {
+			if (!view) return Done();
+			if (board->m_Views.Count() == 1) throw IED::RpcError(IED::ErrorCode::Conflict, "the board keeps one view at least");
+			for (int64 i = board->m_Views.Count() - 1; i >= 0; --i)
+				if (board->m_Views[i] == view) board->m_Views.RemoveAt(i);
+			service->ColumnsChanged(board);
+			return Done();
+		}
+		const bool made = !view;
+		if (made) {
+			if (board->m_Views.Count() >= 100) throw IED::RpcError(IED::ErrorCode::BadRequest, "the board has 100 views already");
+			view = new SavedView();
+			view->m_Id = id;
+		}
+		if (params.Field("set").IsValid()) SetView(*view, params.Field("set"), made);
+		else if (made) throw IED::RpcError(IED::ErrorCode::BadRequest, "a new view needs its name and kind");
+		if (made) board->m_Views.Push(view);
+		Core::StringView before = params.Str("before", Core::StringView("")).View();
+		if (!before.IsEmpty() && before != id.View() && board->FindView(before)) {
+			for (int64 i = board->m_Views.Count() - 1; i >= 0; --i)
+				if (board->m_Views[i] == view) board->m_Views.RemoveAt(i);
+			int64 at = 0;
+			for (int64 i = 0; i < board->m_Views.Count(); ++i)
+				if (board->m_Views[i]->m_Id.View() == before) at = i;
+			board->m_Views.Insert(at, view);
+		}
+		service->ColumnsChanged(board);
 		return Done();
 	}
 
@@ -94,6 +139,7 @@ namespace TaskBoard
 
 	static Core::String ArchiveMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
 		Ticket* ticket = Named(service, board, params);
+		NotDraft(*ticket, "archiving");
 		const bool archived = params.Bool("archived", true);
 		if (archived && board->RunOf(ticket->m_Id.View())) throw IED::RpcError(IED::ErrorCode::Conflict, (ticket->m_Id + " is being worked on: stop it first").View());
 		ticket->m_Archived = archived;
@@ -233,6 +279,9 @@ namespace TaskBoard
 		});
 		Change(service, "create", CreateMethod);
 		Change(service, "update", UpdateMethod);
+		Change(service, "publish", PublishMethod);
+		Change(service, "view", ViewMethod);
+		Method(service, "discard", [service](const IED::Request& request) -> Core::String { return service->Discard(request.m_Params.Str("wsId").View(), request.m_Params.Str("id").View(), request.m_Params.Bool("ifEmpty", false)); });
 		Change(service, "check", CheckMethod);
 		Change(service, "move", MoveMethod);
 		Change(service, "comment", CommentMethod);

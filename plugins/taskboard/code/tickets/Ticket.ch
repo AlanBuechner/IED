@@ -77,6 +77,7 @@ namespace TaskBoard
 		public Core::Array<Comment*> m_Comments;
 		public Core::Array<TicketRun*> m_Runs;
 		public bool m_Archived;
+		public bool m_Draft;            // New Task's: on no view, in no queue and not seen by the AI until Create
 		public int64 m_CreatedMs;
 		public int64 m_UpdatedMs;
 		public Core::String m_Saved;    // its file's text as last read or written
@@ -93,6 +94,8 @@ namespace TaskBoard
 		public Core::String NextId(const char* prefix) const;
 		// The first image among its files (a video's first still), shown on its card; "" for none.
 		public Core::String Cover() const;
+		// Nothing was put in it: no title, description, checklist, file or link (a draft closed so is deleted).
+		public bool IsBlank() const;
 	}
 
 	// The number in "T-12"; 0 when it is not a task's id.
@@ -108,7 +111,8 @@ namespace TaskBoard
 	bool ReadTicket(Core::StringView text, Ticket& ticket, Core::String& problem);
 
 	// Fields set from a client's or an AI's object - title, description, priority, labels, due, model, effort, mode, after,
-	// checklist, links - each only when there; throws bad_request, with the task unchanged. The list fields are replaced
+	// checklist, links - each only when there; throws bad_request, with the task unchanged. Only a draft's title may be
+	// empty. The list fields are replaced
 	// whole; a checklist entry without an id gets a new one.
 	void SetFields(Ticket& ticket, const Serialization::DomNode& fields);
 

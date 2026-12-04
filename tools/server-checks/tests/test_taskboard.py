@@ -192,6 +192,71 @@ class TaskBoardTests(TaskBoardCase):
 		picture = await self.call("attach", scratch=True, upload="up-page-1", name="a.png", mime="image/png", blobId=self.upload(b"png", "image/png"), offset=0, done=True)
 		self.assertEqual(".ied/tasks/scratch/files/a.png", picture["path"])
 
+	async def test_a_new_task_is_a_draft_until_it_is_created(self):
+		draft = (await self.call("create", draft=True, set={}, column="todo"))["id"]
+		self.assertEqual("T-1", draft)
+		task = (await self.read(draft))["task"]
+		self.assertEqual((True, "", "todo"), (task["draft"], task["title"], task["column"]))
+		await self.call("update", id=draft, set={"column": "backlog", "description": "Escape opens it"})
+		self.assertEqual("backlog", (await self.read(draft))["task"]["column"], "a draft's column is where Create puts it")
+		self.assertNotIn("T-1", (await self.query("list", {}))["result"]["text"], "the AI never sees a draft")
+		with self.assertRaisesRegex(Exception, "T-1"):
+			await self.query("read", {"id": "T-1"})
+		refused = await self.client.request_frame("ied.taskboard/publish", {"wsId": "w1", "id": draft})
+		self.assertIn("title", refused["error"]["message"])
+		refused = await self.client.request_frame("ied.taskboard/move", {"wsId": "w1", "id": draft, "column": "ready"})
+		self.assertEqual("conflict", refused["error"]["code"], "the queue never gets a draft")
+		await self.call("update", id=draft, set={"title": "Pause menu"})
+		made = await self.call("publish", id=draft)
+		self.assertEqual("backlog", made["column"])
+		self.assertNotIn("draft", made["task"])
+		with open(self.file(".ied/tasks/T-1.json"), encoding="utf-8") as file:
+			self.assertNotIn('"draft"', file.read())
+		refused = await self.client.request_frame("ied.taskboard/discard", {"wsId": "w1", "id": draft})
+		self.assertEqual("conflict", refused["error"]["code"], "a task on the board is deleted, not discarded")
+		# Create and Mark Ready: at the end of the queue (paused here, so nothing runs).
+		await self.call("queue", paused=True)
+		ready = (await self.call("create", draft=True, set={"title": "Options menu"}))["id"]
+		self.assertEqual("ready", (await self.call("publish", id=ready, ready=True))["column"])
+		self.assertEqual([ready], [q["id"] for q in (await self.snapshot())["queue"]["order"]])
+
+	async def test_a_blank_draft_is_gone_and_another_goes_to_the_trash(self):
+		blank = (await self.call("create", draft=True, set={}))["id"]
+		self.assertTrue(os.path.exists(self.file(".ied/tasks/%s.json" % blank)))
+		self.assertEqual({"gone": True}, await self.call("discard", id=blank, ifEmpty=True))
+		await self.client.wait_for(TOPIC, lambda f: f.get("kind") == "task.gone" and f["data"]["id"] == blank, timeout=WAIT)
+		self.assertFalse(os.path.exists(self.file(".ied/tasks/%s.json" % blank)))
+		kept = (await self.call("create", draft=True, set={"title": "Keep me"}))["id"]
+		self.assertEqual(blank, kept, "a blank draft's number is used again")
+		self.assertEqual({"gone": False}, await self.call("discard", id=kept, ifEmpty=True), "closing its page keeps it")
+		self.assertTrue((await self.snapshot())["tasks"][0]["draft"], "the snapshot lists it, as a draft")
+		trash = (await self.call("discard", id=kept))["trash"]
+		self.assertEqual(1, len(trash))
+		self.assertFalse(os.path.exists(self.file(".ied/tasks/%s.json" % kept)))
+		self.assertEqual("T-2", (await self.call("create", draft=True, set={}))["id"], "one that was in the trash keeps its number")
+
+	async def test_views_are_saved_with_the_board(self):
+		self.assertEqual(["board:board", "list:list", "calendar:calendar"], ["%s:%s" % (v["id"], v["kind"]) for v in self.board["views"]])
+		await self.call("view", id="v1", set={"name": "Bugs", "kind": "list", "filter": "label:bug", "sort": "-due", "group": "priority"})
+		event = (await self.client.wait_for(TOPIC, lambda f: f.get("kind") == "board" and len(f["data"].get("views", [])) == 4, timeout=WAIT))[-1]["data"]
+		self.assertEqual({"id": "v1", "name": "Bugs", "kind": "list", "filter": "label:bug", "sort": "-due", "group": "priority"}, event["views"][3])
+		await self.call("view", id="v1", before="board", set={"name": "Open bugs"})
+		views = (await self.snapshot())["views"]
+		self.assertEqual(["v1", "board", "list", "calendar"], [v["id"] for v in views])
+		self.assertEqual("Open bugs", views[0]["name"])
+		for refused_set, why in (({"kind": "board"}, "a view's kind is fixed"), ({"sort": "colour"}, "no such sort"), ({"group": "week"}, "no such group"), ({"name": ""}, "a view has a name")):
+			refused = await self.client.request_frame("ied.taskboard/view", {"wsId": "w1", "id": "v1", "set": refused_set})
+			self.assertEqual("bad_request", refused["error"]["code"], why)
+		refused = await self.client.request_frame("ied.taskboard/view", {"wsId": "w1", "id": "v2", "set": {"kind": "list"}})
+		self.assertEqual("bad_request", refused["error"]["code"], "a new view needs a name")
+		with open(self.file(".ied/tasks/board.json"), encoding="utf-8") as file:
+			self.assertIn('"name":"Open bugs"', file.read())
+		for view in ("board", "list", "calendar"):
+			await self.call("view", id=view, remove=True)
+		refused = await self.client.request_frame("ied.taskboard/view", {"wsId": "w1", "id": "v1", "remove": True})
+		self.assertEqual("conflict", refused["error"]["code"], "the board keeps one view")
+		self.assertEqual(["v1"], [v["id"] for v in (await self.snapshot())["views"]])
+
 	async def test_the_ais_tools(self):
 		made = await self.query("create", {"title": "Save slots", "description": "Three of them", "checklist": ["UI", "Storage"], "links": [{"kind": "file", "ref": "src/main.c"}]}, "c9")
 		self.assertIn("Made T-1 in Backlog", made["result"]["text"])
