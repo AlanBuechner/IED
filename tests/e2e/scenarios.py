@@ -4071,7 +4071,7 @@ def wait_column(run, title, tasks, timeout=15000):
 		time.sleep(0.1)
 
 
-def drag(run, source, target, position=None):
+def drag_task(run, source, target, position=None):
 	"""A real drag with the mouse, in steps as a hand makes it."""
 	page = run.page
 	box = page.locator(source).bounding_box()
@@ -4159,12 +4159,12 @@ def task_board(run):
 	if run.phone:
 		task_menu(run, "Settings page", "Move To", "To Do")
 	else:
-		drag(run, ".tk-card:has-text('Settings page')", ".tk-cards[data-column='todo']")
+		drag_task(run, ".tk-card:has-text('Settings page')", ".tk-cards[data-column='todo']")
 	wait_column(run, "To Do", ["Settings page"])
 	if run.phone:
 		task_menu(run, "Fix the resize crash", "Move To", "To the Top")
 	else:
-		drag(run, ".tk-card:has-text('Fix the resize crash')", ".tk-card:has-text('Pause menu')", (60, 4))
+		drag_task(run, ".tk-card:has-text('Fix the resize crash')", ".tk-card:has-text('Pause menu')", (60, 4))
 	wait_column(run, "Backlog", ["Fix the resize crash", "Pause menu"])
 	run.shot("moved")
 	if not run.phone:
@@ -4211,7 +4211,7 @@ def task_board(run):
 	page.wait_for_function("[...document.querySelectorAll('.tk-column, .tk-phone-tab')].some((e) => e.textContent.includes('Ideas'))")
 	show_column(run, "Ideas")
 	if not run.phone:
-		drag(run, ".tk-column[data-column='ideas'] .tk-column-head", ".tk-column[data-column='backlog'] .tk-column-head")
+		drag_task(run, ".tk-column[data-column='ideas'] .tk-column-head", ".tk-column[data-column='backlog'] .tk-column-head")
 		page.wait_for_function("document.querySelector('.tk-column').dataset.column === 'ideas'")
 		run.shot("columns")
 	column_menu(run, "Ideas")
