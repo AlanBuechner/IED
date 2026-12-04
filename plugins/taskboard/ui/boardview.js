@@ -293,6 +293,9 @@ export class BoardView extends ViewTab {
 		event.preventDefault();
 		event.dataTransfer.dropEffect = "move";
 		const all = [...cards.querySelectorAll(".tk-card")];
+		// Into another column a card goes to its bottom (Done: its top, which keeps the newest first), wherever it is let
+		// go; between cards only within its own column.
+		if (!tasks.some((t) => t.id === this.dragged.id)) return this.markDrop(cards, all, column.kind === "done" ? 0 : all.length, column.id, true);
 		let index = all.findIndex((el) => {
 			const box = el.getBoundingClientRect();
 			return event.clientY < box.top + box.height / 2;
@@ -307,7 +310,8 @@ export class BoardView extends ViewTab {
 		this.dropAt = { card: card.dataset.id };
 	}
 
-	markDrop(cards, all, index, column) {
+	// `show`: the mark is scrolled to, as where the card goes does not follow the mouse.
+	markDrop(cards, all, index, column, show) {
 		if (this.dropAt && this.dropAt.column === column && this.dropAt.index === index) return;
 		this.clearDrop();
 		this.dropAt = { column, index };
@@ -315,6 +319,7 @@ export class BoardView extends ViewTab {
 		if (all[index]) cards.insertBefore(mark, all[index]);
 		else cards.append(mark);
 		cards.classList.add("drop-here");
+		if (show) mark.scrollIntoView({ block: "nearest" });
 	}
 
 	clearDrop() {

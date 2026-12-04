@@ -4234,6 +4234,12 @@ def task_board(run):
 		wait_column(run, "To Do", ["Pause menu", "Settings page"])
 		page.keyboard.press("Control+ArrowLeft")
 		wait_column(run, "Backlog", ["Fix the resize crash", "Pause menu"])
+		# Dragged to another column, a card goes to its bottom wherever it is let go; between cards only in its own.
+		drag_task(run, ".tk-card:has-text('Pause menu')", ".tk-card:has-text('Settings page')", (60, 4))
+		wait_column(run, "To Do", ["Settings page", "Pause menu"])
+		drag_task(run, ".tk-card:has-text('Pause menu')", ".tk-card:has-text('Fix the resize crash')", (60, 4))
+		wait_column(run, "Backlog", ["Fix the resize crash", "Pause menu"])
+		wait_column(run, "To Do", ["Settings page"])
 
 	# A picture from the desktop and a planning board dropped on a card are the task's.
 	picture = page.evaluate(TASK_PICTURE)
