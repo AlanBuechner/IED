@@ -14,6 +14,8 @@ This is the area where IED goes furthest beyond its predecessor. The predecessor
 
 ## Goals, queue and board
 
+As built (2026-12-03): the **task board** (`plugins/taskboard`, `docs/36`). A goal here is a task there. F-ORC-10, F-ORC-11 (no quiet hours), F-ORC-12 and F-ORC-13 (from a file, folder, project, board, chat or scratch pad line) are done; of F-ORC-21, Review with accept and request changes.
+
 | ID | Feature | Pri | Stories |
 |---|---|---|---|
 | F-ORC-10 | Goals: a unit of work with title, description, acceptance criteria, workspace (or federation member), mode, model group, isolation, budgets, priority, dependencies | P1 | US-ORC-2 |

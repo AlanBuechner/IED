@@ -4,7 +4,7 @@ One folder per built-in plugin: its `ied-plugin.json` manifest, UI modules, skil
 
 | Plugin | Role |
 |---|---|
-| `chat/` | AI chat (tabs, streaming, approvals, scratchpad, tasks, context panel), **Mission Control** and the goal board, default AI tool bindings |
+| `chat/` | AI chat (tabs, streaming, approvals, scratchpad, tasks, context panel), **Mission Control**, default AI tool bindings |
 | `editor/` | The Visual Studio-style IDE: Monaco on server buffers, LSP/DAP UI, Solution Explorer, toolbar tasks, Output, Error List, Find, Test Explorer, debugger windows, viewers, inline AI |
 | `git/` | Fork/GitKraken-class source control on the git CLI |
 | `terminal/` | Always-present bottom terminal (ConPTY), AI terminals per chat |
@@ -16,6 +16,7 @@ One folder per built-in plugin: its `ied-plugin.json` manifest, UI modules, skil
 | `mcp/` | The MCP client: servers' tools as the AI's tools, resources as `@` mentions, Settings > AI > MCP Servers (`docs/04` "MCP") |
 | `c4/` | The C4 language: grammar, icons, matchers, the `c4.nuke` preset, templates, skills, and C4LSP / C4DAP of the workspace's toolchain (`code/` finds it); every C4 toolchain ships its own copy. Its Nuke package (`nuke/`, `libraries/C4Api`) gives tools the compiler's C API; `samples/c4-outline` is one (`docs/26` "The c4 plugin and its toolchains") |
 | `board/` | The planning board: `.iedboard` files drawn on with pen, shapes, connectors, text, notes, frames and images on layers; the AI's `board_*` tools (see, recognize a sketch, edit, Mermaid both ways, plans) and the board's chat (`docs/32`) |
+| `taskboard/` | The task board: tasks with files, links and comments on columns, the queue that has the AI do the ready ones in order on the model each names, Review, the scratch pad, the AI's `ticket_*` tools (`docs/36`) |
 
 IED's own solution lists every folder here as a project of the "IED Plugins" folder (`ied-plugins` in the root `nuke.toml`, `nuke init --ied`).
 

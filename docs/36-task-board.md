@@ -74,7 +74,8 @@ A task file, one field to a line and one list entry to a line, so a diff shows w
 {"id":"k1","text":"Resume button","done":false}
 ],
 "files": [
-{"id":"f1","name":"mock.png","path":".ied/tasks/files/T-12/mock.png","mime":"image/png","bytes":48211}
+{"id":"f1","name":"mock.png","path":".ied/tasks/files/T-12/mock.png","mime":"image/png","bytes":48211},
+{"id":"f2","name":"demo.mp4","path":".ied/local/taskboard/files/T-12/demo.mp4","mime":"video/mp4","bytes":88211000,"frames":[".ied/tasks/files/T-12/demo-1.jpg"]}
 ],
 "links": [
 {"kind":"board","ref":"design/menus.iedboard","title":"Menus"}
@@ -95,6 +96,8 @@ Fields at their defaults are left out. Priorities: `none`, `low`, `medium`, `hig
 
 Ids are never used again: `nextId` is past every id there has been (or the highest on disk, when that is larger).
 
+**A video's stills.** A model sees pictures and no video, so the browser that adds a video also takes up to six stills across its length (`frames`) and sends them with it. The AI gets the stills and the video's path.
+
 ## The queue
 
 For each workspace a runner on the server does this whenever something changes, and every two seconds:
@@ -109,7 +112,8 @@ For each workspace a runner on the server does this whenever something changes, 
    | its turn was stopped | needs you: stopped |
    | its turn finished | done running: to Review (Done when the task skips review), the AI's answer as the run's summary |
    | cut off by a restart | running for 30 s (a chat resumes itself, `docs/12`), then needs you |
-   | deleted or archived | back to its open column |
+   | deleted or archived | back to its open column (the run's result is `gone`) |
+   | unknown (the server fell over before the chat was written) | back to the front of the queue |
 
 2. **Starts the next** while the queue is not paused and fewer than `taskboard.queue.parallel` (1) tasks hold a place: the first queued task whose `after` tasks are all in Review or Done. A task that waits for another is passed over and says which it waits for.
 
@@ -123,28 +127,66 @@ A task is never started because a file says so or because the AI asked: `ticket_
 
 ## The scratch pad
 
-Pages of Markdown, `.ied/tasks/scratch/<name>.md`; the first is `Scratch Pad`. A page is a server document (`docs/10` "Document editing protocol"), so it is the same on every device as it is typed, saved half a second after typing stops, and an AI's `fs_edit` shows in it at once. Write and Preview; **Make Tasks** turns the selected lines (or the line the cursor is on) into tasks in the Backlog - a list item or a line each, an indented one under it into its checklist - and marks the line with the task's id. An image or video pasted or dropped in is kept in `scratch/files/` and shown in the preview.
+Pages of Markdown, `.ied/tasks/scratch/<name>.md`; the first is `Scratch Pad`. A page is a server document (`docs/10` "Document editing protocol"), so it is the same on every device as it is typed, saved half a second after typing stops, and an AI's `fs_edit` shows in it at once. One window writes at a time: another shows the page live and offers **Write Here**.
+
+- **Write**, **Preview**, or **Both** side by side (not on a phone). Enter goes on with a list, Tab indents it.
+- **Make Tasks** turns the selected lines (or the line the cursor is on) into tasks in the Backlog - a list item, heading or line each, an indented item under one into its checklist - and marks the line with the task's id, `(T-12)`. A marked line is passed over next time. In the preview `T-12` opens the task.
+- **Insert a link**: a planning board, a file, a folder, a task or a web page.
+- Pictures, videos and files pasted, dropped or picked are kept in `scratch/files/` and shown in the preview.
+- Pages are made, renamed and deleted (with Undo) from the page's menu and the Tasks tool window.
 
 ## In the UI
 
 The **Tasks** activity (`$(project)`), with:
 
-- **The board** (`tasks:board`): the columns. A card shows its id, title, labels, priority, checklist progress, counts of files, links and comments, the cover (its first image), its model, and for one in Ready its number in the queue or what it waits for, for one running its chat's state. Cards are dragged; the menu (right click, or the card's `...` on a phone) has every move. The toolbar: New Task, a filter (words, `label:ui`, `priority:high`), the queue's state with Pause/Resume. A phone shows one column at a time, with the columns as tabs above it.
-- **A task** (`task:T-12`): everything about it, edited in place, saved as it changes. A card opens it beside the board (a phone: over it). Files are dropped, pasted or picked; images open larger, video plays in place.
+- **The board** (`tasks:board`): the columns. A card shows its id, title, labels, priority, due date, checklist progress, counts of files, links and comments, the cover (its first image), its model, and its place in the queue, what it waits for, or what its AI is doing.
+  - Cards are dragged with the mouse, between columns and up and down; files and planning boards are dropped on a card. Ctrl+arrows move the focused card; the arrows walk the cards; Enter opens one; Delete deletes it (Undo in the message).
+  - A card's menu (right click, Shift+F10, or its `...`) has every action, so a phone needs no dragging.
+  - **Add a task** at a column's foot takes one title after another; several pasted lines become several tasks. In Ready it queues them.
+  - A column's menu: rename, move, add, delete, archive all of Done. Column headers are dragged too. On a phone it is in the toolbar's More.
+  - The toolbar: New Task, a filter (words, `label:ui`, `priority:high`, `is:overdue`, `is:due`), the queue's state, Pause/Resume Queue, the scratch pad. More shows the archived tasks and filters by label.
+  - A phone shows one column at a time, the columns as tabs above it.
+- **A task** (`task:T-12`): everything about it, edited in place, saved as it changes; what is being typed is never replaced by what arrives. A card opens it beside the board (a phone: over it). Files are dropped, pasted or picked; images open larger, video and sound play in place. The details (column, priority, due, labels, model, what the AI should do, what it waits for) are beside it, on a narrow page folded under the title. Activity has the comments and each run: its result, model, time, the AI's summary and its chat.
+- **New Task** (Ctrl+Alt+K): title, description, files, column, priority, what the AI should do, the model. **Create**, or **Create and Mark Ready**.
 - **The scratch pad** (`scratch:<page>`).
-- **The Tasks tool window**: what runs, the queue, what waits in Review, and the scratch pad's pages.
+- **The Tasks tool window**: what runs, the queue, what waits in Review, and the scratch pad's pages. Its first showing opens the board once.
 
-The activity's badge and the status bar say what runs, what needs the owner and what waits for review. `New Task...` is in the palette (Ctrl+Alt+K), `New Task About This...` in the Solution Explorer's and the tabs' menus (a file, a planning board or a chat is linked).
+The activity's badge and the status bar say what runs, what needs the owner and what waits for review. `New Task About This...` in the Solution Explorer's and the tabs' menus makes a task linked to the file, folder, project, planning board or chat.
+
+The browser side (`plugins/taskboard/ui`): `model.js` the store that follows the topic and the pure functions, `boardview.js`, `taskview.js`, `scratch.js`, `tasklist.js`, `newtask.js` the views, `actions.js` what a task's menu does, `links.js`, `prose.js` (Markdown with workspace files), `upload.js`.
 
 ## Protocol
 
-Topic `ied.taskboard/ws:<wsId>`: `{columns, tasks: [summary], queue: {paused, order: [id], running: [{id, chatId, state, detail}], waiting: {id: [id]}}, pages: [name]}`; events `task` (a summary), `task.gone` (`{id}`), `board` (the columns), `queue`, `pages`. A summary has the task's fields but its description, comments, files, links and runs, which it counts; `ied.taskboard/read` gives the whole task.
+Topic `ied.taskboard/ws:<wsId>`, snapshot:
 
-Methods, all `ied.taskboard/<name>` with `wsId`: `read {id}`, `create {title, ...fields}`, `update {id, set}`, `move {id, column, before?}`, `delete {id}`, `comment {id, text}`, `uncomment {id, commentId}`, `attach {id | page, name, mime, blobId, upload?, done}`, `detach {id, fileId}`, `columns {columns}`, `queue {paused}`, `run {id}`, `stop {id}`, `continue {id, text?}`, `changes {id, text}`, `archiveDone`, `page {action: create|rename|delete, name, to?}`.
+```
+{columns: [{id, title, kind}], tasks: [summary], pages: [name],
+ queue: {paused, problem?, order: [{id, waits?, chatId?, now?}], running: [{id, chatId, state, detail, startedMs}]}}
+```
 
-A file larger than one upload (64 MiB) is sent in parts: `attach` with the same `upload` name and `done: false` until the last.
+Events: `task` (a summary), `task.gone` (`{id}`), `board` (the columns), `queue`, `pages`. A summary has the task's fields but its description, comments, files, links and runs, which it counts, and its `cover`. A running entry's `state` is `starting`, `working`, `waiting` (`detail`: for what) or `needs` (`detail`: `approval`, `answer`, `stopped`, `interrupted`, or why the chat paused).
 
-Bindings: `taskboard.query` `{wsId, tool, args, by}` (every `ticket_*` tool's answer, for other plugins too). The chat plugin gains `chat.start` `{wsId, title, text, section?, use?, model?, effort?, mode?, meta?, files?}` -> `{chatId}`, `chat.message` `{chatId, text}`, `chat.stopTurn` `{chatId}`, and `chat.state` also answers `stop`, `reason` and, with `answer: true`, the last turn's `answer`.
+Methods, all `ied.taskboard/<name>` with `wsId`:
+
+| Method | Answer |
+|---|---|
+| `read {id}` | `{task, column}`, the whole task and the column it shows in |
+| `create {set, column?}` | `{id}`; `column: "ready"` queues it |
+| `update {id, set}` | `{task, column}` |
+| `check {id, item, done}` | one checklist entry |
+| `move {id, column, before?}` | to Ready: queued; out of it: not |
+| `delete {id}` | `{trash: [ids]}`, for `trash.restore` |
+| `comment {id, text}` / `uncomment {id, commentId}` | `{commentId}` |
+| `attach {id or scratch: true, upload, name, mime, blobId, offset, done, frameOf?}` | `{path, bytes, local, fileId?}`; `frameOf` is the video the still is of |
+| `detach {id, fileId}` | `{trash}` |
+| `archive {id, archived}` / `archiveDone` | `{archived}` |
+| `columns {columns}` | the open ones added, deleted, renamed, reordered |
+| `queue {paused}`, `run {id}`, `stop {id}`, `continue {id, text?}`, `changes {id, text}` | the queue |
+| `page {name}` | `{path, made}`: makes a scratch page. Renamed and deleted with `fs.rename` and `fs.delete` |
+
+A file larger than one upload (64 MiB) is sent in parts of 32 MiB: `attach` with the same `upload` name and `done: false` until the last.
+
+Bindings: `taskboard.query` `{wsId, tool, args, by}` (every `ticket_*` tool's answer, for other plugins too). It consumes the chat plugin's `chat.start`, `chat.message`, `chat.stopTurn` and `chat.state` (`docs/04` "Chats another plugin runs"), and in the browser `chat.modelMenu` and `chat.modelLabel`.
 
 ## The AI's tools
 
@@ -162,6 +204,11 @@ A chat running a task cannot move or finish its own task: the queue does that wh
 | `taskboard.queue.onProblem` | `hold` | `hold` or `continue` |
 | `taskboard.queue.review` | true | finished tasks wait in Review; off: straight to Done |
 | `taskboard.attachments.committedMaxMB` | 10 | larger files stay on this machine |
+
+## Checked by
+
+- `plugins/taskboard/code/tests` (unit), `tools/server-checks/tests/test_taskboard.py` (the files, the protocol, the AI's tools, the queue with a fake model, a restart).
+- `frontend/tests/taskboard.test.js`, and `tests/e2e/scenarios.py` `task_board`, `task_page`, `task_queue` (the browser closed while the AI works) and `scratch_pad`, each on a desktop and a phone.
 
 ## Not yet
 

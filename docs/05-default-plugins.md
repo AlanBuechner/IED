@@ -71,6 +71,12 @@ PIX/RenderDoc/Nsight-class graphics debugger (`docs/22`). Capture library with b
 
 Bindings provided: `gpu.captureFrame`, `gpu.openEvent`, `gpu.attachToChat`. Consumes: `editor.openFile`, `editor.applyEdit`, `tasks.run`, `profiler.openZone`, `chat.attach`.
 
+## taskboard
+
+The task board (`docs/36`): the owner's planned work as tasks with files, links, checklists and comments, on columns; the queue that has the AI do the ready ones in order, each in a chat of its own on the model the task names; Review; and the scratch pad.
+
+Bindings provided: `taskboard.query`. Consumes: `chat.start`, `chat.message`, `chat.stopTurn`, `chat.state`, `chat.modelMenu`, `chat.modelLabel`. AI tools: `ticket_list`, `ticket_read`, `ticket_create`, `ticket_update`, `ticket_comment`, `ticket_ready`. Skill: `task-board`.
+
 ## Language plugins
 
 Declarative plugins (`docs/02`) that ship with IED and bring languages through the host's generic pools, so nothing about a language lives in the host:
