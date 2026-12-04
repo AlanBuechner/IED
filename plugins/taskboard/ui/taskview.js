@@ -7,7 +7,7 @@ import { showImage } from "/ui-kit/imageview.js";
 import { showMenu, TaskActions } from "./actions.js";
 import { labelChip } from "./boardview.js";
 import { linkIcon, linkTitle, openLink, pickLink, pickTask } from "./links.js";
-import { agoText, coalesced, dueState, dueText, fileLook, fileUrl, labelsOf, LINK_KINDS, MODES, modeOf, modelText, PRIORITIES, priorityOf, progressOf, queueIndex, resultOf, runOf, shownColumn, sizeText, storeOf } from "./model.js";
+import { agoText, coalesced, dueState, dueText, fileLook, fileUrl, labelsOf, LINK_KINDS, MODES, modeOf, modelText, PRIORITIES, priorityOf, progressOf, queueIndex, resultOf, runOf, shownColumn, sizeText, storeOf, tookText } from "./model.js";
 import { fileMarkdown, Prose } from "./prose.js";
 import { carriesFiles, filesIn, Uploads } from "./upload.js";
 
@@ -591,10 +591,9 @@ export class TaskView {
 
 	runEl(run) {
 		const result = resultOf(run.result);
-		const minutes = Math.max(1, Math.round((run.endedMs - run.startedMs) / 60000));
 		return h("div.tk-entry.run", null,
 			h("div.tk-entry-head", null, icon(result.icon, result.tone), h("span.name", null, result.text), run.model ? h("span.chip.tk-model-chip", null, run.model) : null,
-				h("span.muted", { title: new Date(run.startedMs).toLocaleString() + " to " + new Date(run.endedMs).toLocaleString() }, agoText(run.endedMs) + ", took " + (minutes < 90 ? minutes + " min" : (minutes / 60).toFixed(1) + " h")),
+				h("span.muted", { title: new Date(run.startedMs).toLocaleString() + " to " + new Date(run.endedMs).toLocaleString() }, agoText(run.endedMs) + ", took " + tookText(run.endedMs - run.startedMs)),
 				h("span.grow"), h("button.btn.flat", { on: { click: () => this.actions.openChat(run.chatId) } }, icon("comment-discussion"), "Chat")),
 			run.summary ? this.written(run.summary) : null);
 	}
@@ -616,7 +615,7 @@ export class TaskView {
 		stage.value = shownColumn(board, task).id;
 		const priority = h("select.input-field", { "aria-label": "Priority", on: { change: () => this.pick({ priority: priority.value }, priority) } }, PRIORITIES.map((p) => h("option", { value: p.id }, p.label)));
 		priority.value = task.priority || "none";
-		const due = h("input.input-field", { type: "date", "aria-label": "Due", on: { change: () => this.save({ due: due.value }, true), blur: () => this.renderSide() } });
+		const due = h("input.input-field", { type: "date", "aria-label": "Due", on: { change: () => this.save({ due: due.value }, true), blur: () => setTimeout(() => this.task && this.renderSide(), 0) } });
 		due.value = task.due || "";
 		due.classList.toggle("c-error", dueState(task.due) === "overdue");
 		const mode = h("select.input-field", { "aria-label": "The AI should", title: modeOf(task.mode).title, on: { change: () => this.pick({ mode: mode.value }, mode) } }, MODES.map((m) => h("option", { value: m.id, title: m.title }, m.label)));

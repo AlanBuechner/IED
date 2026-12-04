@@ -165,6 +165,12 @@ export function agoText(ms, nowMs) {
 	return days === 1 ? "yesterday" : days < 14 ? days + " days ago" : new Date(ms).toLocaleDateString();
 }
 
+export function tookText(ms) {
+	const minutes = Math.round(ms / 60000);
+	if (minutes < 1) return "under a minute";
+	return minutes < 90 ? minutes + " min" : (ms / 3600000).toFixed(1) + " h";
+}
+
 const NEEDS = {
 	approval: "Needs your approval",
 	answer: "Asks you something",

@@ -117,6 +117,8 @@ export class BoardView {
 		if (phone && !all.some((c) => c.column.id === this.phoneColumn)) this.phoneColumn = all.length ? all[0].column.id : "";
 		const focused = document.activeElement && this.columns.contains(document.activeElement) ? document.activeElement.closest(".tk-card") : null;
 		const focusedId = focused ? focused.dataset.id : "";
+		const typing = this.columns.querySelector(".tk-quick textarea");
+		const caret = typing && document.activeElement === typing ? [typing.selectionStart, typing.selectionEnd] : null;
 		const scrolls = new Map([...this.columns.querySelectorAll(".tk-cards")].map((el) => [el.dataset.column, el.scrollTop]));
 		const across = this.columns.scrollLeft;
 		replace(this.phoneTabs, phone ? all.map(({ column, tasks }) => h("button.tk-phone-tab", {
@@ -134,6 +136,7 @@ export class BoardView {
 		if (this.adding) {
 			const field = this.columns.querySelector(".tk-quick textarea");
 			if (field && !focusedId) field.focus({ preventScroll: true });
+			if (field && caret) field.setSelectionRange(caret[0], caret[1]);
 		}
 	}
 
@@ -498,9 +501,11 @@ export class BoardView {
 
 	more(at) {
 		const board = this.store.board;
+		const shown = isPhone() ? board.columns.find((c) => c.id === this.phoneColumn) : null;      // a phone's column has no header of its own
 		const rows = [
 			{ label: "Scratch Pad", icon: "notebook", run: () => this.ied.commands.run("ied.taskboard.scratch") },
 			{ label: "Add a Column...", icon: "add", run: () => this.addColumn() },
+			...(shown ? [{ label: "Column '" + shown.title + "'...", icon: "list-flat", run: () => this.columnMenu(shown, at) }] : []),
 			{},
 			{ label: this.archived ? "Hide Archived Tasks" : "Show Archived Tasks", icon: "archive", run: () => {
 				this.archived = !this.archived;

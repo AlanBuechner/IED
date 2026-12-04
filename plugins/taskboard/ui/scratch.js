@@ -351,7 +351,10 @@ export class ScratchView {
 			event.preventDefault();
 			const to = value.indexOf("\n", selectionEnd) < 0 ? value.length : value.indexOf("\n", selectionEnd);
 			const lines = value.slice(from, to).split("\n").map((line) => (event.shiftKey ? line.replace(/^(\t| {1,4})/, "") : "\t" + line));
-			this.field.setRangeText(lines.join("\n"), from, to, "preserve");
+			const text = lines.join("\n");
+			const first = lines[0].length - value.slice(from, to).split("\n")[0].length;
+			this.field.setRangeText(text, from, to, "end");
+			this.field.setSelectionRange(Math.max(from, selectionStart + first), Math.max(from, selectionEnd + text.length - (to - from)));
 			this.typed();
 		}
 		else if (event.key === "Enter" && !event.ctrlKey && !event.shiftKey && selectionStart === selectionEnd) {
@@ -428,7 +431,8 @@ export class ScratchView {
 		if (!answers.length) return;
 		const text = answers.map((answer) => fileMarkdown(answer.path.split("/").pop(), besideLink(answer.path))).join("\n");
 		const at = this.field.selectionEnd;
-		const before = at > 0 && this.field.value[at - 1] !== "\n" ? "\n" : "";
+		// A paragraph of its own: right under a list it would be read as the last item's text.
+		const before = !at || /\n\s*\n$/.test(this.field.value.slice(0, at)) ? "" : this.field.value[at - 1] === "\n" ? "\n" : "\n\n";
 		this.insert(before + text + "\n", at, at);
 	}
 }

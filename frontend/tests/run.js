@@ -84,5 +84,6 @@ import "./editormenu.test.js";
 import "./grammars.test.js";
 import "./hoverpassthrough.test.js";
 import "./statusbar.test.js";
+import "./taskboard.test.js";
 
 run(document.getElementById("results"));

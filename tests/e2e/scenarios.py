@@ -1,6 +1,7 @@
 """The shell's interactions, end to end (docs/15, docs/19): each scenario drives the page the way a person does and
 screenshots the states that matter. Both servers run every scenario unless it names one."""
 
+import base64
 import json
 import os
 import signal
@@ -3999,6 +4000,521 @@ def preview_links_open_on_middle_click(run):
 		page.evaluate("(ref) => ied_shell.closeTab(ref)", ref)
 	run.request("fs.delete", {"wsId": ws, "path": path})
 	run.request("fs.delete", {"wsId": ws, "path": "docs/" + name})
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The task board (docs/36): the board, a task's page, the queue and the scratch pad.
+
+TASKS_STATE = """async () => {
+	const m = await import('/plugins/ied.taskboard/ui/model.js');
+	const board = m.storeOf(null, ied_shell.wsId).board;
+	return Object.fromEntries(m.columnsOf(board, null, false).map((c) => [c.column.title, c.tasks.map((t) => t.title)]));
+}"""
+TASK_PICTURE = """() => { const c = document.createElement('canvas'); c.width = 320; c.height = 180; const x = c.getContext('2d');
+	x.fillStyle = '#2a4a6a'; x.fillRect(0, 0, 320, 180); x.fillStyle = '#ddd'; x.font = '24px sans-serif'; x.fillText('Mockup', 110, 95);
+	return c.toDataURL('image/png').split(',')[1]; }"""
+TASK_VIDEO = """async () => { const c = document.createElement('canvas'); c.width = 160; c.height = 90; const x = c.getContext('2d');
+	const r = new MediaRecorder(c.captureStream(25), { mimeType: 'video/webm' }); const parts = []; r.ondataavailable = (e) => parts.push(e.data);
+	r.start(); const from = performance.now();
+	await new Promise((done) => { const t = setInterval(() => { const s = (performance.now() - from) / 1000; x.fillStyle = 'hsl(' + s * 120 + ',50%,40%)'; x.fillRect(0, 0, 160, 90); if (s > 1.5) { clearInterval(t); done(); } }, 40); });
+	await new Promise((done) => { r.onstop = done; r.stop(); });
+	return await new Promise((done) => { const f = new FileReader(); f.onload = () => done(f.result.split(',')[1]); f.readAsDataURL(new Blob(parts)); }); }"""
+
+
+def tasks_call(run, method, **params):
+	return run.request("ied.taskboard/" + method, dict({"wsId": run.page.evaluate("ied_shell.wsId")}, **params))
+
+
+def open_tasks(run):
+	"""The board, empty and with the queue paused, on the fake model."""
+	page = run.open()
+	run.request("settings.set", {"tier": "app", "key": "ai.models", "value": {"fake": {"endpoint": run.target.model_url + "/v1", "label": "Fake 7B", "watchdog": {"prefillRate": 1000000}}, "other": {"endpoint": run.target.model_url + "/v1", "label": "Other 70B", "watchdog": {"prefillRate": 1000000}}}})
+	run.request("ws.setTrust", {"wsId": page.evaluate("ied_shell.wsId"), "trusted": True})
+	show_tasks(run)
+	tasks_call(run, "queue", paused=True)
+	state = page.evaluate("async () => { const m = await import('/plugins/ied.taskboard/ui/model.js'); const b = m.storeOf(null, ied_shell.wsId).board; return { running: b.queue.running.map((r) => r.id), tasks: [...b.tasks.keys()] }; }")
+	for task in state["running"]:
+		tasks_call(run, "stop", id=task)
+	for task in state["tasks"]:
+		tasks_call(run, "delete", id=task)
+	page.wait_for_function("document.querySelectorAll('.tk-card').length === 0")
+	return page
+
+
+def show_tasks(run):
+	run.show_activity("ied.taskboard")
+	run.page.evaluate("void ied_shell.commands.run('ied.taskboard.show')")
+	run.page.wait_for_selector(".tk-board .tk-column", timeout=20000)
+
+
+def show_column(run, title):
+	if run.phone:
+		run.page.click(".tk-phone-tab:has-text('%s')" % title)
+
+
+def make_task(run, title, column="backlog", **set):
+	return tasks_call(run, "create", set=dict({"title": title}, **set), column=column)["id"]
+
+
+def finish_call(summary, call_id="f1"):
+	return {"toolCall": {"name": "finish", "arguments": {"summary": summary, "verification": "none"}, "id": call_id}}
+
+
+def wait_column(run, title, tasks, timeout=15000):
+	"""The tasks of a column are these, in this order."""
+	deadline = time.monotonic() + timeout / 1000
+	while True:
+		found = run.page.evaluate(TASKS_STATE).get(title)
+		if found == tasks:
+			return
+		check(time.monotonic() < deadline, "%s has %r, not %r" % (title, found, tasks))
+		time.sleep(0.1)
+
+
+def drag(run, source, target, position=None):
+	"""A real drag with the mouse, in steps as a hand makes it."""
+	page = run.page
+	box = page.locator(source).bounding_box()
+	page.mouse.move(box["x"] + 30, box["y"] + min(14, box["height"] / 2))
+	page.mouse.down()
+	there = page.locator(target).bounding_box()
+	x = there["x"] + (position[0] if position else there["width"] / 2)
+	y = there["y"] + (position[1] if position else there["height"] / 2)
+	page.mouse.move(box["x"] + 40, box["y"] + 24, steps=3)
+	page.mouse.move(x, y, steps=8)
+	page.mouse.move(x + 1, y + 1)
+	page.mouse.up()
+
+
+def task_menu(run, title, *labels):
+	"""A card's menu, from its button (a phone) or the right mouse button, and what is picked in it."""
+	page = run.page
+	card = ".tk-card:has-text('%s')" % title
+	if run.phone:
+		page.click(card + " .tk-card-menu")
+	else:
+		page.click(card, button="right")
+	for label in labels:
+		page.click(".menu-item:has-text('%s')" % label)
+
+
+DROP = """([selector, name, data, board]) => {
+	const at = document.querySelector(selector);
+	const carried = new DataTransfer();
+	if (board) carried.setData('application/x-ied-board', board);
+	else carried.items.add(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name, { type: 'image/png' }));
+	const box = at.getBoundingClientRect();
+	const where = { bubbles: true, cancelable: true, dataTransfer: carried, clientX: box.left + 20, clientY: box.top + 10 };
+	at.dispatchEvent(new DragEvent('dragover', where));
+	const marked = at.classList.contains('drop-into');
+	at.dispatchEvent(new DragEvent('drop', where));
+	return marked;
+}"""
+PASTE = """([selector, name, data]) => {
+	const carried = new DataTransfer();
+	carried.items.add(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name, { type: 'image/png' }));
+	document.querySelector(selector).dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: carried }));
+}"""
+
+
+def column_menu(run, title):
+	"""A column's menu: from its header, on a phone from the board's More menu."""
+	if run.phone:
+		run.page.click(".tk-toolbar button[aria-label='More']")
+		run.page.click(".menu-item:has-text(\"Column '%s'\")" % title)
+	else:
+		run.page.click("button[aria-label='%s column menu']" % title)
+
+
+@scenario(viewports=("desktop", "phone"), targets=("real",))
+def task_board(run):
+	"""Tasks made on the board and in New Task (with a picture), moved by hand, keyboard and menu, filtered, deleted and
+	brought back; columns added, renamed and deleted."""
+	page = open_tasks(run)
+	show_column(run, "Backlog")
+	page.click(".tk-column[data-column='backlog'] .tk-quick-open")
+	page.keyboard.type("Pause menu")
+	page.keyboard.press("Enter")
+	page.wait_for_selector(".tk-card:has-text('Pause menu')")
+	page.keyboard.type("Settings page")
+	page.keyboard.press("Enter")
+	page.wait_for_selector(".tk-card:has-text('Settings page')")
+	page.keyboard.press("Escape")
+	page.wait_for_selector(".tk-quick", state="detached")
+
+	page.click(".tk-board .tk-toolbar .btn.primary")
+	page.wait_for_selector(".tk-new")
+	page.keyboard.type("Fix the resize crash")
+	page.fill(".tk-new textarea", "It dies at zero height.")
+	page.select_option(".tk-new select[aria-label='Priority']", "urgent")
+	page.set_input_files(".tk-new input[type=file]", [{"name": "mock up.png", "mimeType": "image/png", "buffer": base64.b64decode(page.evaluate(TASK_PICTURE))}])
+	page.wait_for_selector(".tk-extra:has-text('mock up.png')")
+	run.shot("new")
+	page.click(".tk-new .btn.primary:has-text('Create')")
+	page.wait_for_selector(".tk-new", state="detached")
+	page.wait_for_selector(".tk-card:has-text('Fix the resize crash') img.tk-cover")
+	page.wait_for_function("document.querySelector('img.tk-cover').naturalWidth === 320")
+	wait_column(run, "Backlog", ["Pause menu", "Settings page", "Fix the resize crash"])
+
+	if run.phone:
+		task_menu(run, "Settings page", "Move To", "To Do")
+	else:
+		drag(run, ".tk-card:has-text('Settings page')", ".tk-cards[data-column='todo']")
+	wait_column(run, "To Do", ["Settings page"])
+	if run.phone:
+		task_menu(run, "Fix the resize crash", "Move To", "To the Top")
+	else:
+		drag(run, ".tk-card:has-text('Fix the resize crash')", ".tk-card:has-text('Pause menu')", (60, 4))
+	wait_column(run, "Backlog", ["Fix the resize crash", "Pause menu"])
+	run.shot("moved")
+	if not run.phone:
+		page.focus(".tk-card:has-text('Pause menu')")
+		page.keyboard.press("Control+ArrowRight")
+		wait_column(run, "To Do", ["Settings page", "Pause menu"])
+		page.wait_for_function("document.activeElement.matches('.tk-card') && document.activeElement.textContent.includes('Pause menu')")
+		page.keyboard.press("Control+ArrowUp")
+		wait_column(run, "To Do", ["Pause menu", "Settings page"])
+		page.keyboard.press("Control+ArrowLeft")
+		wait_column(run, "Backlog", ["Fix the resize crash", "Pause menu"])
+
+	# A picture from the desktop and a planning board dropped on a card are the task's.
+	picture = page.evaluate(TASK_PICTURE)
+	card = ".tk-card[data-id='%s']" % page.get_attribute(".tk-card:has-text('Pause menu')", "data-id")
+	check(page.evaluate(DROP, [card, "dropped.png", picture, ""]), "the card says it takes the file")
+	page.wait_for_selector(card + " img.tk-cover")
+	check(page.evaluate(DROP, [card, "", "", "design/flow.iedboard"]), "the card says it takes the board")
+	page.wait_for_selector(card + " .tk-fact[title='1 link']")
+
+	page.fill(".tk-filter", "priority:urgent")
+	page.wait_for_function("document.querySelectorAll('.tk-card').length === 1")
+	page.fill(".tk-filter", "nothing like this")
+	page.wait_for_selector(".tk-column-empty:has-text('Nothing here matches')")
+	page.fill(".tk-filter", "")
+
+	show_column(run, "Backlog")
+	task_menu(run, "Pause menu", "Delete")
+	page.wait_for_selector(".tk-card:has-text('Pause menu')", state="detached")
+	page.click(".toast button:has-text('Undo')")
+	page.wait_for_selector(".tk-card:has-text('Pause menu')")
+	task_menu(run, "Pause menu", "Archive")
+	page.wait_for_selector(".tk-card:has-text('Pause menu')", state="detached")
+	page.click(".tk-toolbar button[aria-label='More']")
+	page.click(".menu-item:has-text('Show Archived Tasks')")
+	page.wait_for_selector(".tk-card:has-text('Pause menu') .tk-fact:has-text('Archived')")
+	task_menu(run, "Pause menu", "Bring Back From the Archive")
+	wait_column(run, "Backlog", ["Fix the resize crash", "Pause menu"])
+
+	column_menu(run, "Backlog")
+	page.click(".menu-item:has-text('Add a Column...')")
+	page.fill(".dialog input", "Ideas")
+	page.click(".dialog .btn.primary")
+	page.wait_for_function("[...document.querySelectorAll('.tk-column, .tk-phone-tab')].some((e) => e.textContent.includes('Ideas'))")
+	show_column(run, "Ideas")
+	if not run.phone:
+		drag(run, ".tk-column[data-column='ideas'] .tk-column-head", ".tk-column[data-column='backlog'] .tk-column-head")
+		page.wait_for_function("document.querySelector('.tk-column').dataset.column === 'ideas'")
+		run.shot("columns")
+	column_menu(run, "Ideas")
+	page.click(".menu-item:has-text('Rename...')")
+	page.fill(".dialog input", "Someday")
+	page.click(".dialog .btn.primary")
+	page.wait_for_function("[...document.querySelectorAll('.tk-column-head .name, .tk-phone-tab')].some((e) => e.textContent.includes('Someday'))")
+	column_menu(run, "Someday")
+	page.click(".menu-item:has-text('Delete Column...')")
+	page.click(".dialog .btn.danger")
+	page.wait_for_selector(".tk-column[data-column='ideas']", state="detached")
+	wait_column(run, "Backlog", ["Fix the resize crash", "Pause menu"])
+
+
+@scenario(viewports=("desktop", "phone"), targets=("real",))
+def task_page(run):
+	"""Everything about a task, edited in place: the title, the description, the checklist, labels, the due date, what it
+	waits for, a picture, a video and a file, a planning board and a web page, comments. A second window follows it."""
+	page = open_tasks(run)
+	other = make_task(run, "Settings page")
+	task = make_task(run, "Pause menu")
+	show_column(run, "Backlog")
+	page.click(".tk-card:has-text('Pause menu')")
+	page.wait_for_selector(".view[data-ref='task:%s'] .tk-title" % task)
+	page.wait_for_function("document.querySelector('.tk-title').value === 'Pause menu'")
+	if run.phone:
+		check(page.locator(".view[data-ref='task:%s']" % task).bounding_box()["width"] > 380, "the page has the whole phone")
+
+	page.fill(".tk-title", "Pause menu with settings")
+	page.click(".tk-description-empty")
+	page.keyboard.type("Open it with **Esc**. See %s.\n\n- the game stops\n" % other)
+	page.click(".tk-section-head .btn:has-text('Done')")
+	page.wait_for_selector(".tk-description strong:has-text('Esc')")
+	page.wait_for_selector(".tk-description a:has-text('%s')" % other)
+	for entry in ("Resume button", "Quit asks first"):
+		page.click(".tk-check-add")
+		page.keyboard.type(entry)
+		page.keyboard.press("Enter")
+		page.wait_for_function("(text) => [...document.querySelectorAll('.tk-check-text')].some((e) => e.value === text)", arg=entry)
+	check(page.evaluate("document.activeElement.matches('.tk-check-add')"), "the next entry can be typed at once")
+	page.click(".tk-check:first-child input[type=checkbox]")
+	page.wait_for_selector(".tk-section-head:has-text('1/2')")
+
+	if page.is_visible(".tk-side-toggle"):
+		page.click(".tk-side-toggle")
+	page.select_option(".tk-side select[aria-label='Priority']", "high")
+	page.fill(".tk-side input[type=date]", "2031-05-06")
+	page.click(".tk-label-input")
+	page.keyboard.type("ui")
+	page.keyboard.press("Enter")
+	page.wait_for_selector(".tk-side .tk-label:has-text('ui')")
+	page.keyboard.type("gameplay")
+	page.keyboard.press("Enter")
+	page.wait_for_selector(".tk-side .tk-label:has-text('gameplay')")
+	page.click(".tk-after .btn:has-text('Wait for a Task')")
+	page.wait_for_selector(".picker .palette-input")
+	page.keyboard.type("settings page")
+	page.click(".picker .menu-item:has-text('Settings page')")
+	page.wait_for_selector(".tk-after-row:has-text('%s')" % other)
+	run.shot("edited")
+
+	page.set_input_files(".tk-task input[type=file]", [
+		{"name": "mock.png", "mimeType": "image/png", "buffer": base64.b64decode(page.evaluate(TASK_PICTURE))},
+		{"name": "how it plays.webm", "mimeType": "video/webm", "buffer": base64.b64decode(page.evaluate(TASK_VIDEO))},
+		{"name": "notes.txt", "mimeType": "text/plain", "buffer": b"hello"}])
+	page.wait_for_selector(".tk-file.video video", timeout=30000)
+	page.wait_for_selector(".tk-file:has-text('notes.txt')")
+	page.wait_for_function("document.querySelector('.tk-file.image img').naturalWidth === 320")
+	page.wait_for_function("(() => { const v = document.querySelector('.tk-file.video video'); return v.readyState >= 1 && v.videoWidth === 160; })()", timeout=20000)
+	whole = tasks_call(run, "read", id=task)["task"]
+	check([f["name"] for f in whole["files"]] == ["mock.png", "how it plays.webm", "notes.txt"], "the files are the task's: %r" % whole["files"])
+	check(len(whole["files"][1].get("frames") or []) >= 1, "stills of the video for the AI")
+	page.click(".tk-file.image .tk-file-look")
+	page.wait_for_selector(".image-view img")
+	page.keyboard.press("Escape")
+	page.click(".tk-file:has-text('notes.txt') button[aria-label='notes.txt menu']")
+	page.click(".menu-item:has-text('Remove...')")
+	page.click(".dialog .btn.danger")
+	page.wait_for_selector(".tk-file:has-text('notes.txt')", state="detached")
+	page.click(".tk-file.image button[aria-label='mock.png menu']")
+	page.click(".menu-item:has-text('Put in the Description')")
+	page.wait_for_function("(document.querySelector('.tk-description img') || {}).naturalWidth === 320")
+
+	page.click(".tk-section-head .btn:has-text('Add Link')")
+	page.click(".menu-item:has-text('New Planning Board...')")
+	page.wait_for_selector(".dialog")
+	page.fill(".dialog input >> nth=0", "menus-" + run.viewport)
+	page.click(".dialog .btn.primary")
+	page.wait_for_selector(".view[data-ref^='board:'][data-ref*='menus-']", timeout=20000)
+	page.evaluate("(id) => void ied_shell.commands.run('ied.taskboard.open', { id })", task)
+	page.wait_for_selector(".tk-link:has-text('menus')")
+	page.click(".tk-section-head .btn:has-text('Add Link')")
+	page.click(".menu-item:has-text('Web Page...')")
+	page.fill(".dialog input", "https://example.com/menus")
+	page.click(".dialog .btn.primary")
+	page.wait_for_selector(".tk-link:has-text('example.com')")
+	# A pasted picture; one over the committed limit stays on this machine and shows all the same.
+	run.request("settings.set", {"tier": "app", "key": "taskboard.attachments.committedMaxMB", "value": 0})
+	page.evaluate(PASTE, [".tk-task", "image.png", page.evaluate(TASK_PICTURE)])
+	page.wait_for_selector(".tk-file.image:has-text('on this machine only')")
+	page.wait_for_function("[...document.querySelectorAll('.tk-file.image img')].length === 2 && [...document.querySelectorAll('.tk-file.image img')].every((i) => i.naturalWidth === 320)")
+	run.request("settings.reset", {"tier": "app", "key": "taskboard.attachments.committedMaxMB"})
+	page.click(".tk-side .tk-model")
+	page.click(".chat-picker .chat-picker-row:has-text('Other 70B')")
+	page.wait_for_selector(".tk-side .tk-model:has-text('Other 70B')")
+	check(tasks_call(run, "read", id=task)["task"]["model"] == "other", "the model is the task's")
+	page.keyboard.press("Escape")
+	page.fill(".tk-comment-field", "Keep the buttons big.")
+	page.click(".tk-comment-new .btn")
+	page.wait_for_selector(".tk-entry:has-text('Keep the buttons big.')")
+	run.shot("whole")
+
+	# A second window follows what is typed here, and it is all there after a reload.
+	first = page
+	page = run.open(fresh=False)
+	page.evaluate("(id) => void ied_shell.commands.run('ied.taskboard.open', { id })", task)
+	page.wait_for_selector(".tk-check")
+	first.bring_to_front()
+	first.fill(".tk-title", "Pause menu, done well")
+	page.wait_for_function("document.querySelector('.tk-title').value === 'Pause menu, done well'")
+	whole = tasks_call(run, "read", id=task)["task"]
+	check(whole["priority"] == "high" and whole["due"] == "2031-05-06" and whole["labels"] == ["ui", "gameplay"] and whole["after"] == [other], "the details are saved: %r" % whole)
+	check([(c["text"], c["done"]) for c in whole["checklist"]] == [("Resume button", True), ("Quit asks first", False)], "the checklist is saved: %r" % whole["checklist"])
+	check([link["kind"] for link in whole["links"]] == ["board", "url"], "the links are saved: %r" % whole["links"])
+
+
+@scenario(viewports=("desktop", "phone"), targets=("real",))
+def task_queue(run):
+	"""Two tasks marked ready are done in order, with the browser closed meanwhile; the first is sent back with changes
+	and then accepted; one that asks first waits for its owner."""
+	page = open_tasks(run)
+	first = make_task(run, "Write the greeting", description="Say hello.")
+	second = make_task(run, "Write the goodbye", "todo")
+	show_column(run, "Backlog")
+	page.click(".tk-card:has-text('Write the greeting')")
+	page.click(".view[data-ref='task:%s'] .btn.primary:has-text('Mark Ready')" % first)
+	page.wait_for_selector(".tk-task-head .tk-progress:has-text('#1 in the queue')")
+	page.evaluate("void ied_shell.commands.run('ied.taskboard.show')")
+	show_column(run, "To Do")
+	task_menu(run, "Write the goodbye", "Mark Ready")
+	wait_column(run, "Ready", ["Write the greeting", "Write the goodbye"])
+	show_column(run, "Ready")
+	run.shot("ready")
+	run.target.queue_model(
+		{"description": "e2e", "stopClass": "none", "harness": "-", "responses": [{"chunkDelayMs": 100, "steps": [{"role": "assistant"}, {"text": "Working on the greeting. ", "chunk": 6}, {"stall": 80}, finish_call("The greeting is written."), {"finish": "tool_calls"}, {"usage": True}, {"done": True}]}]},
+		model_script(finish_call("The goodbye is written."), {"finish": "tool_calls"}))
+	page.click(".tk-toolbar .btn:has-text('Resume Queue')")
+	wait_column(run, "In Progress", ["Write the greeting"])
+	show_column(run, "In Progress")
+	page.wait_for_selector(".tk-card .tk-progress:has-text('The AI is working')")
+	run.shot("running")
+
+	# Nothing is open while the AI works.
+	page.context.close()
+	time.sleep(1.0)
+	page = run.open(fresh=False)
+	show_tasks(run)
+	wait_review(run, {"Write the greeting", "Write the goodbye"})
+	show_column(run, "Review")
+	run.shot("review")
+	page.click(".tk-card:has-text('Write the greeting')")
+	page.wait_for_selector(".tk-entry.run:has-text('Finished')")
+	run.target.queue_model(model_script(finish_call("The greeting is warmer now.", "f2"), {"finish": "tool_calls"}))
+	page.click(".tk-task-head .btn:has-text('Request Changes')")
+	page.fill(".tk-dialog-text", "Make it warmer.")
+	page.click(".dialog .btn.primary")
+	page.wait_for_function("document.querySelectorAll('.tk-entry.run').length === 2", timeout=30000)
+	page.wait_for_selector(".tk-task-head .btn.primary:has-text('Accept')")
+	run.shot("sent-back")
+	page.click(".tk-task-head .btn.primary:has-text('Accept')")
+	page.wait_for_selector(".tk-task-head .tk-stage:has-text('Done')")
+	whole = tasks_call(run, "read", id=first)["task"]
+	check(whole["runs"][0]["chatId"] == whole["runs"][1]["chatId"], "the changes were asked of the same chat")
+	page.click(".tk-entry.run .btn:has-text('Chat') >> nth=0")
+	page.wait_for_selector(".view[data-ref='chat:%s'] .chat-turn" % whole["runs"][0]["chatId"])
+	run.wait_text(".view[data-ref='chat:%s']" % whole["runs"][0]["chatId"], "Make it warmer.")
+	run.shot("chat")
+
+	# New Task > Create and Mark Ready; Stop puts it back where it was.
+	page.evaluate("void ied_shell.commands.run('ied.taskboard.newAbout', { path: 'README.md', kind: 'file' })")
+	page.wait_for_selector(".tk-new .tk-extra:has-text('README.md')")
+	page.fill(".tk-new input[aria-label='Title']", "Explain the readme")
+	run.target.queue_model({"description": "e2e", "stopClass": "none", "harness": "-", "responses": [{"steps": [{"role": "assistant"}, {"text": "Reading it. ", "chunk": 6}, {"stall": 200}, {"finish": "stop"}, {"usage": True}, {"done": True}]}]})
+	page.click(".tk-new .btn:has-text('Create and Mark Ready')")
+	page.wait_for_selector(".tk-new", state="detached")
+	wait_column(run, "In Progress", ["Explain the readme"])
+	page.evaluate("void ied_shell.commands.run('ied.taskboard.show')")
+	page.wait_for_selector(".tk-board .tk-column")
+	show_column(run, "In Progress")
+	page.wait_for_selector(".tk-card .tk-progress:has-text('The AI is working')")
+	task_menu(run, "Explain the readme", "Stop")
+	page.click(".dialog .btn.primary:has-text('Stop')")
+	wait_column(run, "Backlog", ["Explain the readme"])
+	show_column(run, "Backlog")
+	page.click(".tk-card:has-text('Explain the readme')")
+	page.wait_for_selector(".tk-entry.run:has-text('Stopped')")
+	page.wait_for_selector(".tk-link:has-text('README.md')")
+
+	# A run that asks something waits, and says so.
+	edit = {"path": "src/main.c", "edits": [{"old": "int main(void)", "new": "/* the entry point */\nint main(void)"}]}
+	run.request("settings.set", {"tier": "app", "key": "ai.permissions", "value": {"confirm": ["fs.write(src/**)"]}})
+	third = make_task(run, "Document main")
+	run.target.queue_model(
+		model_script({"toolCall": {"name": "fs_edit", "arguments": edit}}, {"finish": "tool_calls"}),
+		model_script(finish_call("Documented."), {"finish": "tool_calls"}))
+	page.evaluate("void ied_shell.commands.run('ied.taskboard.show')")
+	page.wait_for_selector(".tk-board .tk-column")
+	show_column(run, "Backlog")
+	task_menu(run, "Document main", "Run Now")
+	show_column(run, "In Progress")
+	page.wait_for_selector(".tk-card .tk-progress:has-text('Needs your approval')", timeout=30000)
+	run.shot("needs-you")
+	page.click(".tk-card:has-text('Document main')")
+	page.click(".tk-task-head .btn.primary:has-text('Open Chat')")
+	page.wait_for_selector(".chat-approval .btn.primary", timeout=20000)
+	page.click(".chat-approval .btn.primary")
+	wait_review(run, {"Write the goodbye", "Document main"})
+	run.request("settings.reset", {"tier": "app", "key": "ai.permissions"})
+	check(tasks_call(run, "read", id=third)["task"]["runs"][0]["result"] == "finished", "it finished once approved")
+
+
+def wait_review(run, titles):
+	deadline = time.monotonic() + 60
+	while True:
+		found = run.page.evaluate(TASKS_STATE).get("Review")
+		if set(found) == titles:
+			return
+		check(time.monotonic() < deadline, "Review has %r, not %r" % (found, titles))
+		time.sleep(0.2)
+
+
+@scenario(viewports=("desktop", "phone"), targets=("real",))
+def scratch_pad(run):
+	"""Notes typed on the scratch pad become tasks, hold pictures and links, and are on every device; pages are made,
+	renamed, deleted and brought back."""
+	page = open_tasks(run)
+	page.evaluate("void ied_shell.commands.run('ied.taskboard.scratch')")
+	page.wait_for_selector(".tk-scratch-field:not([readonly])")
+	page.fill(".tk-scratch-field", "")
+	page.click(".tk-scratch-field")
+	page.keyboard.type("# Next version\n\n- Sound options\n")
+	page.keyboard.press("Tab")
+	page.keyboard.type("volume")
+	page.keyboard.press("Enter")
+	page.keyboard.press("Shift+Tab")
+	page.keyboard.type("Photo mode")
+	check(page.input_value(".tk-scratch-field") == "# Next version\n\n- Sound options\n\t- volume\n- Photo mode", "Enter and Tab go on with the list: %r" % page.input_value(".tk-scratch-field"))
+	page.evaluate("(() => { const f = document.querySelector('.tk-scratch-field'); f.focus(); f.setSelectionRange(f.value.indexOf('- Sound'), f.value.length); })()")
+	page.click(".tk-scratch .btn:has-text('Make Tasks')")
+	page.wait_for_selector(".toast:has-text('Made 2 tasks')")
+	text = page.input_value(".tk-scratch-field")
+	check(text.count("(T-") == 2 and "volume (T-" not in text, "the lines say what they became: %r" % text)
+	wait_column(run, "Backlog", ["Sound options", "Photo mode"])
+	page.evaluate("(() => { const f = document.querySelector('.tk-scratch-field'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); })()")
+	page.set_input_files(".tk-scratch input[type=file]", [{"name": "idea.png", "mimeType": "image/png", "buffer": base64.b64decode(page.evaluate(TASK_PICTURE))}])
+	page.wait_for_function("document.querySelector('.tk-scratch-field').value.includes('idea')")
+	page.wait_for_selector(".tk-scratch .tk-save-state:has-text('Saved')")
+	run.shot("write")
+	page.click(".tk-modes .btn:has-text('Preview')" if run.phone else ".tk-modes .btn:has-text('Both')")
+	page.wait_for_function("(document.querySelector('.tk-scratch-read img') || {}).naturalWidth === 320")
+	page.wait_for_selector(".tk-scratch-read a:has-text('T-')")
+	run.shot("preview")
+
+	# Another window shows it, live; what was typed is there after the browser is closed.
+	first = page
+	second = run.open(fresh=False)
+	second.evaluate("void ied_shell.commands.run('ied.taskboard.scratch')")
+	second.wait_for_function("(document.querySelector('.tk-scratch-field') || {value: ''}).value.includes('Photo mode')")
+	check(second.is_visible(".tk-notice:has-text('another')"), "it says where it is written")
+	first.bring_to_front()
+	if run.phone:
+		first.click(".tk-modes .btn:has-text('Write')")
+	first.evaluate("(() => { const f = document.querySelector('.tk-scratch-field'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); })()")
+	first.keyboard.type("Typed elsewhere")
+	second.wait_for_function("document.querySelector('.tk-scratch-field').value.includes('Typed elsewhere')")
+	first.wait_for_selector(".tk-scratch .tk-save-state:has-text('Saved')")
+	first.context.close()
+	second.wait_for_selector(".tk-scratch-field:not([readonly]), .tk-notice:not([hidden]) button:has-text('Write Here')")
+	run.page = page = second
+	if page.is_visible(".tk-notice button:has-text('Write Here')"):
+		page.click(".tk-notice button:has-text('Write Here')")
+	page.wait_for_selector(".tk-scratch-field:not([readonly])")
+
+	# Pages
+	page.click(".tk-scratch button[aria-label='New page']")
+	page.fill(".dialog input", "Later")
+	page.click(".dialog .btn.primary")
+	page.wait_for_selector(".view[data-ref='scratch:Later'] .tk-scratch-field:not([readonly])")
+	page.fill(".view[data-ref='scratch:Later'] .tk-scratch-field", "Not now.")
+	page.wait_for_selector(".view[data-ref='scratch:Later'] .tk-save-state:has-text('Saved')")
+	page.click(".view[data-ref='scratch:Later'] button[aria-label='More']")
+	page.click(".menu-item:has-text('Rename Page...')")
+	page.fill(".dialog input", "Much later")
+	page.click(".dialog .btn.primary")
+	page.wait_for_selector(".view[data-ref='scratch:Much later'] .tk-scratch-field:not([readonly])")
+	check(page.input_value(".view[data-ref='scratch:Much later'] .tk-scratch-field") == "Not now.", "the page kept its text")
+	page.click(".view[data-ref='scratch:Much later'] button[aria-label='More']")
+	page.click(".menu-item:has-text('Delete Page')")
+	page.wait_for_selector(".view[data-ref='scratch:Much later']", state="detached")
+	page.click(".toast button:has-text('Undo')")
+	page.wait_for_function("async () => { const m = await import('/plugins/ied.taskboard/ui/model.js'); return m.storeOf(null, ied_shell.wsId).board.pages.includes('Much later'); }")
+	for name in ("Much later", "Scratch Pad"):
+		run.request("fs.delete", {"wsId": page.evaluate("ied_shell.wsId"), "path": ".ied/tasks/scratch/%s.md" % name})
 
 
 import profiler_scenarios  # noqa: E402,F401  (the profiler's scenarios register themselves)
