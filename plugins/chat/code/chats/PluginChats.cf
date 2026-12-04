@@ -1,0 +1,137 @@
+include "api/Plugin.ch"
+include "PluginChats.ch"
+include "chats/Pages.ch"
+include "chats/Sent.ch"
+
+namespace Ai
+{
+	Core::String TurnOutcome(const Turn& turn) {
+		for (int64 i = turn.m_Segments.Count() - 1; i >= 0; --i) {
+			const Segment* segment = turn.m_Segments[i];
+			if (segment->m_Type == "tool" && segment->m_Tool == "finish" && !segment->m_IsError && !segment->m_Preview.IsEmpty()) return segment->m_Preview;
+			if (segment->m_Type == "text" && !segment->m_Text.View().Trimmed().IsEmpty()) return Core::String(segment->m_Text.View().Trimmed());
+		}
+		return Core::String();
+	}
+
+	// A file of the workspace sent with a message: {path, name?, mime}. It stays where it is.
+	static Core::Array<Attachment> WorkspaceFiles(const IED::Workspace& ws, const Serialization::DomNode& list) {
+		Core::Array<Attachment> files;
+		for (int64 i = 0; i < list.Count() && files.Count() < c_MostAttachments; ++i) {
+			Attachment file;
+			file.m_Path = IED::NormalizePath(list.At(i).Member("path").AsView());
+			file.m_Bytes = FS::FileSize(IED::WorkspaceFile(ws, file.m_Path.View()).CStr());
+			if (file.m_Bytes < 0) continue;
+			file.m_Name = Core::String(list.At(i).Member("name").AsView());
+			if (file.m_Name.IsEmpty()) file.m_Name = MediaName(file.m_Path.View());
+			file.m_Mime = Core::String(list.At(i).Member("mime").AsView());
+			files.Push(file);
+		}
+		return files;
+	}
+
+	static IED::Result StartCall(IED::PluginContext* context, Chats* chats, const Serialization::DomNode& args) {
+		if (args.Member("text").AsView().Trimmed().IsEmpty()) return IED::Refusal(Core::StringView("text is empty"));
+		if (chats->m_Claude) chats->m_Claude->SyncIfStale();
+		IED::HostLock guard(*context);
+		try {
+			IED::Workspace ws;
+			if (!IED::FindWorkspace(args.Member("wsId").AsView(), ws)) return IED::Refusal(Core::StringView("the workspace is not open"));
+			OwnerMessage message;
+			message.m_Text = Core::String(args.Member("text").AsView());
+			message.m_Attachments = WorkspaceFiles(ws, args.Member("files"));
+			Chat* chat = chats->CreateFrom(ws, IED::Params(args));
+			chats->StartTurn(chat, message);
+			IED::JsonWriter json;
+			json.BeginObject();
+			json.Field("chatId", chat->m_ChatId.View());
+			json.EndObject();
+			return IED::Answer(json.View());
+		}
+		catch (IED::RpcError& error) {
+			return IED::Refusal(error.m_Message.View());
+		}
+	}
+
+	// The owner's words from another plugin's view: they start a turn, or reach the running one at its next step.
+	static IED::Result MessageCall(IED::PluginContext* context, Chats* chats, const Serialization::DomNode& args) {
+		if (args.Member("text").AsView().Trimmed().IsEmpty()) return IED::Refusal(Core::StringView("text is empty"));
+		if (chats->m_Claude) chats->m_Claude->SyncIfStale();
+		IED::HostLock guard(*context);
+		try {
+			Chat* chat = chats->Get(args.Member("chatId").AsView());
+			OwnerMessage* message = new OwnerMessage();
+			message->m_Text = Core::String(args.Member("text").AsView());
+			message->m_Attachments = WorkspaceFiles(chats->WorkspaceOf(chat), args.Member("files"));
+			const bool starts = !chat->m_Run;
+			if (starts) chats->StartTurn(chat, *message);
+			else chats->Pend(chat, message);
+			return IED::Answer(starts ? Core::StringView("{\"started\":true}") : Core::StringView("{\"started\":false}"));
+		}
+		catch (IED::RpcError& error) {
+			return IED::Refusal(error.m_Message.View());
+		}
+	}
+
+	static IED::Result StopTurnCall(IED::PluginContext* context, Chats* chats, const Serialization::DomNode& args) {
+		IED::HostLock guard(*context);
+		try {
+			Chat* chat = chats->Get(args.Member("chatId").AsView());
+			if (chat->m_Run) {
+				chat->m_Run->m_Cancelled = true;
+				chat->m_Run->m_Wake.NotifyAll();
+			}
+			IED::JsonWriter json;
+			json.BeginObject();
+			json.Field("state", ChatStateName(chat->m_State));
+			json.EndObject();
+			return IED::Answer(json.View());
+		}
+		catch (IED::RpcError& error) {
+			return IED::Refusal(error.m_Message.View());
+		}
+	}
+
+	static IED::Result StateCall(IED::PluginContext* context, Chats* chats, const Serialization::DomNode& args) {
+		IED::HostLock guard(*context);
+		Chat* chat = nullptr;
+		try {
+			chat = chats->Get(args.Member("chatId").AsView());
+		}
+		catch (IED::RpcError& error) {
+			if (chats->IsDeleted(args.Member("chatId").AsView())) return IED::Answer(Core::StringView("{\"state\":\"deleted\",\"running\":false,\"deleted\":true}"));
+			if (chats->IsArchived(args.Member("chatId").AsView())) return IED::Answer(Core::StringView("{\"state\":\"archived\",\"running\":false,\"deleted\":true,\"archived\":true}"));
+			return IED::Refusal(error.m_Message.View());
+		}
+		IED::JsonWriter data;
+		data.BeginObject();
+		data.Field("state", ChatStateName(chat->m_State));
+		data.BoolField("running", chat->m_Run != nullptr);
+		if (!chat->m_StateReason.IsEmpty()) data.Field("reason", chat->m_StateReason.View());
+		Core::String stop = chat->LastStop();
+		if (!stop.IsEmpty()) data.Field("stop", stop.View());
+		int64 background = 0;
+		for (BackgroundTask* task : chat->m_Background)
+			if (task->Running()) background += 1;
+		data.IntField("background", background);
+		data.IntField("queued", chat->m_Queued.Count());
+		if (args.Member("answer").AsBool()) {
+			chats->Loaded(chat);
+			Core::Array<Turn*> last = LastTurnsWhole(LocalStateOf(chats->WorkspaceOf(chat)), chat, 1);
+			if (!last.IsEmpty()) {
+				data.Field("model", last[0]->m_Model.View());
+				data.Field("answer", TurnOutcome(*last[0]).View());
+			}
+		}
+		data.EndObject();
+		return IED::Answer(data.View());
+	}
+
+	void ProvidePluginChats(IED::PluginContext& context, Chats* chats) {
+		IED::PluginContext* at = &context;
+		context.Provide(Core::StringView("chat.start"), [at, chats](const Serialization::DomNode& args) -> IED::Result { return StartCall(at, chats, args); });
+		context.Provide(Core::StringView("chat.message"), [at, chats](const Serialization::DomNode& args) -> IED::Result { return MessageCall(at, chats, args); });
+		context.Provide(Core::StringView("chat.stopTurn"), [at, chats](const Serialization::DomNode& args) -> IED::Result { return StopTurnCall(at, chats, args); });
+		context.Provide(Core::StringView("chat.state"), [at, chats](const Serialization::DomNode& args) -> IED::Result { return StateCall(at, chats, args); });
+	}
+}

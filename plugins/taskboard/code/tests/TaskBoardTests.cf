@@ -1,0 +1,210 @@
+// A task's file written and read back, the fields a client may set, places on the board, and what the queue starts next.
+
+include "tickets/TicketBoard.ch"
+include "queue/TaskQueue.ch"
+
+static void TtSet(TaskBoard::Ticket& ticket, const char* json) {
+	Serialization::DomDoc doc;
+	TaskBoard::SetFields(ticket, Serialization::ReadJson(Core::StringView(json), doc).root);
+}
+
+static bool TtRefused(TaskBoard::Ticket& ticket, const char* json) {
+	try {
+		TtSet(ticket, json);
+	}
+	catch (IED::RpcError& error) {
+		return true;
+	}
+	return false;
+}
+
+static TaskBoard::Ticket* TtTicket(TaskBoard::TicketBoard& board, const char* id, const char* column) {
+	TaskBoard::Ticket* ticket = new TaskBoard::Ticket();
+	ticket->m_Id = Core::String(id);
+	ticket->m_Title = Core::String(id);
+	board.m_Tickets.Push(ticket);
+	board.Place(ticket, Core::StringView(column), Core::StringView(""));
+	return ticket;
+}
+
+static TaskBoard::QueueEntry* TtQueue(TaskBoard::TicketBoard& board, const char* id) {
+	TaskBoard::QueueEntry* entry = new TaskBoard::QueueEntry();
+	entry->m_Id = Core::String(id);
+	board.Enqueue(entry, Core::StringView(""));
+	return entry;
+}
+
+static TaskBoard::ChatLook TtLook(const char* json) {
+	Serialization::DomDoc doc;
+	return TaskBoard::ReadLook(Serialization::ReadJson(Core::StringView(json), doc).root);
+}
+
+[test("taskboard.ticket")]
+class TicketTests
+{
+	[test("a_task_file_reads_back_as_it_was")]
+	public static void RoundTrip() {
+		TaskBoard::Ticket ticket;
+		ticket.m_Id = Core::String("T-12");
+		ticket.m_Column = Core::String("todo");
+		ticket.m_Rank = 2048;
+		TtSet(ticket, "{\"title\":\"Pause menu\",\"description\":\"Escape opens it\",\"priority\":\"high\",\"labels\":[\"ui\",\"ui\",\"menu\"],\"due\":\"2026-12-20\",\"after\":[\"T-9\"],\"checklist\":[\"Resume\",{\"text\":\"Quit\",\"done\":true}],\"links\":[{\"kind\":\"board\",\"ref\":\"design/menus.iedboard\",\"title\":\"Menus\"}]}");
+		TaskBoard::TicketFile* file = new TaskBoard::TicketFile();
+		file->m_Id = Core::String("f1");
+		file->m_Name = Core::String("clip.mp4");
+		file->m_Path = Core::String(".ied/local/taskboard/files/T-12/clip.mp4");
+		file->m_Mime = Core::String("video/mp4");
+		file->m_Frames.Push(Core::String(".ied/tasks/files/T-12/f1-1.jpg"));
+		ticket.m_Files.Push(file);
+		Core::String text = TaskBoard::WriteTicket(ticket);
+		TaskBoard::Ticket read;
+		Core::String problem;
+		assert_true(TaskBoard::ReadTicket(text.View(), read, problem), problem.CStr());
+		assert_true(TaskBoard::WriteTicket(read) == text, "written again it is the same text");
+		assert_true(read.m_Labels.Count() == 2 && read.m_Checklist.Count() == 2 && read.m_Checklist[1]->m_Done && read.m_Checklist[1]->m_Id == "k2", "its lists");
+		assert_true(read.Cover() == ".ied/tasks/files/T-12/f1-1.jpg", "a video's first still is its cover");
+		assert_true(text.View().IndexOf(Core::StringView("\n{\"id\":\"k1\""), 0) > 0, "one entry to a line");
+		TaskBoard::Ticket other;
+		assert_true(!TaskBoard::ReadTicket(Core::StringView("{\"format\":\"ied.task/2\"}"), other, problem), "another format is refused");
+	}
+
+	[test("what_cannot_be_set_changes_nothing")]
+	public static void Refusals() {
+		TaskBoard::Ticket ticket;
+		ticket.m_Id = Core::String("T-1");
+		TtSet(ticket, "{\"title\":\"A\",\"checklist\":[\"one\"]}");
+		assert_true(TtRefused(ticket, "{\"title\":\"B\",\"priority\":\"soon\"}") && ticket.m_Title == "A", "a bad priority");
+		assert_true(TtRefused(ticket, "{\"title\":\"  \"}"), "an empty title");
+		assert_true(TtRefused(ticket, "{\"due\":\"tomorrow\"}") && TtRefused(ticket, "{\"due\":\"2026-13-01\"}"), "a date that is none");
+		assert_true(TtRefused(ticket, "{\"after\":[\"T-1\"]}"), "a task after itself");
+		assert_true(TtRefused(ticket, "{\"links\":[{\"kind\":\"url\",\"ref\":\"javascript:alert(1)\"}]}"), "a web link that is no web address");
+		assert_true(TtRefused(ticket, "{\"links\":[{\"kind\":\"file\",\"ref\":\"../../secret\"}]}"), "a path out of the workspace");
+		TtSet(ticket, "{\"checklist\":[{\"id\":\"k1\",\"done\":true},\"two\"]}");
+		assert_true(ticket.m_Checklist[0]->m_Text == "one" && ticket.m_Checklist[0]->m_Done && ticket.m_Checklist[1]->m_Id == "k2", "an entry named by its id keeps its words");
+	}
+}
+
+[test("taskboard.board")]
+class TicketBoardTests
+{
+	[test("a_place_between_two_changes_one_task_until_no_number_is_left")]
+	public static void Places() {
+		TaskBoard::TicketBoard board;
+		TaskBoard::DefaultColumns(board.m_Columns);
+		TaskBoard::Ticket* a = TtTicket(board, "T-1", "todo");
+		TaskBoard::Ticket* b = TtTicket(board, "T-2", "todo");
+		TaskBoard::Ticket* c = TtTicket(board, "T-3", "todo");
+		assert_true(board.Place(c, Core::StringView("todo"), Core::StringView("T-2")).Count() == 1, "one file changes");
+		Core::Array<TaskBoard::Ticket*> order = board.InColumn(Core::StringView("todo"));
+		assert_true(order[0] == a && order[1] == c && order[2] == b, "where it was put");
+		// Between the first two again and again: the gap closes, and the column is numbered anew with its order kept.
+		bool renumbered = false;
+		for (int32 i = 0; i < 24; ++i) {
+			TaskBoard::Ticket* moved = i % 2 == 0 ? b : c;
+			TaskBoard::Ticket* before = i % 2 == 0 ? c : b;
+			if (board.Place(moved, Core::StringView("todo"), before->m_Id.View()).Count() > 1) renumbered = true;
+			order = board.InColumn(Core::StringView("todo"));
+			assert_true(order[0] == a && order[1] == moved && order[2] == before, "where it was put, each time");
+		}
+		assert_true(renumbered, "the column was numbered anew once");
+	}
+
+	[test("the_queue_passes_over_a_task_that_waits")]
+	public static void Queue() {
+		TaskBoard::TicketBoard board;
+		TaskBoard::DefaultColumns(board.m_Columns);
+		TaskBoard::Ticket* first = TtTicket(board, "T-1", "todo");
+		TaskBoard::Ticket* second = TtTicket(board, "T-2", "todo");
+		TtTicket(board, "T-3", "todo");
+		second->m_After.Push(Core::String("T-1"));
+		TtQueue(board, "T-2");
+		TaskBoard::QueueEntry* third = TtQueue(board, "T-3");
+		assert_true(board.Shown(*second)->m_Kind == TaskBoard::ColumnKind::Ready, "queued, it is in Ready");
+		assert_true(board.NextReady()->m_Id == "T-3", "T-2 waits for T-1");
+		first->m_Column = Core::String("review");
+		assert_true(board.NextReady()->m_Id == "T-2", "T-1 in Review is finished for that");
+		board.m_Paused = true;
+		assert_true(board.NextReady() == nullptr, "a paused queue starts nothing");
+		third->m_Now = true;
+		assert_true(board.NextReady()->m_Id == "T-3", "but what the owner runs now");
+		TaskBoard::ActiveRun* run = new TaskBoard::ActiveRun();
+		run->m_Id = Core::String("T-1");
+		run->m_State = Core::String("needs");
+		board.m_Runs.Push(run);
+		assert_true(board.Shown(*first)->m_Kind == TaskBoard::ColumnKind::Active, "running, it is in In Progress");
+		assert_true(board.Taken(false) == 1 && board.Taken(true) == 0, "one that needs the owner keeps its place unless the queue goes past it");
+	}
+
+	[test("the_columns_keep_one_of_each_kind_the_queue_needs")]
+	public static void Columns() {
+		Serialization::DomDoc doc;
+		bool refused = false;
+		try {
+			TaskBoard::ColumnsFrom(Serialization::ReadJson(Core::StringView("[{\"id\":\"a\",\"title\":\"A\",\"kind\":\"open\"}]"), doc).root);
+		}
+		catch (IED::RpcError& error) {
+			refused = true;
+		}
+		assert_true(refused, "a board without Ready is refused");
+		TaskBoard::TicketBoard board;
+		TaskBoard::DefaultColumns(board.m_Columns);
+		board.m_NextId = 7;
+		TaskBoard::TicketBoard again;
+		assert_true(TaskBoard::ReadBoardFile(TaskBoard::WriteBoardFile(board).View(), again) && again.m_Columns.Count() == 6 && again.m_NextId == 7, "board.json reads back");
+	}
+
+	[test("the_state_of_this_machine_reads_back")]
+	public static void State() {
+		TaskBoard::TicketBoard board;
+		TaskBoard::DefaultColumns(board.m_Columns);
+		TtTicket(board, "T-1", "todo");
+		TtTicket(board, "T-2", "todo");
+		TtTicket(board, "T-3", "todo");
+		TtQueue(board, "T-2")->m_Text = Core::String("Make it blue");
+		TaskBoard::ActiveRun* run = new TaskBoard::ActiveRun();
+		run->m_Id = Core::String("T-1");
+		run->m_ChatId = Core::String("c5");
+		board.m_Runs.Push(run);
+		TaskBoard::ActiveRun* starting = new TaskBoard::ActiveRun();
+		starting->m_Id = Core::String("T-3");
+		board.m_Runs.Push(starting);
+		TaskBoard::TicketBoard again;
+		TaskBoard::DefaultColumns(again.m_Columns);
+		again.m_Tickets = board.m_Tickets;
+		TaskBoard::ReadState(TaskBoard::WriteState(board).View(), again);
+		assert_true(again.m_Runs.Count() == 1 && again.m_Runs[0]->m_ChatId == "c5", "a run goes on with its chat");
+		assert_true(again.m_Queue.Count() == 2 && again.m_Queue[0]->m_Id == "T-3", "one whose chat was not made yet is first in the queue again");
+		assert_true(again.m_Queue[1]->m_Text == "Make it blue", "the changes asked for are kept");
+	}
+}
+
+[test("taskboard.queue")]
+class TaskQueueTests
+{
+	[test("what_a_chat_means_for_its_task")]
+	public static void Looks() {
+		assert_true(TtLook("{\"state\":\"running\",\"running\":true}").m_Progress == TaskBoard::Progress::Running, "in a turn");
+		assert_true(TtLook("{\"state\":\"awaiting_approval\",\"running\":true}").m_Detail == "approval", "an approval");
+		assert_true(TtLook("{\"state\":\"idle\",\"running\":false,\"stop\":\"finished\"}").m_Progress == TaskBoard::Progress::Finished, "finished");
+		assert_true(TtLook("{\"state\":\"idle\",\"running\":false,\"stop\":\"finished\",\"background\":1}").m_Progress == TaskBoard::Progress::Waiting, "a background job still runs");
+		assert_true(TtLook("{\"state\":\"idle\",\"running\":false,\"stop\":\"user_cancelled\"}").m_Detail == "stopped", "stopped");
+		assert_true(TtLook("{\"state\":\"paused\",\"running\":false,\"reason\":\"interrupted\"}").m_Progress == TaskBoard::Progress::CutOff, "a restart cut it off");
+		TaskBoard::ChatLook paused = TtLook("{\"state\":\"paused\",\"running\":false,\"reason\":\"budget\"}");
+		assert_true(paused.m_Progress == TaskBoard::Progress::Needs && paused.m_Detail == "budget", "paused");
+		assert_true(TtLook("{\"state\":\"deleted\",\"running\":false,\"deleted\":true}").m_Progress == TaskBoard::Progress::Gone, "deleted");
+		assert_true(TtLook("{\"state\":\"suspended\",\"running\":false,\"reason\":\"waits for a reply\"}").m_Progress == TaskBoard::Progress::Waiting, "suspended");
+	}
+
+	[test("the_message_that_starts_a_task_has_all_of_it")]
+	public static void Message() {
+		TaskBoard::TicketBoard board;
+		TaskBoard::DefaultColumns(board.m_Columns);
+		TaskBoard::Ticket* ticket = TtTicket(board, "T-4", "todo");
+		TtSet(*ticket, "{\"title\":\"Pause menu\",\"description\":\"Escape opens it\",\"checklist\":[\"Resume\"],\"links\":[{\"kind\":\"board\",\"ref\":\"design/menus.iedboard\"}]}");
+		Core::String text = TaskBoard::TaskMessage(board, *ticket);
+		const char*[6] parts = { "# T-4: Pause menu", "Escape opens it", "- [ ] k1: Resume", "planning board design/menus.iedboard (look at it with board_view", "\"check\": [\"k1\"]", "end with what the owner reads there" };
+		for (int32 i = 0; i < 6; ++i) assert_true(text.View().IndexOf(Core::StringView(parts[i]), 0) >= 0, parts[i]);
+		assert_true(TaskBoard::DateOf(1764720000000) == "2025-12-03", "a date in words of numbers");
+		assert_true(TaskBoard::DateOf(951782400000) == "2000-02-29", "a leap day");
+	}
+}

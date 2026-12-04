@@ -1,0 +1,22 @@
+// The ied.taskboard plugin's entry (docs/36, docs/26 section 2).
+
+include "TaskBoardService.ch"
+
+namespace TaskBoard
+{
+	void Activate(IED::PluginContext& context)
+	{
+		TaskBoardService* service = new TaskBoardService(&context);
+		RegisterMethods(service);
+		ProvideQuery(service);
+		context.OnWorkspace([service](const IED::Workspace& ws) { service->Opened(ws); });
+		context.OnFilesChanged([service](const IED::FileChanges& changes) { service->FilesChanged(changes); });
+		// A task's chat may have moved on: the queue looks at once.
+		context.Listen(Core::StringView("turn.end"), [service](const IED::Event& event) {
+			IED::HostLock guard(*service->m_Context);
+			service->Poke();
+		});
+		context.OnDeactivate([service]() { service->Stop(); });
+		service->Start();
+	}
+}

@@ -1,0 +1,59 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"type": "object",
+	"properties": {
+		"taskboard.queue.parallel": {
+			"x-ied-tiers": ["app", "solution"],
+			"x-ied-group": "Queue",
+			"type": "integer",
+			"minimum": 1,
+			"maximum": 8,
+			"default": 1,
+			"description": "How many tasks the AI works on at once. They share the working folder, so more than one can get in each other's way."
+		},
+		"taskboard.queue.onProblem": {
+			"x-ied-tiers": ["app", "solution"],
+			"x-ied-group": "Queue",
+			"enum": ["hold", "continue"],
+			"default": "hold",
+			"description": "What the queue does when a task needs you (a question, an approval, a failure). hold: the next task waits. continue: the next task starts."
+		},
+		"taskboard.queue.review": {
+			"x-ied-tiers": ["app", "solution"],
+			"x-ied-group": "Queue",
+			"type": "boolean",
+			"default": true,
+			"description": "A task the AI finished waits in Review for you. Off: it goes straight to Done."
+		},
+		"taskboard.ai.mayQueue": {
+			"x-ied-tiers": ["app", "solution"],
+			"x-ied-group": "AI",
+			"type": "boolean",
+			"default": false,
+			"description": "The AI may mark tasks ready itself (ticket_ready). Off: only you do."
+		},
+		"taskboard.ai.model": {
+			"x-ied-tiers": ["app", "solution"],
+			"x-ied-group": "AI",
+			"type": "string",
+			"default": "",
+			"description": "The model a task runs on when it names none: a profile of ai.models, or a version Claude Code offers. Empty: the default chain (ai.defaultModel). Settings > AI > Defaults sets every use's."
+		},
+		"taskboard.ai.effort": {
+			"x-ied-tiers": ["app", "solution"],
+			"x-ied-group": "AI",
+			"enum": ["", "low", "medium", "high", "xhigh", "max"],
+			"default": "",
+			"description": "The effort a task runs at when it names none. Empty: the model's own."
+		},
+		"taskboard.attachments.committedMaxMB": {
+			"x-ied-tiers": ["app", "solution"],
+			"x-ied-group": "Files",
+			"type": "integer",
+			"minimum": 0,
+			"maximum": 2000,
+			"default": 10,
+			"description": "Files up to this many MB that you add to a task are kept in .ied/tasks/files with the project. Larger ones (a video) stay on this machine, in .ied/local, so a git push is not refused."
+		}
+	}
+}

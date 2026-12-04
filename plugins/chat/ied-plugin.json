@@ -42,7 +42,25 @@
 					"name": "chat.state",
 					"version": "1.0.0",
 					"kind": "function",
-					"description": "Whether a chat is in a turn: {chatId} -> {state, running}; a deleted chat answers {state: \"deleted\", running: false, deleted: true}, and a page its AI opened closes (docs/27)."
+					"description": "Where a chat stands: {chatId, answer?} -> {state, running, reason?, stop?, background, queued, answer?, model?}: why it pauses, how its last turn ended, its running background tasks and, with answer true, what that turn came to; a deleted chat answers {state: \"deleted\", running: false, deleted: true}, and a page its AI opened closes (docs/27)."
+				},
+				{
+					"name": "chat.start",
+					"version": "1.0.0",
+					"kind": "function",
+					"description": "A new chat whose first turn starts at once: {wsId, title, text, section?, use?, model?, effort?, mode?, meta?, files?: [{path, name?, mime?}]} -> {chatId} (docs/36 \"The queue\")."
+				},
+				{
+					"name": "chat.message",
+					"version": "1.0.0",
+					"kind": "function",
+					"description": "The owner's words, written in another plugin's view: {chatId, text, files?} -> {started}; they start a turn, or reach the running one at its next step."
+				},
+				{
+					"name": "chat.stopTurn",
+					"version": "1.0.0",
+					"kind": "function",
+					"description": "Stops a chat's running turn, as its Stop button does: {chatId} -> {state}."
 				},
 				{
 					"name": "chat.modelMenu",

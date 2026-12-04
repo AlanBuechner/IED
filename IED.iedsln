@@ -72,6 +72,7 @@
 				"ied.scripts",
 				"ied.shaders",
 				"ied.sql",
+				"ied.taskboard",
 				"ied.terminal",
 				"ied.tor",
 				"ied.web",

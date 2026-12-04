@@ -1,0 +1,539 @@
+include "TaskBoardService.ch"
+
+namespace TaskBoard
+{
+	int64 NowMs() { return Platform::UnixTimeNs() / 1000000; }
+
+	IED::Workspace WorkspaceOrThrow(Core::StringView wsId) {
+		IED::Workspace ws;
+		if (!IED::FindWorkspace(wsId, ws)) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("no open workspace ") + wsId).View());
+		return ws;
+	}
+
+	Core::String TicketPath(Core::StringView id) { return (Core::String(c_Folder) + id) + ".json"; }
+
+	Core::String Topic(Core::StringView wsId) { return Core::String("ied.taskboard/ws:") + wsId; }
+
+	static Core::String BoardPath() { return Core::String(c_Folder) + "board.json"; }
+
+	static Core::String StatePath() { return Core::String(c_LocalFolder) + "state.json"; }
+
+	static bool Refused(int32 c) {
+		return c < 32 || c == (int32)':' || c == (int32)'*' || c == (int32)'?' || c == (int32)'"' || c == (int32)'<' || c == (int32)'>' || c == (int32)'|';
+	}
+
+	Core::String FileNameOf(Core::StringView name, Core::StringView otherwise) {
+		int64 start = name.ByteLength();
+		while (start > 0 && name.ByteAt(start - 1) != (int32)'/' && name.ByteAt(start - 1) != 92) start -= 1;
+		Core::StringBuilder out;
+		for (int64 i = start; i < name.ByteLength(); ++i) out.AppendByte(Refused(name.ByteAt(i)) ? (int32)'_' : name.ByteAt(i));
+		Core::String made = Core::String(out.ToString().View().Trimmed());
+		while (made.View().StartsWith(Core::StringView("."))) made = Core::String(made.View().Substring(1, made.ByteLength() - 1));
+		while (made.View().EndsWith(Core::StringView("."))) made = Core::String(made.View().Substring(0, made.ByteLength() - 1));
+		return made.IsEmpty() ? Core::String(otherwise) : made;
+	}
+
+	// --- Settings --------------------------------------------------------------------------------------------------------
+
+	bool TaskBoardService::Flag(Core::StringView key, Core::StringView wsId) const { return m_Context->Setting(key, wsId) == "true"; }
+
+	int64 TaskBoardService::Number(Core::StringView key, Core::StringView wsId, int64 otherwise) const {
+		int64 value = 0;
+		return Core::ParseInt64(m_Context->Setting(key, wsId).View(), value) ? value : otherwise;
+	}
+
+	Core::String TaskBoardService::Text(Core::StringView key, Core::StringView wsId) const {
+		Core::String json = m_Context->Setting(key, wsId);
+		Serialization::DomDoc doc;
+		return Core::String(Serialization::ReadJson(json.View(), doc).root.AsView());
+	}
+
+	// --- Opening and reading ---------------------------------------------------------------------------------------------
+
+	void TaskBoardService::Start() {
+		TaskBoardService* self = this;
+		m_Context->StartThread([self]() { RunQueue(self); });
+	}
+
+	void TaskBoardService::Stop() {
+		Core::Array<TicketBoard*> boards;
+		{
+			IED::HostLock guard(*m_Context);
+			m_Stopping = true;
+			m_Wake.NotifyAll();
+			for (const Core::KeyValue<Core::String, TicketBoard*>& entry : m_Boards) boards.Push(entry.value);
+		}
+		for (TicketBoard* board : boards) Save(board);
+	}
+
+	void TaskBoardService::Poke() {
+		m_Poked = true;
+		m_Wake.NotifyAll();
+	}
+
+	Core::Array<Core::String> PagesOf(const IED::Workspace& ws) {
+		Core::Array<Core::String> pages;
+		Core::String folder = IED::WorkspaceFile(ws, (Core::String(c_Folder) + "scratch").View());
+		if (!FS::IsDirectory(folder.CStr())) return pages;
+		for (FS::DirectoryEntry& entry : FS::Directory(folder.CStr())) {
+			Core::StringView name = entry.name.View();
+			if (entry.kind == FS::EntryKind::File && name.EndsWith(Core::StringView(".md")) && !name.StartsWith(Core::StringView("."))) pages.Push(Core::String(name.Substring(0, name.ByteLength() - 3)));
+		}
+		pages.Sort();
+		return pages;
+	}
+
+	// The ids of the task files there are.
+	static Core::Array<Core::String> TicketFiles(const IED::Workspace& ws) {
+		Core::Array<Core::String> ids;
+		Core::String folder = IED::WorkspaceFile(ws, Core::StringView(".ied/tasks"));
+		if (!FS::IsDirectory(folder.CStr())) return ids;
+		for (FS::DirectoryEntry& entry : FS::Directory(folder.CStr())) {
+			Core::StringView name = entry.name.View();
+			if (entry.kind != FS::EntryKind::File || !name.EndsWith(Core::StringView(".json"))) continue;
+			Core::String id = Core::String(name.Substring(0, name.ByteLength() - 5));
+			if (TicketNumber(id.View()) > 0) ids.Push(id);
+		}
+		return ids;
+	}
+
+	// The task in file `id`; null when there is none or it cannot be read (the log says why).
+	static Ticket* ReadTicketFile(TaskBoardService* service, const IED::Workspace& ws, Core::StringView id) {
+		Core::String text;
+		Core::String problem;
+		Core::String path = TicketPath(id);
+		if (!FS::FileExists(IED::WorkspaceFile(ws, path.View()).CStr())) return nullptr;
+		Ticket* ticket = new Ticket();
+		if (!IED::ReadFile(ws, path.View(), text, problem) || !ReadTicket(text.View(), *ticket, problem)) {
+			service->m_Context->Log((((Core::String("cannot read ") + path.View()) + ": ") + problem.View()).View());
+			return nullptr;
+		}
+		if (ticket->m_Id.View() != id) {
+			service->m_Context->Log((((Core::String("cannot use ") + path.View()) + ": it says it is ") + ticket->m_Id.View()).View());
+			return nullptr;
+		}
+		ticket->m_Saved = text;
+		return ticket;
+	}
+
+	void TaskBoardService::Load(const IED::Workspace& ws, TicketBoard* board) {
+		board->m_WsId = ws.m_Id;
+		DefaultColumns(board->m_Columns);
+		board->m_NextId = 1;
+		Core::String text;
+		Core::String problem;
+		if (FS::FileExists(IED::WorkspaceFile(ws, BoardPath().View()).CStr()) && IED::ReadFile(ws, BoardPath().View(), text, problem)) {
+			if (!ReadBoardFile(text.View(), *board)) m_Context->Log(Core::StringView("cannot read .ied/tasks/board.json: the usual columns are shown"));
+			board->m_SavedBoard = text;
+		}
+		for (const Core::String& id : TicketFiles(ws)) {
+			Ticket* ticket = ReadTicketFile(this, ws, id.View());
+			board->m_NextId = Math::Max(board->m_NextId, TicketNumber(id.View()) + 1);
+			if (ticket) board->m_Tickets.Push(ticket);
+		}
+		if (FS::FileExists(IED::WorkspaceFile(ws, StatePath().View()).CStr()) && IED::ReadFile(ws, StatePath().View(), text, problem)) ReadState(text.View(), *board);
+		board->m_Pages = PagesOf(ws);
+	}
+
+	void TaskBoardService::Opened(const IED::Workspace& ws) {
+		TicketBoard* board = new TicketBoard();
+		{
+			Threading::LockGuard saving(m_SaveLock);
+			Load(ws, board);
+			IED::HostLock guard(*m_Context);
+			m_Boards.Insert(ws.m_Id, board);
+			Poke();
+		}
+		TaskBoardService* self = this;
+		Core::String wsId = ws.m_Id;
+		m_Context->TopicFrom(Topic(wsId.View()).View(), [self, wsId]() -> Core::String { return self->Snapshot(wsId.View()); });
+	}
+
+	Core::String TaskBoardService::Snapshot(Core::StringView wsId) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		TicketBoard** found = m_Boards.Find(Core::String(wsId));
+		if (found) {
+			TicketBoard* board = *found;
+			json.Key(Core::StringView("columns"));
+			WriteColumns(json, *board);
+			json.Key(Core::StringView("tasks"));
+			json.BeginArray();
+			for (Ticket* ticket : board->m_Tickets) WriteSummary(json, *ticket);
+			json.EndArray();
+			json.Key(Core::StringView("queue"));
+			WriteQueue(json, *board);
+			json.Key(Core::StringView("pages"));
+			json.BeginArray();
+			for (const Core::String& page : board->m_Pages) json.String(page.View());
+			json.EndArray();
+		}
+		json.EndObject();
+		return json.ToString();
+	}
+
+	// --- Files that changed on disk --------------------------------------------------------------------------------------
+
+	// The last part of a path in .ied/tasks/ itself; "" for one further down or elsewhere.
+	static Core::StringView DirectName(Core::StringView path) {
+		const int64 prefix = Core::StringView(c_Folder).ByteLength();
+		if (!path.StartsWith(Core::StringView(c_Folder))) return Core::StringView("");
+		Core::StringView name = path.Substring(prefix, path.ByteLength() - prefix);
+		return name.IndexOf('/', 0) >= 0 ? Core::StringView("") : name;
+	}
+
+	void TaskBoardService::FilesChanged(const IED::FileChanges& changes) {
+		IED::Workspace ws;
+		if (!IED::FindWorkspace(changes.m_WsId.View(), ws)) return;
+		TicketBoard* board = nullptr;
+		{
+			IED::HostLock guard(*m_Context);
+			TicketBoard** found = m_Boards.Find(changes.m_WsId);
+			if (!found) return;
+			board = *found;
+		}
+		bool everything = changes.m_Overflowed;
+		bool columns = false;
+		bool pages = false;
+		Core::Array<Core::String> ids;
+		for (const IED::FileChange& change : changes.m_Changes) {
+			Core::StringView path = change.m_Path.View();
+			Core::StringView name = DirectName(path);
+			// A folder made or taken away at once (a checkout) may come as itself.
+			if (path == ".ied/tasks" || path == ".ied") everything = true;
+			else if (name == "board.json") columns = true;
+			else if (name.EndsWith(Core::StringView(".json"))) {
+				Core::String id = Core::String(name.Substring(0, name.ByteLength() - 5));
+				if (TicketNumber(id.View()) > 0 && !ids.Contains(id)) ids.Push(id);
+			}
+			else if (path.StartsWith(Core::StringView(".ied/tasks/scratch"))) pages = true;
+		}
+		if (everything) {
+			for (const Core::String& id : TicketFiles(ws))
+				if (!ids.Contains(id)) ids.Push(id);
+			IED::HostLock guard(*m_Context);
+			for (Ticket* ticket : board->m_Tickets)
+				if (!ids.Contains(ticket->m_Id)) ids.Push(ticket->m_Id);
+		}
+		if (everything || columns) ReloadBoard(ws, board);
+		for (const Core::String& id : ids) ReloadTicket(ws, board, id.View());
+		if (!everything && !pages) return;
+		Core::Array<Core::String> now = PagesOf(ws);
+		IED::HostLock guard(*m_Context);
+		board->m_Pages = now;
+		PagesChanged(board);
+	}
+
+	void TaskBoardService::ReloadBoard(const IED::Workspace& ws, TicketBoard* board) {
+		Threading::LockGuard saving(m_SaveLock);
+		SaveHeld(board);
+		Core::String text;
+		Core::String problem;
+		if (!FS::FileExists(IED::WorkspaceFile(ws, BoardPath().View()).CStr()) || !IED::ReadFile(ws, BoardPath().View(), text, problem)) return;
+		IED::HostLock guard(*m_Context);
+		if (text == board->m_SavedBoard) return;
+		board->m_SavedBoard = text;
+		const int64 next = board->m_NextId;
+		if (!ReadBoardFile(text.View(), *board)) {
+			m_Context->Log(Core::StringView("cannot read .ied/tasks/board.json: its change is not used"));
+			return;
+		}
+		board->m_NextId = Math::Max(next, board->m_NextId);
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("columns"));
+		WriteColumns(json, *board);
+		json.EndObject();
+		m_Context->Publish(Topic(board->m_WsId.View()).View(), "board", json.View());
+		ShowQueue(board);
+	}
+
+	static void PublishGone(TaskBoardService* service, TicketBoard* board, Core::StringView id) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("id", id);
+		json.EndObject();
+		service->m_Context->Publish(Topic(board->m_WsId.View()).View(), "task.gone", json.View());
+		const bool queued = board->Dequeue(id);
+		if (queued) service->QueueChanged(board);
+		else service->ShowQueue(board);
+	}
+
+	void TaskBoardService::ReloadTicket(const IED::Workspace& ws, TicketBoard* board, Core::StringView id) {
+		Threading::LockGuard saving(m_SaveLock);
+		SaveHeld(board);
+		Ticket* read = ReadTicketFile(this, ws, id);
+		const bool there = FS::FileExists(IED::WorkspaceFile(ws, TicketPath(id).View()).CStr());
+		IED::HostLock guard(*m_Context);
+		int64 at = -1;
+		for (int64 i = 0; i < board->m_Tickets.Count(); ++i)
+			if (board->m_Tickets[i]->m_Id.View() == id) at = i;
+		// Changed here again meanwhile: what is in memory is written over the file next.
+		if (at >= 0 && board->m_Tickets[at]->m_Dirty) return;
+		if (!there) {
+			if (at < 0) return;
+			board->m_Tickets.RemoveAt(at);
+			ActiveRun* run = board->RunOf(id);
+			for (int64 i = board->m_Runs.Count() - 1; i >= 0; --i)
+				if (board->m_Runs[i] == run) board->m_Runs.RemoveAt(i);
+			PublishGone(this, board, id);
+			if (run) QueueChanged(board);
+			return;
+		}
+		if (!read || (at >= 0 && board->m_Tickets[at]->m_Saved == read->m_Saved)) return;
+		if (at >= 0) board->m_Tickets[at] = read;
+		else board->m_Tickets.Push(read);
+		board->m_NextId = Math::Max(board->m_NextId, TicketNumber(id) + 1);
+		// Another machine carried it out, or it was put away: this one's queue lets it go.
+		const ColumnKind kind = board->Resting(*read)->m_Kind;
+		const bool dequeued = (kind != ColumnKind::Open || read->m_Archived) && board->Dequeue(id);
+		IED::JsonWriter json;
+		WriteSummary(json, *read);
+		m_Context->Publish(Topic(board->m_WsId.View()).View(), "task", json.View());
+		if (dequeued) QueueChanged(board);
+		else ShowQueue(board);
+	}
+
+	// --- Writing ---------------------------------------------------------------------------------------------------------
+
+	class FileToWrite
+	{
+		public Core::String m_Path;
+		public Core::String m_Text;
+
+		[operator("create")] public void Init(const Core::String& path, const Core::String& text) {
+			m_Path = path;
+			m_Text = text;
+		}
+	}
+
+	void TaskBoardService::Save(TicketBoard* board) {
+		Threading::LockGuard saving(m_SaveLock);
+		SaveHeld(board);
+	}
+
+	void TaskBoardService::SaveHeld(TicketBoard* board) {
+		Core::Array<FileToWrite*> files;
+		{
+			IED::HostLock guard(*m_Context);
+			for (Ticket* ticket : board->m_Tickets) {
+				if (!ticket->m_Dirty) continue;
+				ticket->m_Dirty = false;
+				Core::String text = WriteTicket(*ticket);
+				if (text == ticket->m_Saved) continue;
+				ticket->m_Saved = text;
+				files.Push(new FileToWrite(TicketPath(ticket->m_Id.View()), text));
+			}
+			if (board->m_BoardDirty) {
+				board->m_BoardDirty = false;
+				board->m_SavedBoard = WriteBoardFile(*board);
+				files.Push(new FileToWrite(BoardPath(), board->m_SavedBoard));
+			}
+			if (board->m_StateDirty) {
+				board->m_StateDirty = false;
+				files.Push(new FileToWrite(StatePath(), WriteState(*board)));
+			}
+		}
+		if (files.IsEmpty()) return;
+		IED::Workspace ws;
+		if (!IED::FindWorkspace(board->m_WsId.View(), ws)) return;
+		for (FileToWrite* file : files) {
+			Core::String problem;
+			if (!IED::WriteFile(ws, file->m_Path.View(), file->m_Text.View(), problem)) m_Context->Log((((Core::String("cannot write ") + file->m_Path.View()) + ": ") + problem.View()).View());
+		}
+	}
+
+	// --- Changing --------------------------------------------------------------------------------------------------------
+
+	TicketBoard* TaskBoardService::BoardOf(Core::StringView wsId) {
+		TicketBoard** found = m_Boards.Find(Core::String(wsId));
+		if (!found) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("no open workspace ") + wsId).View());
+		return *found;
+	}
+
+	Ticket* TaskBoardService::TicketOf(TicketBoard* board, Core::StringView id) {
+		Ticket* ticket = board->Find(id);
+		if (!ticket) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("no task ") + id).View());
+		return ticket;
+	}
+
+	void TaskBoardService::Changed(TicketBoard* board, Ticket* ticket) {
+		ticket->m_Dirty = true;
+		ticket->m_UpdatedMs = NowMs();
+		IED::JsonWriter json;
+		WriteSummary(json, *ticket);
+		m_Context->Publish(Topic(board->m_WsId.View()).View(), "task", json.View());
+	}
+
+	void TaskBoardService::ShowQueue(TicketBoard* board) {
+		IED::JsonWriter json;
+		WriteQueue(json, *board);
+		Core::String now = json.ToString();
+		if (now == board->m_QueueShown) return;
+		board->m_QueueShown = now;
+		m_Context->Publish(Topic(board->m_WsId.View()).View(), "queue", now.View());
+	}
+
+	void TaskBoardService::QueueChanged(TicketBoard* board) {
+		board->m_StateDirty = true;
+		ShowQueue(board);
+		Poke();
+	}
+
+	void TaskBoardService::ColumnsChanged(TicketBoard* board) {
+		board->m_BoardDirty = true;
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("columns"));
+		WriteColumns(json, *board);
+		json.EndObject();
+		m_Context->Publish(Topic(board->m_WsId.View()).View(), "board", json.View());
+	}
+
+	void TaskBoardService::PagesChanged(TicketBoard* board) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("pages"));
+		json.BeginArray();
+		for (const Core::String& page : board->m_Pages) json.String(page.View());
+		json.EndArray();
+		json.EndObject();
+		m_Context->Publish(Topic(board->m_WsId.View()).View(), "pages", json.View());
+	}
+
+	Ticket* TaskBoardService::Create(TicketBoard* board, const Serialization::DomNode& fields, Core::StringView column) {
+		Column* to = column.IsEmpty() ? board->FirstOpen() : board->FindColumn(column);
+		if (!to) throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String("no column ") + column).View());
+		Ticket* ticket = new Ticket();
+		Core::StringBuilder id;
+		id.Append("T-");
+		id.AppendInt(board->m_NextId);
+		ticket->m_Id = id.ToString();
+		SetFields(*ticket, fields);
+		if (ticket->m_Title.IsEmpty()) throw IED::RpcError(IED::ErrorCode::BadRequest, "a task needs a title");
+		ticket->m_CreatedMs = NowMs();
+		board->m_NextId += 1;
+		board->m_BoardDirty = true;
+		board->m_Tickets.Push(ticket);
+		const bool ready = to->m_Kind == ColumnKind::Ready;
+		for (Ticket* moved : board->Place(ticket, (ready ? board->FirstOpen() : to)->m_Id.View(), Core::StringView(""))) Changed(board, moved);
+		if (ready) Enqueue(board, ticket, Core::StringView(""));
+		return ticket;
+	}
+
+	void TaskBoardService::Enqueue(TicketBoard* board, Ticket* ticket, Core::StringView before) {
+		if (board->RunOf(ticket->m_Id.View())) throw IED::RpcError(IED::ErrorCode::Conflict, (ticket->m_Id + " is being worked on already").View());
+		const bool unarchived = ticket->m_Archived;
+		ticket->m_Archived = false;
+		if (board->Resting(*ticket)->m_Kind != ColumnKind::Open)
+			for (Ticket* moved : board->Place(ticket, board->FirstOpen()->m_Id.View(), Core::StringView(""))) Changed(board, moved);
+		else if (unarchived) Changed(board, ticket);
+		// Moved within the queue, a task keeps what its chat is to be told (the changes asked for).
+		const int64 at = board->QueueIndex(ticket->m_Id.View());
+		QueueEntry* entry = at >= 0 ? board->m_Queue[at] : new QueueEntry();
+		entry->m_Id = ticket->m_Id;
+		board->Enqueue(entry, before);
+		QueueChanged(board);
+	}
+
+	void TaskBoardService::Move(TicketBoard* board, Ticket* ticket, Core::StringView column, Core::StringView before) {
+		Column* to = board->FindColumn(column);
+		if (!to) throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String("no column ") + column).View());
+		ActiveRun* run = board->RunOf(ticket->m_Id.View());
+		if (run && to->m_Kind == ColumnKind::Active) return;
+		if (run) {
+			const bool inTurn = !run->NeedsOwner() || run->m_Detail == "approval" || run->m_Detail == "answer";
+			if (inTurn) throw IED::RpcError(IED::ErrorCode::Conflict, (ticket->m_Id + " is being worked on: stop it first").View());
+			if (to->m_Kind == ColumnKind::Ready) throw IED::RpcError(IED::ErrorCode::Conflict, (ticket->m_Id + " waits for you: continue it, or stop it first").View());
+			EndRun(board, run, to->m_Kind == ColumnKind::Review || to->m_Kind == ColumnKind::Done ? "finished" : "stopped", Core::StringView(""), Core::StringView(""));
+		}
+		if (to->m_Kind == ColumnKind::Ready) {
+			Enqueue(board, ticket, before);
+			return;
+		}
+		ticket->m_Archived = false;
+		const bool queued = board->Dequeue(ticket->m_Id.View());
+		Core::Array<Ticket*> moved = before.IsEmpty() && to->m_Kind == ColumnKind::Done ? board->PlaceFirst(ticket, column) : board->Place(ticket, column, before);
+		for (Ticket* each : moved) Changed(board, each);
+		if (queued) QueueChanged(board);
+		else {
+			ShowQueue(board);
+			Poke();
+		}
+	}
+
+	Comment* TaskBoardService::AddComment(TicketBoard* board, Ticket* ticket, Core::StringView text, Core::StringView by, Core::StringView chatId) {
+		if (text.Trimmed().IsEmpty()) throw IED::RpcError(IED::ErrorCode::BadRequest, "the comment is empty");
+		if (text.ByteLength() > c_TextMostBytes) throw IED::RpcError(IED::ErrorCode::BadRequest, "the comment is too long");
+		Comment* comment = new Comment();
+		comment->m_Id = ticket->NextId("c");
+		comment->m_By = Core::String(by);
+		comment->m_Text = Core::String(text.Trimmed());
+		comment->m_ChatId = Core::String(chatId);
+		comment->m_TimeMs = NowMs();
+		ticket->m_Comments.Push(comment);
+		Changed(board, ticket);
+		return comment;
+	}
+
+	void TaskBoardService::EndRun(TicketBoard* board, ActiveRun* run, const char* result, Core::StringView model, Core::StringView summary) {
+		for (int64 i = board->m_Runs.Count() - 1; i >= 0; --i)
+			if (board->m_Runs[i] == run) board->m_Runs.RemoveAt(i);
+		Ticket* ticket = board->Find(run->m_Id.View());
+		if (ticket && !run->m_ChatId.IsEmpty()) {
+			TicketRun* ended = new TicketRun();
+			ended->m_ChatId = run->m_ChatId;
+			ended->m_Model = Core::String(model);
+			ended->m_Result = Core::String(result);
+			ended->m_Summary = Core::String(summary);
+			ended->m_StartedMs = run->m_StartedMs;
+			ended->m_EndedMs = NowMs();
+			ticket->m_Runs.Push(ended);
+			Changed(board, ticket);
+		}
+		QueueChanged(board);
+	}
+
+	Core::Array<Core::String> TaskBoardService::Delete(Core::StringView wsId, Core::StringView id) {
+		IED::Workspace ws = WorkspaceOrThrow(wsId);
+		Threading::LockGuard saving(m_SaveLock);
+		TicketBoard* board = nullptr;
+		{
+			IED::HostLock guard(*m_Context);
+			board = BoardOf(wsId);
+			Ticket* ticket = TicketOf(board, id);
+			if (board->RunOf(id)) throw IED::RpcError(IED::ErrorCode::Conflict, (Core::String(id) + " is being worked on: stop it first").View());
+			ticket->m_Dirty = true;   // its file is there to put in the trash
+			ticket->m_Saved = Core::String();
+		}
+		SaveHeld(board);
+		Core::Array<Core::String> trash;
+		Core::String entry;
+		Core::String problem;
+		if (!IED::MoveToTrash(wsId, TicketPath(id).View(), entry, problem)) throw IED::RpcError(IED::ErrorCode::Unavailable, (((Core::String("cannot delete ") + id) + ": ") + problem.View()).View());
+		trash.Push(entry);
+		Core::Array<Core::String> folders;
+		folders.Push((Core::String(c_Folder) + "files/") + id);
+		folders.Push((Core::String(c_LocalFolder) + "files/") + id);
+		for (const Core::String& folder : folders) {
+			if (!FS::IsDirectory(IED::WorkspaceFile(ws, folder.View()).CStr())) continue;
+			if (IED::MoveToTrash(wsId, folder.View(), entry, problem)) trash.Push(entry);
+			else m_Context->Log((((Core::String("kept the files of the deleted task ") + id) + ": ") + problem.View()).View());
+		}
+		IED::HostLock guard(*m_Context);
+		for (int64 i = board->m_Tickets.Count() - 1; i >= 0; --i)
+			if (board->m_Tickets[i]->m_Id.View() == id) board->m_Tickets.RemoveAt(i);
+		PublishGone(this, board, id);
+		return trash;
+	}
+
+	Core::String WholeAnswer(TicketBoard* board, const Ticket& ticket) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("task"));
+		WriteWhole(json, ticket);
+		json.Field("column", board->Shown(ticket)->m_Id.View());
+		json.EndObject();
+		return json.ToString();
+	}
+}

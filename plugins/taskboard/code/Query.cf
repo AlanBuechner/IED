@@ -1,0 +1,220 @@
+// The taskboard.query binding (docs/36 "The AI's tools"): every ticket_* tool's answer, for the tools and for other
+// plugins - {wsId, tool: list|read|create|update|comment|ready, args, chatId?} -> {text}. `chatId` is the chat that asks:
+// one working on a task neither moves nor finishes that task, since the queue does when its turn ends.
+
+include "TaskBoardService.ch"
+include "queue/TaskMessage.ch"
+
+namespace TaskBoard
+{
+	static void Refuse(Core::StringView why) { throw IED::RpcError(IED::ErrorCode::BadRequest, why); }
+
+	// The task `args.id` names: "T-12", or "12".
+	static Ticket* Asked(TaskBoardService* service, TicketBoard* board, const Serialization::DomNode& args) {
+		Core::String id = Core::String(args.Member("id").AsView().Trimmed());
+		if (args.Member("id").Kind() != Serialization::DomKind::String) {
+			Core::StringBuilder number;
+			number.AppendInt(args.Member("id").AsInt());
+			id = number.ToString();
+		}
+		int64 number = 0;
+		if (Core::ParseInt64(id.View(), number)) id = Core::String("T-") + id.View();
+		return service->TicketOf(board, id.View());
+	}
+
+	// A column by its id or title.
+	static Column* ColumnNamed(const TicketBoard& board, Core::StringView name) {
+		for (Column* column : board.m_Columns)
+			if (column->m_Id.View() == name || column->m_Title.View() == name) return column;
+		Core::StringBuilder why;
+		why.Append("no column ");
+		why.Append(name);
+		why.Append("; the board has");
+		for (int64 i = 0; i < board.m_Columns.Count(); ++i) {
+			why.Append(i ? ", " : " ");
+			why.Append(board.m_Columns[i]->m_Id.View());
+		}
+		Refuse(why.ToString().View());
+		return nullptr;
+	}
+
+	static Core::String Whole(TicketBoard* board, const Ticket& ticket) {
+		Core::StringBuilder out;
+		out.Append("# ");
+		out.Append(ticket.m_Id.View());
+		out.Append(": ");
+		out.Append(ticket.m_Title.View());
+		out.Append("\ncolumn: ");
+		out.Append(ticket.m_Archived ? Core::StringView("archived") : board->Shown(ticket)->m_Title.View());
+		out.Append("\n");
+		if (!ticket.m_Model.IsEmpty()) {
+			out.Append("runs on: ");
+			out.Append(ticket.m_Model.View());
+			out.Append("\n");
+		}
+		out.Append(TicketText(*board, ticket).View());
+		return out.ToString();
+	}
+
+	// The titles that share most words with a new one, so the same task is not made twice.
+	static Core::String SameTitle(const TicketBoard& board, const Ticket& made) {
+		for (Ticket* other : board.m_Tickets)
+			if (other != &made && !other->m_Archived && other->m_Title == made.m_Title && board.Shown(*other)->m_Kind != ColumnKind::Done) return other->m_Id;
+		return Core::String();
+	}
+
+	static Core::String CreateTool(TaskBoardService* service, TicketBoard* board, const Serialization::DomNode& args) {
+		Core::StringView named = args.Member("column").AsView();
+		Column* column = named.IsEmpty() ? board->FirstOpen() : ColumnNamed(*board, named);
+		if (column->m_Kind != ColumnKind::Open) Refuse(Core::StringView("a new task goes to a column for planned work (backlog, todo); the owner marks it ready"));
+		Ticket* ticket = service->Create(board, args, column->m_Id.View());
+		Core::StringBuilder out;
+		out.Append("Made ");
+		out.Append(ticket->m_Id.View());
+		out.Append(" in ");
+		out.Append(column->m_Title.View());
+		out.Append(".");
+		Core::String same = SameTitle(*board, *ticket);
+		if (!same.IsEmpty()) {
+			out.Append(" ");
+			out.Append(same.View());
+			out.Append(" has the same title: if it is the same work, delete nothing but tell the owner.");
+		}
+		return out.ToString();
+	}
+
+	static void Tick(Ticket* ticket, const Serialization::DomNode& list, bool done) {
+		for (int64 i = 0; i < list.Count(); ++i) {
+			ChecklistItem* item = ticket->FindItem(list.At(i).AsView());
+			if (!item) Refuse((ticket->m_Id + " has no checklist entry " + list.At(i).AsView()).View());
+			item->m_Done = done;
+		}
+	}
+
+	static Core::String UpdateTool(TaskBoardService* service, TicketBoard* board, const Serialization::DomNode& args, Core::StringView chatId) {
+		Ticket* ticket = Asked(service, board, args);
+		Core::StringView named = args.Member("column").AsView();
+		Column* to = named.IsEmpty() ? nullptr : ColumnNamed(*board, named);
+		ActiveRun* run = board->RunOf(ticket->m_Id.View());
+		if (to && run && run->m_ChatId.View() == chatId) Refuse(Core::StringView("the queue moves the task you work on when your turn ends: do not move it"));
+		if (to && to->m_Kind == ColumnKind::Ready) Refuse(Core::StringView("mark a task ready with ticket_ready"));
+		// Checked whole before anything changes.
+		Serialization::DomNode check = args.Member("check");
+		Serialization::DomNode uncheck = args.Member("uncheck");
+		for (int64 i = 0; i < check.Count() + uncheck.Count(); ++i) {
+			Core::StringView item = i < check.Count() ? check.At(i).AsView() : uncheck.At(i - check.Count()).AsView();
+			if (!ticket->FindItem(item)) Refuse(((ticket->m_Id + " has no checklist entry ") + item).View());
+		}
+		SetFields(*ticket, args);
+		Tick(ticket, check, true);
+		Tick(ticket, uncheck, false);
+		Serialization::DomNode add = args.Member("add_checklist");
+		for (int64 i = 0; i < add.Count(); ++i) {
+			if (add.At(i).AsView().Trimmed().IsEmpty()) continue;
+			ChecklistItem* item = new ChecklistItem();
+			item->m_Id = ticket->NextId("k");
+			item->m_Text = Core::String(add.At(i).AsView().Trimmed());
+			ticket->m_Checklist.Push(item);
+		}
+		Serialization::DomNode links = args.Member("add_links");
+		for (int64 i = 0; i < links.Count(); ++i) {
+			TicketLink* link = new TicketLink();
+			link->m_Kind = Core::String(links.At(i).Member("kind").AsView());
+			link->m_Ref = Core::String(links.At(i).Member("ref").AsView().Trimmed());
+			link->m_Title = Core::String(links.At(i).Member("title").AsView());
+			if (!IsLinkKind(link->m_Kind.View()) || link->m_Ref.IsEmpty()) Refuse(Core::StringView("a link is {kind: board, file, folder, chat, task or url, ref}"));
+			ticket->m_Links.Push(link);
+		}
+		service->Changed(board, ticket);
+		if (to) service->Move(board, ticket, to->m_Id.View(), Core::StringView(""));
+		service->ShowQueue(board);
+		int64 done = 0;
+		for (ChecklistItem* item : ticket->m_Checklist)
+			if (item->m_Done) done += 1;
+		Core::StringBuilder out;
+		out.Append("Changed ");
+		out.Append(ticket->m_Id.View());
+		if (!ticket->m_Checklist.IsEmpty()) {
+			out.Append("; checklist ");
+			out.AppendInt(done);
+			out.Append("/");
+			out.AppendInt(ticket->m_Checklist.Count());
+		}
+		out.Append(".");
+		return out.ToString();
+	}
+
+	static Core::String ReadyTool(TaskBoardService* service, TicketBoard* board, const Serialization::DomNode& args) {
+		Ticket* ticket = Asked(service, board, args);
+		if (!service->Flag(Core::StringView("taskboard.ai.mayQueue"), board->m_WsId.View()))
+			Refuse(Core::StringView("only the owner marks tasks ready here (taskboard.ai.mayQueue is off): tell them the task is prepared"));
+		service->Enqueue(board, ticket, Core::StringView(""));
+		Core::StringBuilder out;
+		out.Append(ticket->m_Id.View());
+		out.Append(" is number ");
+		out.AppendInt(board->QueueIndex(ticket->m_Id.View()) + 1);
+		out.Append(" in the queue.");
+		return out.ToString();
+	}
+
+	static Core::String Answered(TaskBoardService* service, TicketBoard* board, Core::StringView tool, const Serialization::DomNode& args, Core::StringView chatId) {
+		if (tool == "list") return BoardText(*board, args.Member("column").AsView(), args.Member("archived").AsBool());
+		if (tool == "read") return Whole(board, *Asked(service, board, args));
+		if (tool == "create") return CreateTool(service, board, args);
+		if (tool == "update") return UpdateTool(service, board, args, chatId);
+		if (tool == "ready") return ReadyTool(service, board, args);
+		if (tool == "comment") {
+			Ticket* ticket = Asked(service, board, args);
+			service->AddComment(board, ticket, args.Member("text").AsView(), chatId.IsEmpty() ? Core::StringView("owner") : Core::StringView("ai"), chatId);
+			return (Core::String("Commented on ") + ticket->m_Id.View()) + ".";
+		}
+		Refuse((Core::String("no tool ") + tool).View());
+		return Core::String();
+	}
+
+	static IED::Result Query(TaskBoardService* service, const Serialization::DomNode& args) {
+		Core::String text;
+		TicketBoard* board = nullptr;
+		try {
+			IED::HostLock guard(*service->m_Context);
+			board = service->BoardOf(args.Member("wsId").AsView());
+			text = Answered(service, board, args.Member("tool").AsView(), args.Member("args"), args.Member("chatId").AsView());
+		}
+		catch (IED::RpcError& error) {
+			return IED::Refusal(error.m_Message.View());
+		}
+		service->Save(board);
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("text", text.View());
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	void ProvideQuery(TaskBoardService* service) {
+		service->m_Context->Provide(Core::StringView("taskboard.query"), [service](const Serialization::DomNode& args) -> IED::Result { return Query(service, args); });
+	}
+
+	// --- The tools -------------------------------------------------------------------------------------------------------
+
+	static IED::ToolResult Through(const char* tool, const IED::ToolCall& call) {
+		IED::JsonWriter args;
+		args.BeginObject();
+		args.Field("wsId", call.m_Workspace.m_Id.View());
+		args.Field("tool", tool);
+		args.Field("chatId", call.m_ChatId.View());
+		args.RawField("args", IED::NodeJson(call.m_Args).View());
+		args.EndObject();
+		IED::Result answer = IED::CallBinding(Core::StringView("taskboard.query"), args.View());
+		if (!answer.Ok()) return IED::ToolFailure(answer.m_Error.View());
+		Serialization::DomDoc doc;
+		return IED::ToolText(Serialization::ReadJson(answer.m_Json.View(), doc).root.Member("text").AsView());
+	}
+
+	IED::ToolResult TicketListTool(const IED::ToolCall& call) { return Through("list", call); }
+	IED::ToolResult TicketReadTool(const IED::ToolCall& call) { return Through("read", call); }
+	IED::ToolResult TicketCreateTool(const IED::ToolCall& call) { return Through("create", call); }
+	IED::ToolResult TicketUpdateTool(const IED::ToolCall& call) { return Through("update", call); }
+	IED::ToolResult TicketCommentTool(const IED::ToolCall& call) { return Through("comment", call); }
+	IED::ToolResult TicketReadyTool(const IED::ToolCall& call) { return Through("ready", call); }
+}

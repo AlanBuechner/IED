@@ -579,9 +579,7 @@ namespace Ai
 		chat->m_PinnedModel = name;
 	}
 
-	Core::String Chats::CreateMethod(const IED::Request& request) {
-		const IED::Params& params = request.m_Params;
-		IED::Workspace ws = OpenWorkspace(params.Str("wsId").View());
+	Chat* Chats::CreateFrom(const IED::Workspace& ws, const IED::Params& params) {
 		ChatMode mode = ChatMode::Agent;
 		if (params.Has("mode") && !ReadChatMode(params.Str("mode").View(), mode)) throw IED::RpcError(IED::ErrorCode::BadRequest, "mode must be ask, plan or agent");
 		Chat* chat = NewChat(ws, Core::StringView(c_NewChatTitle), mode, Core::StringView(""));
@@ -589,7 +587,12 @@ namespace Ai
 		ReadPinnedModel(m_Context, ws, chat, params);
 		ReadSettings(chat, params);
 		Announce(ws, chat);
-		return chat->SummaryJson();
+		return chat;
+	}
+
+	Core::String Chats::CreateMethod(const IED::Request& request) {
+		const IED::Params& params = request.m_Params;
+		return CreateFrom(OpenWorkspace(params.Str("wsId").View()), params)->SummaryJson();
 	}
 
 	// A chat runs on a model of its own or on the default chain (docs/04 "Which model a turn uses"); `group` is ignored.

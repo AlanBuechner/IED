@@ -3,6 +3,7 @@
 // ai.usage, ai.claude.* and the ai.claude.account binding the workspace servers' copies ask (docs/01 "Processes").
 include "ChatService.ch"
 include "chats/Resources.ch"
+include "chats/PluginChats.ch"
 
 namespace Ai
 {
@@ -21,6 +22,7 @@ namespace Ai
 		}
 		Chats* chats = new Chats(&context);
 		ProvideChatResources(context, chats);
+		ProvidePluginChats(context, chats);
 		context.OnWorkspace([chats](const IED::Workspace& ws) { chats->WorkspaceOpened(ws); });
 	}
 }

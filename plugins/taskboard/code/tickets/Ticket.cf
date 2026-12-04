@@ -1,0 +1,491 @@
+include "Ticket.ch"
+
+namespace TaskBoard
+{
+	int64 TicketNumber(Core::StringView id) {
+		int64 number = 0;
+		if (!id.StartsWith(Core::StringView("T-")) || !Core::ParseInt64(id.Substring(2, id.ByteLength() - 2), number)) return 0;
+		return number > 0 ? number : 0;
+	}
+
+	bool IsPriority(Core::StringView p) { return p == "none" || p == "low" || p == "medium" || p == "high" || p == "urgent"; }
+
+	bool IsMode(Core::StringView mode) { return mode == "agent" || mode == "plan" || mode == "ask"; }
+
+	bool IsLinkKind(Core::StringView k) { return k == "board" || k == "file" || k == "folder" || k == "chat" || k == "task" || k == "url"; }
+
+	bool IsDate(Core::StringView date) {
+		if (date.IsEmpty()) return true;
+		if (date.ByteLength() != 10) return false;
+		for (int64 i = 0; i < 10; ++i) {
+			const int32 c = date.ByteAt(i);
+			const bool dash = i == 4 || i == 7;
+			if (dash ? c != (int32)'-' : c < (int32)'0' || c > (int32)'9') return false;
+		}
+		int64 month = 0;
+		int64 day = 0;
+		Core::ParseInt64(date.Substring(5, 2), month);
+		Core::ParseInt64(date.Substring(8, 2), day);
+		return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+	}
+
+	ChecklistItem* Ticket::FindItem(Core::StringView id) const {
+		for (ChecklistItem* item : m_Checklist)
+			if (item->m_Id.View() == id) return item;
+		return nullptr;
+	}
+
+	TicketFile* Ticket::FindFile(Core::StringView id) const {
+		for (TicketFile* file : m_Files)
+			if (file->m_Id.View() == id) return file;
+		return nullptr;
+	}
+
+	// The number in an entry's id after its one letter; 0 for anything else.
+	static int64 EntryNumber(Core::StringView id, const char* prefix) {
+		int64 number = 0;
+		if (!id.StartsWith(Core::StringView(prefix)) || !Core::ParseInt64(id.Substring(1, id.ByteLength() - 1), number)) return 0;
+		return number;
+	}
+
+	Core::String Ticket::NextId(const char* prefix) const {
+		int64 highest = 0;
+		for (ChecklistItem* item : m_Checklist) highest = Math::Max(highest, EntryNumber(item->m_Id.View(), prefix));
+		for (TicketFile* file : m_Files) highest = Math::Max(highest, EntryNumber(file->m_Id.View(), prefix));
+		for (Comment* comment : m_Comments) highest = Math::Max(highest, EntryNumber(comment->m_Id.View(), prefix));
+		Core::StringBuilder id;
+		id.Append(prefix);
+		id.AppendInt(highest + 1);
+		return id.ToString();
+	}
+
+	Core::String Ticket::Cover() const {
+		for (TicketFile* file : m_Files) {
+			if (file->IsImage()) return file->m_Path;
+			if (!file->m_Frames.IsEmpty()) return file->m_Frames[0];
+		}
+		return Core::String();
+	}
+
+	// --- Writing ---------------------------------------------------------------------------------------------------------
+
+	static void WriteStrings(IED::JsonWriter& json, const Core::Array<Core::String>& values) {
+		json.BeginArray();
+		for (const Core::String& value : values) json.String(value.View());
+		json.EndArray();
+	}
+
+	static void WriteItem(IED::JsonWriter& json, const ChecklistItem& item) {
+		json.BeginObject();
+		json.Field("id", item.m_Id.View());
+		json.Field("text", item.m_Text.View());
+		json.BoolField("done", item.m_Done);
+		json.EndObject();
+	}
+
+	static void WriteFileEntry(IED::JsonWriter& json, const TicketFile& file) {
+		json.BeginObject();
+		json.Field("id", file.m_Id.View());
+		json.Field("name", file.m_Name.View());
+		json.Field("path", file.m_Path.View());
+		json.Field("mime", file.m_Mime.View());
+		json.IntField("bytes", file.m_Bytes);
+		if (!file.m_Frames.IsEmpty()) {
+			json.Key(Core::StringView("frames"));
+			WriteStrings(json, file.m_Frames);
+		}
+		json.EndObject();
+	}
+
+	static void WriteLink(IED::JsonWriter& json, const TicketLink& link) {
+		json.BeginObject();
+		json.Field("kind", link.m_Kind.View());
+		json.Field("ref", link.m_Ref.View());
+		if (!link.m_Title.IsEmpty()) json.Field("title", link.m_Title.View());
+		json.EndObject();
+	}
+
+	static void WriteComment(IED::JsonWriter& json, const Comment& comment) {
+		json.BeginObject();
+		json.Field("id", comment.m_Id.View());
+		json.Field("by", comment.m_By.View());
+		json.Field("text", comment.m_Text.View());
+		if (!comment.m_ChatId.IsEmpty()) json.Field("chatId", comment.m_ChatId.View());
+		json.IntField("timeMs", comment.m_TimeMs);
+		json.EndObject();
+	}
+
+	static void WriteRun(IED::JsonWriter& json, const TicketRun& run) {
+		json.BeginObject();
+		json.Field("chatId", run.m_ChatId.View());
+		if (!run.m_Model.IsEmpty()) json.Field("model", run.m_Model.View());
+		json.Field("result", run.m_Result.View());
+		if (!run.m_Summary.IsEmpty()) json.Field("summary", run.m_Summary.View());
+		json.IntField("startedMs", run.m_StartedMs);
+		json.IntField("endedMs", run.m_EndedMs);
+		json.EndObject();
+	}
+
+	// A task file being written: each field on a line of its own.
+	class FileText
+	{
+		public Core::StringBuilder m_Out;
+
+		public void Raw(const char* key, Core::StringView json) {
+			m_Out.Append(m_Out.IsEmpty() ? "{\n" : ",\n");
+			m_Out.AppendByte('"');
+			m_Out.Append(key);
+			m_Out.Append("\": ");
+			m_Out.Append(json);
+		}
+
+		public void Text(const char* key, Core::StringView value) {
+			IED::JsonWriter json;
+			json.String(value);
+			Raw(key, json.View());
+		}
+
+		public void Int(const char* key, int64 value) {
+			IED::JsonWriter json;
+			json.Int(value);
+			Raw(key, json.View());
+		}
+
+		// `entries`, each already JSON, on a line of its own.
+		public void Lines(const char* key, const Core::Array<Core::String>& entries) {
+			Core::StringBuilder list;
+			list.Append("[");
+			for (int64 i = 0; i < entries.Count(); ++i) {
+				list.Append(i ? ",\n" : "\n");
+				list.Append(entries[i].View());
+			}
+			list.Append("\n]");
+			Raw(key, list.View());
+		}
+	}
+
+	template<T> static Core::Array<Core::String> Encoded(const Core::Array<T*>& entries, func<void(IED::JsonWriter&, const T&)> write) {
+		Core::Array<Core::String> lines;
+		for (T* entry : entries) {
+			IED::JsonWriter json;
+			write(json, *entry);
+			lines.Push(json.ToString());
+		}
+		return lines;
+	}
+
+	Core::String WriteTicket(const Ticket& ticket) {
+		FileText file;
+		file.Text("format", Core::StringView("ied.task/1"));
+		file.Text("id", ticket.m_Id.View());
+		file.Text("title", ticket.m_Title.View());
+		file.Text("column", ticket.m_Column.View());
+		file.Int("rank", ticket.m_Rank);
+		if (ticket.m_Priority != "none") file.Text("priority", ticket.m_Priority.View());
+		if (!ticket.m_Labels.IsEmpty()) {
+			IED::JsonWriter json;
+			WriteStrings(json, ticket.m_Labels);
+			file.Raw("labels", json.View());
+		}
+		if (!ticket.m_Due.IsEmpty()) file.Text("due", ticket.m_Due.View());
+		if (!ticket.m_Model.IsEmpty()) file.Text("model", ticket.m_Model.View());
+		if (!ticket.m_Effort.IsEmpty()) file.Text("effort", ticket.m_Effort.View());
+		if (ticket.m_Mode != "agent") file.Text("mode", ticket.m_Mode.View());
+		if (!ticket.m_After.IsEmpty()) {
+			IED::JsonWriter json;
+			WriteStrings(json, ticket.m_After);
+			file.Raw("after", json.View());
+		}
+		if (!ticket.m_Description.IsEmpty()) file.Text("description", ticket.m_Description.View());
+		if (!ticket.m_Checklist.IsEmpty()) file.Lines("checklist", Encoded<ChecklistItem>(ticket.m_Checklist, WriteItem));
+		if (!ticket.m_Files.IsEmpty()) file.Lines("files", Encoded<TicketFile>(ticket.m_Files, WriteFileEntry));
+		if (!ticket.m_Links.IsEmpty()) file.Lines("links", Encoded<TicketLink>(ticket.m_Links, WriteLink));
+		if (!ticket.m_Comments.IsEmpty()) file.Lines("comments", Encoded<Comment>(ticket.m_Comments, WriteComment));
+		if (!ticket.m_Runs.IsEmpty()) file.Lines("runs", Encoded<TicketRun>(ticket.m_Runs, WriteRun));
+		if (ticket.m_Archived) file.Raw("archived", Core::StringView("true"));
+		file.Int("createdMs", ticket.m_CreatedMs);
+		file.Int("updatedMs", ticket.m_UpdatedMs);
+		file.m_Out.Append("\n}\n");
+		return file.m_Out.ToString();
+	}
+
+	static void WriteFields(IED::JsonWriter& json, const Ticket& ticket) {
+		json.Field("id", ticket.m_Id.View());
+		json.Field("title", ticket.m_Title.View());
+		json.Field("column", ticket.m_Column.View());
+		json.IntField("rank", ticket.m_Rank);
+		json.Field("priority", ticket.m_Priority.View());
+		json.Key(Core::StringView("labels"));
+		WriteStrings(json, ticket.m_Labels);
+		json.Field("due", ticket.m_Due.View());
+		json.Field("model", ticket.m_Model.View());
+		json.Field("effort", ticket.m_Effort.View());
+		json.Field("mode", ticket.m_Mode.View());
+		json.Key(Core::StringView("after"));
+		WriteStrings(json, ticket.m_After);
+		json.BoolField("archived", ticket.m_Archived);
+		json.IntField("createdMs", ticket.m_CreatedMs);
+		json.IntField("updatedMs", ticket.m_UpdatedMs);
+	}
+
+	void WriteSummary(IED::JsonWriter& json, const Ticket& ticket) {
+		int64 done = 0;
+		for (ChecklistItem* item : ticket.m_Checklist)
+			if (item->m_Done) done += 1;
+		json.BeginObject();
+		WriteFields(json, ticket);
+		json.BoolField("described", !ticket.m_Description.IsEmpty());
+		json.IntField("checked", done);
+		json.IntField("checks", ticket.m_Checklist.Count());
+		json.IntField("files", ticket.m_Files.Count());
+		json.IntField("links", ticket.m_Links.Count());
+		json.IntField("comments", ticket.m_Comments.Count());
+		Core::String cover = ticket.Cover();
+		if (!cover.IsEmpty()) json.Field("cover", cover.View());
+		if (!ticket.m_Runs.IsEmpty()) {
+			json.Key(Core::StringView("lastRun"));
+			WriteRun(json, *ticket.m_Runs.Back());
+		}
+		json.EndObject();
+	}
+
+	void WriteWhole(IED::JsonWriter& json, const Ticket& ticket) {
+		json.BeginObject();
+		WriteFields(json, ticket);
+		json.Field("description", ticket.m_Description.View());
+		json.Key(Core::StringView("checklist"));
+		json.BeginArray();
+		for (ChecklistItem* item : ticket.m_Checklist) WriteItem(json, *item);
+		json.EndArray();
+		json.Key(Core::StringView("files"));
+		json.BeginArray();
+		for (TicketFile* file : ticket.m_Files) WriteFileEntry(json, *file);
+		json.EndArray();
+		json.Key(Core::StringView("links"));
+		json.BeginArray();
+		for (TicketLink* link : ticket.m_Links) WriteLink(json, *link);
+		json.EndArray();
+		json.Key(Core::StringView("comments"));
+		json.BeginArray();
+		for (Comment* comment : ticket.m_Comments) WriteComment(json, *comment);
+		json.EndArray();
+		json.Key(Core::StringView("runs"));
+		json.BeginArray();
+		for (TicketRun* run : ticket.m_Runs) WriteRun(json, *run);
+		json.EndArray();
+		json.EndObject();
+	}
+
+	// --- Reading ---------------------------------------------------------------------------------------------------------
+
+	static Core::String Text(const Serialization::DomNode& object, const char* key) { return Core::String(object.Member(key).AsView()); }
+
+	static Core::Array<Core::String> Strings(const Serialization::DomNode& list) {
+		Core::Array<Core::String> values;
+		for (int64 i = 0; i < list.Count(); ++i) {
+			Core::String value = Core::String(list.At(i).AsView().Trimmed());
+			if (!value.IsEmpty() && !values.Contains(value)) values.Push(value);
+		}
+		return values;
+	}
+
+	bool ReadTicket(Core::StringView text, Ticket& ticket, Core::String& problem) {
+		Serialization::DomDoc doc;
+		Serialization::ReadResult parsed = Serialization::ReadJson(text, doc);
+		if (!parsed.Ok() || parsed.root.Kind() != Serialization::DomKind::Object) {
+			problem = Core::String("not JSON");
+			return false;
+		}
+		Serialization::DomNode root = parsed.root;
+		if (root.Member("format").AsView() != "ied.task/1") {
+			problem = Core::String("not a task file (its format is not ied.task/1)");
+			return false;
+		}
+		if (TicketNumber(root.Member("id").AsView()) == 0) {
+			problem = Core::String("its id is not T-<number>");
+			return false;
+		}
+		ticket.m_Id = Text(root, "id");
+		ticket.m_Title = Text(root, "title");
+		ticket.m_Description = Text(root, "description");
+		ticket.m_Column = Text(root, "column");
+		ticket.m_Rank = root.Member("rank").AsInt();
+		ticket.m_Priority = IsPriority(root.Member("priority").AsView()) ? Text(root, "priority") : Core::String("none");
+		ticket.m_Labels = Strings(root.Member("labels"));
+		ticket.m_Due = IsDate(root.Member("due").AsView()) ? Text(root, "due") : Core::String();
+		ticket.m_Model = Text(root, "model");
+		ticket.m_Effort = Text(root, "effort");
+		ticket.m_Mode = IsMode(root.Member("mode").AsView()) ? Text(root, "mode") : Core::String("agent");
+		ticket.m_After = Strings(root.Member("after"));
+		Serialization::DomNode list = root.Member("checklist");
+		for (int64 i = 0; i < list.Count(); ++i) {
+			ChecklistItem* item = new ChecklistItem();
+			item->m_Id = Text(list.At(i), "id");
+			item->m_Text = Text(list.At(i), "text");
+			item->m_Done = list.At(i).Member("done").AsBool();
+			ticket.m_Checklist.Push(item);
+		}
+		list = root.Member("files");
+		for (int64 i = 0; i < list.Count(); ++i) {
+			TicketFile* file = new TicketFile();
+			file->m_Id = Text(list.At(i), "id");
+			file->m_Name = Text(list.At(i), "name");
+			file->m_Path = Text(list.At(i), "path");
+			file->m_Mime = Text(list.At(i), "mime");
+			file->m_Bytes = list.At(i).Member("bytes").AsInt();
+			file->m_Frames = Strings(list.At(i).Member("frames"));
+			ticket.m_Files.Push(file);
+		}
+		list = root.Member("links");
+		for (int64 i = 0; i < list.Count(); ++i) {
+			if (!IsLinkKind(list.At(i).Member("kind").AsView())) continue;
+			TicketLink* link = new TicketLink();
+			link->m_Kind = Text(list.At(i), "kind");
+			link->m_Ref = Text(list.At(i), "ref");
+			link->m_Title = Text(list.At(i), "title");
+			ticket.m_Links.Push(link);
+		}
+		list = root.Member("comments");
+		for (int64 i = 0; i < list.Count(); ++i) {
+			Comment* comment = new Comment();
+			comment->m_Id = Text(list.At(i), "id");
+			comment->m_By = list.At(i).Member("by").AsView() == "ai" ? Core::String("ai") : Core::String("owner");
+			comment->m_Text = Text(list.At(i), "text");
+			comment->m_ChatId = Text(list.At(i), "chatId");
+			comment->m_TimeMs = list.At(i).Member("timeMs").AsInt();
+			ticket.m_Comments.Push(comment);
+		}
+		list = root.Member("runs");
+		for (int64 i = 0; i < list.Count(); ++i) {
+			TicketRun* run = new TicketRun();
+			run->m_ChatId = Text(list.At(i), "chatId");
+			run->m_Model = Text(list.At(i), "model");
+			run->m_Result = Text(list.At(i), "result");
+			run->m_Summary = Text(list.At(i), "summary");
+			run->m_StartedMs = list.At(i).Member("startedMs").AsInt();
+			run->m_EndedMs = list.At(i).Member("endedMs").AsInt();
+			ticket.m_Runs.Push(run);
+		}
+		ticket.m_Archived = root.Member("archived").AsBool();
+		ticket.m_CreatedMs = root.Member("createdMs").AsInt();
+		ticket.m_UpdatedMs = root.Member("updatedMs").AsInt();
+		return true;
+	}
+
+	// --- Changing --------------------------------------------------------------------------------------------------------
+
+	static void Refuse(const char* why) { throw IED::RpcError(IED::ErrorCode::BadRequest, why); }
+
+	static Core::String StringOf(const Serialization::DomNode& fields, const char* key, int64 most) {
+		Serialization::DomNode value = fields.Member(key);
+		if (value.Kind() != Serialization::DomKind::String) throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String(key) + " must be text").View());
+		if (value.AsView().ByteLength() > most) throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String(key) + " is too long").View());
+		return Core::String(value.AsView());
+	}
+
+	static Serialization::DomNode ListOf(const Serialization::DomNode& fields, const char* key) {
+		Serialization::DomNode list = fields.Member(key);
+		if (list.Kind() != Serialization::DomKind::Array) throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String(key) + " must be a list").View());
+		if (list.Count() > c_ListMost) throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String(key) + " has too many entries").View());
+		return list;
+	}
+
+	static Core::Array<Core::String> AfterOf(const Ticket& ticket, const Serialization::DomNode& list) {
+		Core::Array<Core::String> after = Strings(list);
+		for (const Core::String& id : after) {
+			if (TicketNumber(id.View()) == 0) throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String("after: '") + id.View() + "' is no task id (T-12)").View());
+			if (id == ticket.m_Id) Refuse("a task cannot come after itself");
+		}
+		return after;
+	}
+
+	static Core::Array<ChecklistItem*> ChecklistOf(const Ticket& ticket, const Serialization::DomNode& list) {
+		Core::Array<ChecklistItem*> items;
+		int64 next = EntryNumber(ticket.NextId("k").View(), "k");
+		Core::Array<Core::String> taken;
+		for (int64 i = 0; i < list.Count(); ++i) {
+			Serialization::DomNode entry = list.At(i);
+			ChecklistItem* item = new ChecklistItem();
+			item->m_Text = Core::String((entry.Kind() == Serialization::DomKind::String ? entry.AsView() : entry.Member("text").AsView()).Trimmed());
+			item->m_Done = entry.Member("done").AsBool();
+			item->m_Id = Text(entry, "id");
+			// An entry named by its id alone keeps its words: {"id": "k2", "done": true}.
+			ChecklistItem* before = ticket.FindItem(item->m_Id.View());
+			if (item->m_Text.IsEmpty() && before) item->m_Text = before->m_Text;
+			if (item->m_Text.IsEmpty()) continue;
+			if (item->m_Text.ByteLength() > c_TitleMostBytes * 4) Refuse("a checklist entry is too long");
+			if (item->m_Id.IsEmpty() || taken.Contains(item->m_Id)) {
+				Core::StringBuilder id;
+				id.Append("k");
+				id.AppendInt(next);
+				next += 1;
+				item->m_Id = id.ToString();
+			}
+			taken.Push(item->m_Id);
+			items.Push(item);
+		}
+		return items;
+	}
+
+	static Core::Array<TicketLink*> LinksOf(const Serialization::DomNode& list) {
+		Core::Array<TicketLink*> links;
+		for (int64 i = 0; i < list.Count(); ++i) {
+			TicketLink* link = new TicketLink();
+			link->m_Kind = Text(list.At(i), "kind");
+			link->m_Ref = Core::String(list.At(i).Member("ref").AsView().Trimmed());
+			link->m_Title = Text(list.At(i), "title");
+			if (!IsLinkKind(link->m_Kind.View())) Refuse("a link's kind must be board, file, folder, chat, task or url");
+			if (link->m_Ref.IsEmpty()) Refuse("a link needs a ref");
+			Core::StringView ref = link->m_Ref.View();
+			if (link->m_Kind == "url" && !ref.StartsWith(Core::StringView("https://")) && !ref.StartsWith(Core::StringView("http://"))) Refuse("a web link starts with https:// or http://");
+			if (link->m_Kind == "board" || link->m_Kind == "file" || link->m_Kind == "folder") link->m_Ref = IED::NormalizePath(ref);
+			bool known = false;
+			for (TicketLink* other : links)
+				if (other->m_Kind == link->m_Kind && other->m_Ref == link->m_Ref) known = true;
+			if (!known) links.Push(link);
+		}
+		return links;
+	}
+
+	void SetFields(Ticket& ticket, const Serialization::DomNode& fields) {
+		if (fields.Kind() != Serialization::DomKind::Object) Refuse("the fields must be an object");
+		// Everything is read and checked before anything is set.
+		const bool hasTitle = fields.Member("title").IsValid();
+		Core::String title = hasTitle ? Core::String(StringOf(fields, "title", c_TitleMostBytes).View().Trimmed()) : Core::String();
+		if (hasTitle && title.IsEmpty()) Refuse("a task needs a title");
+		const bool hasDescription = fields.Member("description").IsValid();
+		Core::String description = hasDescription ? StringOf(fields, "description", c_TextMostBytes) : Core::String();
+		const bool hasPriority = fields.Member("priority").IsValid();
+		Core::String priority = hasPriority ? StringOf(fields, "priority", 20) : Core::String();
+		if (hasPriority && !IsPriority(priority.View())) Refuse("priority must be none, low, medium, high or urgent");
+		const bool hasDue = fields.Member("due").IsValid();
+		Core::String due = hasDue ? StringOf(fields, "due", 20) : Core::String();
+		if (hasDue && !IsDate(due.View())) Refuse("due must be a date (2026-12-20) or empty");
+		const bool hasMode = fields.Member("mode").IsValid();
+		Core::String mode = hasMode ? StringOf(fields, "mode", 20) : Core::String();
+		if (hasMode && !IsMode(mode.View())) Refuse("mode must be agent, plan or ask");
+		const bool hasModel = fields.Member("model").IsValid();
+		Core::String model = hasModel ? StringOf(fields, "model", 200) : Core::String();
+		const bool hasEffort = fields.Member("effort").IsValid();
+		Core::String effort = hasEffort ? StringOf(fields, "effort", 20) : Core::String();
+		const bool hasLabels = fields.Member("labels").IsValid();
+		Core::Array<Core::String> labels = hasLabels ? Strings(ListOf(fields, "labels")) : Core::Array<Core::String>();
+		const bool hasAfter = fields.Member("after").IsValid();
+		Core::Array<Core::String> after = hasAfter ? AfterOf(ticket, ListOf(fields, "after")) : Core::Array<Core::String>();
+		const bool hasChecklist = fields.Member("checklist").IsValid();
+		Core::Array<ChecklistItem*> checklist = hasChecklist ? ChecklistOf(ticket, ListOf(fields, "checklist")) : Core::Array<ChecklistItem*>();
+		const bool hasLinks = fields.Member("links").IsValid();
+		Core::Array<TicketLink*> links = hasLinks ? LinksOf(ListOf(fields, "links")) : Core::Array<TicketLink*>();
+		if (hasTitle) ticket.m_Title = title;
+		if (hasDescription) ticket.m_Description = description;
+		if (hasPriority) ticket.m_Priority = priority;
+		if (hasDue) ticket.m_Due = due;
+		if (hasMode) ticket.m_Mode = mode;
+		if (hasModel) ticket.m_Model = model;
+		if (hasEffort) ticket.m_Effort = effort;
+		if (hasLabels) ticket.m_Labels = labels;
+		if (hasAfter) ticket.m_After = after;
+		if (hasChecklist) ticket.m_Checklist = checklist;
+		if (hasLinks) ticket.m_Links = links;
+	}
+}

@@ -1,0 +1,279 @@
+include "TaskMessage.ch"
+
+namespace TaskBoard
+{
+	static void Two(Core::StringBuilder& out, int64 value) {
+		if (value < 10) out.Append("0");
+		out.AppendInt(value);
+	}
+
+	// The civil date of a day number (Howard Hinnant's algorithm).
+	Core::String DateOf(int64 timeMs) {
+		const int64 days = timeMs / 86400000 + 719468;
+		const int64 era = days / 146097;
+		const int64 ofEra = days - era * 146097;
+		const int64 yearOfEra = (ofEra - ofEra / 1460 + ofEra / 36524 - ofEra / 146096) / 365;
+		const int64 ofYear = ofEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
+		const int64 shifted = (5 * ofYear + 2) / 153;
+		const int64 day = ofYear - (153 * shifted + 2) / 5 + 1;
+		const int64 month = shifted < 10 ? shifted + 3 : shifted - 9;
+		Core::StringBuilder out;
+		out.AppendInt(yearOfEra + era * 400 + (month <= 2 ? 1 : 0));
+		out.Append("-");
+		Two(out, month);
+		out.Append("-");
+		Two(out, day);
+		return out.ToString();
+	}
+
+	static void Size(Core::StringBuilder& out, int64 bytes) {
+		if (bytes >= 1048576) {
+			out.AppendInt(bytes / 1048576);
+			out.Append(" MB");
+			return;
+		}
+		out.AppendInt(Math::Max((int64)1, bytes / 1024));
+		out.Append(" KB");
+	}
+
+	static void JoinInto(Core::StringBuilder& out, const Core::Array<Core::String>& values) {
+		for (int64 i = 0; i < values.Count(); ++i) {
+			if (i) out.Append(", ");
+			out.Append(values[i].View());
+		}
+	}
+
+	// "urgent; due 2026-12-20; labels ui, menu" ("" for nothing).
+	static Core::String Facts(const Ticket& ticket) {
+		Core::StringBuilder out;
+		if (ticket.m_Priority != "none") {
+			out.Append("priority ");
+			out.Append(ticket.m_Priority.View());
+		}
+		if (!ticket.m_Due.IsEmpty()) {
+			out.Append(out.IsEmpty() ? "due " : "; due ");
+			out.Append(ticket.m_Due.View());
+		}
+		if (!ticket.m_Labels.IsEmpty()) {
+			out.Append(out.IsEmpty() ? "labels " : "; labels ");
+			JoinInto(out, ticket.m_Labels);
+		}
+		return out.ToString();
+	}
+
+	static void LinkLine(Core::StringBuilder& out, const TicketBoard& board, const TicketLink& link) {
+		out.Append("- ");
+		const Core::StringView kind = link.m_Kind.View();
+		if (kind == "board") out.Append("planning board ");
+		else if (kind == "task") out.Append("task ");
+		else if (kind == "url") out.Append("web page ");
+		else {
+			out.Append(kind);
+			out.Append(" ");
+		}
+		out.Append(link.m_Ref.View());
+		Ticket* other = kind == "task" ? board.Find(link.m_Ref.View()) : nullptr;
+		Core::StringView title = other ? other->m_Title.View() : link.m_Title.View();
+		if (!title.IsEmpty() && title != link.m_Ref.View()) {
+			out.Append(" \"");
+			out.Append(title);
+			out.Append("\"");
+		}
+		if (other) {
+			out.Append(" [");
+			out.Append(board.Shown(*other)->m_Title.View());
+			out.Append("]");
+		}
+		if (kind == "board") out.Append(" (look at it with board_view, read it with board_read)");
+		else if (kind == "task") out.Append(" (ticket_read)");
+		else if (kind == "chat") out.Append(" (chat_read)");
+		else if (kind == "url") out.Append(" (web_fetch)");
+		out.Append("\n");
+	}
+
+	static void FileLines(Core::StringBuilder& out, const Ticket& ticket) {
+		if (ticket.m_Files.IsEmpty()) return;
+		out.Append("\n## Files\n");
+		for (TicketFile* file : ticket.m_Files) {
+			out.Append("- ");
+			out.Append(file->m_Path.View());
+			out.Append(" (");
+			out.Append(file->m_Mime.View());
+			out.Append(", ");
+			Size(out, file->m_Bytes);
+			out.Append(")");
+			if (!file->m_Frames.IsEmpty()) {
+				out.Append(" - stills of it, in order: ");
+				JoinInto(out, file->m_Frames);
+			}
+			out.Append("\n");
+		}
+	}
+
+	Core::String TicketText(const TicketBoard& board, const Ticket& ticket) {
+		Core::StringBuilder out;
+		Core::String facts = Facts(ticket);
+		if (!facts.IsEmpty()) {
+			out.Append(facts.View());
+			out.Append("\n");
+		}
+		Core::Array<Core::String> waits = board.Waits(ticket);
+		if (!waits.IsEmpty()) {
+			out.Append("waits for ");
+			JoinInto(out, waits);
+			out.Append("\n");
+		}
+		if (!ticket.m_Description.IsEmpty()) {
+			if (!out.IsEmpty()) out.Append("\n");
+			out.Append(ticket.m_Description.View().Trimmed());
+			out.Append("\n");
+		}
+		if (!ticket.m_Checklist.IsEmpty()) {
+			out.Append("\n## Checklist\n");
+			for (ChecklistItem* item : ticket.m_Checklist) {
+				out.Append(item->m_Done ? "- [x] " : "- [ ] ");
+				out.Append(item->m_Id.View());
+				out.Append(": ");
+				out.Append(item->m_Text.View());
+				out.Append("\n");
+			}
+		}
+		if (!ticket.m_Links.IsEmpty()) {
+			out.Append("\n## Linked\n");
+			for (TicketLink* link : ticket.m_Links) LinkLine(out, board, *link);
+		}
+		FileLines(out, ticket);
+		if (!ticket.m_Comments.IsEmpty()) {
+			out.Append("\n## Comments\n");
+			for (Comment* comment : ticket.m_Comments) {
+				out.Append(comment->m_By == "ai" ? "- AI, " : "- owner, ");
+				out.Append(DateOf(comment->m_TimeMs).View());
+				out.Append(": ");
+				out.Append(comment->m_Text.View());
+				out.Append("\n");
+			}
+		}
+		if (!ticket.m_Runs.IsEmpty()) {
+			out.Append("\n## Worked on before\n");
+			for (TicketRun* run : ticket.m_Runs) {
+				out.Append("- chat ");
+				out.Append(run->m_ChatId.View());
+				out.Append(", ");
+				out.Append(run->m_Result.View());
+				out.Append(" ");
+				out.Append(DateOf(run->m_EndedMs).View());
+				if (!run->m_Summary.IsEmpty()) {
+					out.Append(": ");
+					out.Append(run->m_Summary.View());
+				}
+				out.Append("\n");
+			}
+		}
+		return out.ToString();
+	}
+
+	Core::String TaskMessage(const TicketBoard& board, const Ticket& ticket) {
+		Core::StringBuilder out;
+		out.Append("# ");
+		out.Append(ticket.m_Id.View());
+		out.Append(": ");
+		out.Append(ticket.m_Title.View());
+		out.Append("\n\n");
+		out.Append(TicketText(board, ticket).View());
+		out.Append("\n## How to work on it\n");
+		out.Append("The task board started this chat: it is yours to carry out, start to end, and the next task waits until this turn ends. ");
+		if (ticket.m_Mode == "agent") out.Append("Do all of it and check that it works; ask only what you cannot decide yourself. ");
+		else if (ticket.m_Mode == "plan") out.Append("Only plan it: change nothing, and end with the plan. ");
+		else out.Append("Only answer it: change nothing. ");
+		if (!ticket.m_Checklist.IsEmpty()) {
+			out.Append("Tick each checklist entry when it is done: ticket_update {\"id\": \"");
+			out.Append(ticket.m_Id.View());
+			out.Append("\", \"check\": [\"");
+			out.Append(ticket.m_Checklist[0]->m_Id.View());
+			out.Append("\"]}. ");
+		}
+		out.Append("Keep decisions worth remembering with ticket_comment, and put future work you notice on the board with ticket_create instead of doing it now. ");
+		out.Append("When your turn ends the task goes to review by itself; end with what the owner reads there: what you did, how you checked it, and what is left.\n");
+		return out.ToString();
+	}
+
+	Core::String ChangesMessage(const Ticket& ticket, Core::StringView text) {
+		Core::StringBuilder out;
+		out.Append("I looked at ");
+		out.Append(ticket.m_Id.View());
+		out.Append(" and ask for changes:\n\n");
+		out.Append(text);
+		out.Append("\n\nMake them and check that they work; end with what you changed. The task goes back to review when your turn ends.\n");
+		return out.ToString();
+	}
+
+	static void ListLine(Core::StringBuilder& out, const TicketBoard& board, const Ticket& ticket) {
+		out.Append("- ");
+		out.Append(ticket.m_Id.View());
+		out.Append(" ");
+		out.Append(ticket.m_Title.View());
+		Core::String facts = Facts(ticket);
+		int64 done = 0;
+		for (ChecklistItem* item : ticket.m_Checklist)
+			if (item->m_Done) done += 1;
+		Core::Array<Core::String> waits = board.Waits(ticket);
+		ActiveRun* run = board.RunOf(ticket.m_Id.View());
+		Core::StringBuilder more;
+		more.Append(facts.View());
+		if (!ticket.m_Checklist.IsEmpty()) {
+			if (!more.IsEmpty()) more.Append("; ");
+			more.Append("checklist ");
+			more.AppendInt(done);
+			more.Append("/");
+			more.AppendInt(ticket.m_Checklist.Count());
+		}
+		if (!waits.IsEmpty()) {
+			if (!more.IsEmpty()) more.Append("; ");
+			more.Append("waits for ");
+			JoinInto(more, waits);
+		}
+		if (run) {
+			if (!more.IsEmpty()) more.Append("; ");
+			more.Append(run->NeedsOwner() ? "needs the owner, chat " : "an AI works on it, chat ");
+			more.Append(run->m_ChatId.View());
+		}
+		if (!more.IsEmpty()) {
+			out.Append(" (");
+			out.Append(more.ToString().View());
+			out.Append(")");
+		}
+		out.Append("\n");
+	}
+
+	Core::String BoardText(const TicketBoard& board, Core::StringView column, bool archived) {
+		Core::StringBuilder out;
+		for (Column* each : board.m_Columns) {
+			if (!column.IsEmpty() && each->m_Id.View() != column && each->m_Title.View() != column) continue;
+			Core::Array<Ticket*> tickets;
+			if (each->m_Kind == ColumnKind::Ready)
+				for (QueueEntry* entry : board.m_Queue) tickets.Push(board.Find(entry->m_Id.View()));
+			else {
+				for (ActiveRun* run : board.m_Runs)
+					if (each->m_Kind == ColumnKind::Active) tickets.Push(board.Find(run->m_Id.View()));
+				for (Ticket* ticket : board.InColumn(each->m_Id.View()))
+					if (board.Shown(*ticket) == each && !tickets.Contains(ticket)) tickets.Push(ticket);
+			}
+			out.Append(out.IsEmpty() ? "## " : "\n## ");
+			out.Append(each->m_Title.View());
+			if (each->m_Id.View() != each->m_Title.View()) {
+				out.Append(" (column ");
+				out.Append(each->m_Id.View());
+				out.Append(")");
+			}
+			if (each->m_Kind == ColumnKind::Ready) out.Append(board.m_Paused ? " - queued for the AI, in this order; the queue is paused" : " - queued for the AI, in this order");
+			out.Append(tickets.IsEmpty() ? ": nothing\n" : "\n");
+			for (Ticket* ticket : tickets)
+				if (ticket) ListLine(out, board, *ticket);
+		}
+		if (!archived) return out.ToString();
+		out.Append("\n## Archived\n");
+		for (Ticket* ticket : board.m_Tickets)
+			if (ticket->m_Archived) ListLine(out, board, *ticket);
+		return out.ToString();
+	}
+}

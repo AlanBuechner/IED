@@ -1,0 +1,252 @@
+// The ied.taskboard/* protocol methods the task board's UI calls (docs/36 "Protocol"). Each changes the board inside the
+// host's lock, and answers once its files are written.
+
+include "TaskBoardService.ch"
+
+namespace TaskBoard
+{
+	alias ChangeHandler = func<Core::String(TaskBoardService* service, TicketBoard* board, const IED::Params& params)>;
+
+	static void Method(TaskBoardService* service, const char* name, IED::MethodHandler handler) {
+		Core::String problem;
+		Core::String full = Core::String("ied.taskboard/") + name;
+		if (!service->m_Context->Method(full.View(), handler, problem)) service->m_Context->Log((((Core::String("cannot answer ") + full.View()) + ": ") + problem.View()).View());
+	}
+
+	// A method whose `handler` runs inside the host's lock.
+	static void Change(TaskBoardService* service, const char* name, ChangeHandler handler) {
+		Method(service, name, [service, handler](const IED::Request& request) -> Core::String {
+			TicketBoard* board = nullptr;
+			Core::String answer;
+			{
+				IED::HostLock guard(*service->m_Context);
+				board = service->BoardOf(request.m_Params.Str("wsId").View());
+				answer = handler(service, board, request.m_Params);
+			}
+			service->Save(board);
+			return answer;
+		});
+	}
+
+	static Core::String Done() { return Core::String("{}"); }
+
+	static Core::String IdAnswer(const char* key, Core::StringView id) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field(key, id);
+		json.EndObject();
+		return json.ToString();
+	}
+
+	static Core::String TrashAnswer(const Core::Array<Core::String>& trash) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("trash"));
+		json.BeginArray();
+		for (const Core::String& entry : trash) json.String(entry.View());
+		json.EndArray();
+		json.EndObject();
+		return json.ToString();
+	}
+
+	static Ticket* Named(TaskBoardService* service, TicketBoard* board, const IED::Params& params) { return service->TicketOf(board, params.Str("id").View()); }
+
+	static Core::String CreateMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		return IdAnswer("id", service->Create(board, params.Field("set"), params.Str("column", Core::StringView("")).View())->m_Id.View());
+	}
+
+	static Core::String UpdateMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		Ticket* ticket = Named(service, board, params);
+		SetFields(*ticket, params.Field("set"));
+		service->Changed(board, ticket);
+		service->ShowQueue(board);   // `after` says what waits
+		service->Poke();
+		return WholeAnswer(board, *ticket);
+	}
+
+	// One checklist entry ticked or not, so two who tick at once do not undo each other.
+	static Core::String CheckMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		Ticket* ticket = Named(service, board, params);
+		ChecklistItem* item = ticket->FindItem(params.Str("item").View());
+		if (!item) throw IED::RpcError(IED::ErrorCode::NotFound, "the checklist has no such entry any more");
+		item->m_Done = params.Bool("done", true);
+		service->Changed(board, ticket);
+		return Done();
+	}
+
+	static Core::String MoveMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		service->Move(board, Named(service, board, params), params.Str("column").View(), params.Str("before", Core::StringView("")).View());
+		return Done();
+	}
+
+	static Core::String CommentMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		return IdAnswer("commentId", service->AddComment(board, Named(service, board, params), params.Str("text").View(), Core::StringView("owner"), Core::StringView(""))->m_Id.View());
+	}
+
+	static Core::String UncommentMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		Ticket* ticket = Named(service, board, params);
+		Core::String id = params.Str("commentId");
+		for (int64 i = ticket->m_Comments.Count() - 1; i >= 0; --i)
+			if (ticket->m_Comments[i]->m_Id == id) ticket->m_Comments.RemoveAt(i);
+		service->Changed(board, ticket);
+		return Done();
+	}
+
+	static Core::String ArchiveMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		Ticket* ticket = Named(service, board, params);
+		const bool archived = params.Bool("archived", true);
+		if (archived && board->RunOf(ticket->m_Id.View())) throw IED::RpcError(IED::ErrorCode::Conflict, (ticket->m_Id + " is being worked on: stop it first").View());
+		ticket->m_Archived = archived;
+		service->Changed(board, ticket);
+		if (archived && board->Dequeue(ticket->m_Id.View())) service->QueueChanged(board);
+		return Done();
+	}
+
+	static Core::String ArchiveDoneMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		int64 count = 0;
+		for (Ticket* ticket : board->InColumn(board->ColumnOf(ColumnKind::Done)->m_Id.View())) {
+			if (board->RunOf(ticket->m_Id.View()) || board->QueueIndex(ticket->m_Id.View()) >= 0) continue;
+			ticket->m_Archived = true;
+			service->Changed(board, ticket);
+			count += 1;
+		}
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.IntField("archived", count);
+		json.EndObject();
+		return json.ToString();
+	}
+
+	static Core::String ColumnsMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		board->m_Columns = ColumnsFrom(params.Field("columns"));
+		service->ColumnsChanged(board);
+		// The tasks of a column that is gone are in the first one now, and their files say so.
+		for (Ticket* ticket : board->m_Tickets) {
+			Column* resting = board->Resting(*ticket);
+			if (resting->m_Id == ticket->m_Column) continue;
+			ticket->m_Column = resting->m_Id;
+			service->Changed(board, ticket);
+		}
+		service->ShowQueue(board);
+		return Done();
+	}
+
+	// --- The queue -------------------------------------------------------------------------------------------------------
+
+	static Core::String QueueMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		board->m_Paused = params.Bool("paused", false);
+		board->m_RetryNs = 0;
+		service->QueueChanged(board);
+		return Done();
+	}
+
+	static Core::String Front(TicketBoard* board) { return board->m_Queue.IsEmpty() ? Core::String() : board->m_Queue[0]->m_Id; }
+
+	static Core::String RunMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		Ticket* ticket = Named(service, board, params);
+		service->Enqueue(board, ticket, Front(board).View());
+		board->m_Queue[board->QueueIndex(ticket->m_Id.View())]->m_Now = true;
+		board->m_RetryNs = 0;
+		service->QueueChanged(board);
+		return Done();
+	}
+
+	// The last chat that worked on the task; "" for none.
+	static Core::String LastChat(const Ticket& ticket) { return ticket.m_Runs.IsEmpty() ? Core::String() : ticket.m_Runs.Back()->m_ChatId; }
+
+	// Changes asked for in Review: kept as a comment, and the task is first in the queue again, for the same chat.
+	static Core::String ChangesMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
+		Ticket* ticket = Named(service, board, params);
+		if (board->RunOf(ticket->m_Id.View())) throw IED::RpcError(IED::ErrorCode::Conflict, (ticket->m_Id + " is being worked on: write in its chat").View());
+		Core::String text = params.Str("text");
+		service->AddComment(board, ticket, text.View(), Core::StringView("owner"), Core::StringView(""));
+		service->Enqueue(board, ticket, Front(board).View());
+		QueueEntry* entry = board->m_Queue[board->QueueIndex(ticket->m_Id.View())];
+		entry->m_ChatId = LastChat(*ticket);
+		entry->m_Text = Core::String(text.View().Trimmed());
+		service->QueueChanged(board);
+		return Done();
+	}
+
+	static Core::String ChatArgs(Core::StringView chatId, Core::StringView text) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("chatId", chatId);
+		if (!text.IsEmpty()) json.Field("text", text);
+		json.EndObject();
+		return json.ToString();
+	}
+
+	// Stops the task's chat, or takes the task out of the queue: back to its column either way.
+	static Core::String StopMethod(TaskBoardService* service, const IED::Params& params) {
+		TicketBoard* board = nullptr;
+		Core::String chatId;
+		{
+			IED::HostLock guard(*service->m_Context);
+			board = service->BoardOf(params.Str("wsId").View());
+			Ticket* ticket = Named(service, board, params);
+			ActiveRun* run = board->RunOf(ticket->m_Id.View());
+			if (run) {
+				chatId = run->m_ChatId;
+				service->EndRun(board, run, "stopped", Core::StringView(""), Core::StringView(""));
+				service->Changed(board, ticket);
+			}
+			else if (board->Dequeue(ticket->m_Id.View())) service->QueueChanged(board);
+		}
+		service->Save(board);
+		if (!chatId.IsEmpty()) IED::CallBinding(Core::StringView("chat.stopTurn"), ChatArgs(chatId.View(), Core::StringView("")).View());
+		return Done();
+	}
+
+	// A task that needs the owner goes on: their words, or "Continue.", in its chat.
+	static Core::String ContinueMethod(TaskBoardService* service, const IED::Params& params) {
+		Core::String id = params.Str("id");
+		Core::String text = Core::String(params.Str("text", Core::StringView("")).View().Trimmed());
+		if (text.IsEmpty()) text = Core::String("Continue.");
+		Core::String chatId;
+		{
+			IED::HostLock guard(*service->m_Context);
+			ActiveRun* run = service->BoardOf(params.Str("wsId").View())->RunOf(id.View());
+			if (!run || run->m_ChatId.IsEmpty()) throw IED::RpcError(IED::ErrorCode::Conflict, (id + " is not being worked on").View());
+			chatId = run->m_ChatId;
+		}
+		IED::Result sent = IED::CallBinding(Core::StringView("chat.message"), ChatArgs(chatId.View(), text.View()).View());
+		if (!sent.Ok()) throw IED::RpcError(IED::ErrorCode::Unavailable, sent.m_Error.View());
+		IED::HostLock guard(*service->m_Context);
+		TicketBoard* board = service->BoardOf(params.Str("wsId").View());
+		ActiveRun* run = board->RunOf(id.View());
+		if (run && run->m_ChatId == chatId) {
+			run->m_State = Core::String("running");
+			run->m_Detail = Core::String();
+			service->ShowQueue(board);
+		}
+		service->Poke();
+		return Done();
+	}
+
+	void RegisterMethods(TaskBoardService* service) {
+		Method(service, "read", [service](const IED::Request& request) -> Core::String {
+			IED::HostLock guard(*service->m_Context);
+			TicketBoard* board = service->BoardOf(request.m_Params.Str("wsId").View());
+			return WholeAnswer(board, *service->TicketOf(board, request.m_Params.Str("id").View()));
+		});
+		Change(service, "create", CreateMethod);
+		Change(service, "update", UpdateMethod);
+		Change(service, "check", CheckMethod);
+		Change(service, "move", MoveMethod);
+		Change(service, "comment", CommentMethod);
+		Change(service, "uncomment", UncommentMethod);
+		Change(service, "archive", ArchiveMethod);
+		Change(service, "archiveDone", ArchiveDoneMethod);
+		Change(service, "columns", ColumnsMethod);
+		Change(service, "queue", QueueMethod);
+		Change(service, "run", RunMethod);
+		Change(service, "changes", ChangesMethod);
+		Method(service, "stop", [service](const IED::Request& request) -> Core::String { return StopMethod(service, request.m_Params); });
+		Method(service, "continue", [service](const IED::Request& request) -> Core::String { return ContinueMethod(service, request.m_Params); });
+		Method(service, "delete", [service](const IED::Request& request) -> Core::String { return TrashAnswer(service->Delete(request.m_Params.Str("wsId").View(), request.m_Params.Str("id").View())); });
+		Method(service, "attach", [service](const IED::Request& request) -> Core::String { return service->Attach(request.m_Params); });
+		Method(service, "detach", [service](const IED::Request& request) -> Core::String { return TrashAnswer(service->Detach(request.m_Params.Str("wsId").View(), request.m_Params.Str("id").View(), request.m_Params.Str("fileId").View())); });
+		Method(service, "page", [service](const IED::Request& request) -> Core::String { return service->Page(request.m_Params); });
+	}
+}

@@ -1,0 +1,197 @@
+// A task's files and the scratch pad's pictures (docs/36 "Files"): an upload comes in parts - each a blob of the server's,
+// a video is larger than one - gathered in .ied/local/taskboard/uploads, and the whole moves into .ied/tasks/files/<task>,
+// or stays on this machine when it is larger than taskboard.attachments.committedMaxMB.
+
+include "TaskBoardService.ch"
+include "api/Blobs.ch"
+
+namespace TaskBoard
+{
+	static bool IsUploadName(Core::StringView upload) {
+		if (upload.ByteLength() < 6 || upload.ByteLength() > 64) return false;
+		for (int64 i = 0; i < upload.ByteLength(); ++i) {
+			const int32 c = upload.ByteAt(i);
+			if (!((c >= (int32)'a' && c <= (int32)'z') || (c >= (int32)'0' && c <= (int32)'9') || c == (int32)'-')) return false;
+		}
+		return true;
+	}
+
+	static Core::String MimeOf(Core::StringView mime) {
+		if (mime.IsEmpty() || mime.ByteLength() > 100 || mime.IndexOf('/', 0) < 0) return Core::String("application/octet-stream");
+		for (int64 i = 0; i < mime.ByteLength(); ++i)
+			if (mime.ByteAt(i) <= 32 || mime.ByteAt(i) > 126) return Core::String("application/octet-stream");
+		return Core::String(mime);
+	}
+
+	// `folder`/`name`, or with " (2)", " (3)" before its extension when that is taken.
+	static Core::String FreePath(const IED::Workspace& ws, Core::StringView folder, Core::StringView name) {
+		int64 dot = name.ByteLength();
+		for (int64 i = name.ByteLength() - 1; i > 0; --i) {
+			if (name.ByteAt(i) != (int32)'.') continue;
+			dot = i;
+			break;
+		}
+		for (int64 number = 1;; ++number) {
+			Core::StringBuilder path;
+			path.Append(folder);
+			path.Append("/");
+			path.Append(name.Substring(0, dot));
+			if (number > 1) {
+				path.Append(" (");
+				path.AppendInt(number);
+				path.Append(")");
+			}
+			path.Append(name.Substring(dot, name.ByteLength() - dot));
+			if (!FS::FileExists(IED::WorkspaceFile(ws, path.ToString().View()).CStr())) return path.ToString();
+		}
+	}
+
+	// Moves a file, to another drive too.
+	static bool MoveFile(Core::StringView from, Core::StringView to) {
+		Core::String source = Core::String(from);
+		Core::String target = Core::String(to);
+		if (FS::Rename(source.CStr(), target.CStr())) return true;
+		if (!FS::CopyFile(source.CStr(), target.CStr())) return false;
+		FS::RemoveFile(source.CStr());
+		return true;
+	}
+
+	static Core::String BytesAnswer(int64 bytes) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.IntField("bytes", bytes);
+		json.EndObject();
+		return json.ToString();
+	}
+
+	Core::String TaskBoardService::Attach(const IED::Params& params) {
+		IED::Workspace ws = WorkspaceOrThrow(params.Str("wsId").View());
+		Core::String upload = params.Str("upload");
+		if (!IsUploadName(upload.View())) throw IED::RpcError(IED::ErrorCode::BadRequest, "upload must be 6 to 64 of a-z, 0-9 and -");
+		const bool scratch = params.Bool("scratch", false);
+		Core::String id = scratch ? Core::String("scratch") : params.Str("id");
+		if (!scratch) {
+			IED::HostLock guard(*m_Context);
+			TicketOf(BoardOf(ws.m_Id.View()), id.View());
+		}
+		Core::String contentType;
+		Core::Array<uint8> bytes;
+		Core::String problem;
+		if (!IED::ReadBlob(params.Str("blobId").View(), contentType, bytes, problem)) throw IED::RpcError(IED::ErrorCode::NotFound, problem.View());
+		Core::String part = IED::WorkspaceFile(ws, (((Core::String(c_LocalFolder) + "uploads/") + upload.View()) + ".part").View());
+		FS::MakeDirectories(FS::Path(part.View()).Parent().CStr());
+		const int64 had = Math::Max((int64)0, FS::FileSize(part.CStr()));
+		if (params.Int("offset", 0) != had) {
+			FS::RemoveFile(part.CStr());
+			throw IED::RpcError(IED::ErrorCode::Conflict, "the upload was interrupted: start it again");
+		}
+		{
+			FS::File file = FS::File(part.CStr(), "ab");
+			if (!file.IsOpen() || (bytes.Count() > 0 && file.Write((const void*)bytes.Data(), bytes.Count()) != bytes.Count())) throw IED::RpcError(IED::ErrorCode::Unavailable, "cannot write the file: is the disk full?");
+		}
+		const int64 total = had + bytes.Count();
+		if (!params.Bool("done", true)) return BytesAnswer(total);
+		Core::String name = FileNameOf(params.Str("name").View(), Core::StringView("file"));
+		const int64 most = Math::Max((int64)0, Number(Core::StringView("taskboard.attachments.committedMaxMB"), ws.m_Id.View(), 10)) * 1024 * 1024;
+		Core::StringBuilder folder;
+		if (total > most) folder.Append(c_LocalFolder);
+		else folder.Append(c_Folder);
+		if (scratch && total <= most) folder.Append("scratch/files");
+		else {
+			folder.Append("files/");
+			folder.Append(id.View());
+		}
+		FS::MakeDirectories(IED::WorkspaceFile(ws, folder.ToString().View()).CStr());
+		Core::String path = FreePath(ws, folder.ToString().View(), name.View());
+		if (!MoveFile(part.View(), IED::WorkspaceFile(ws, path.View()).View())) throw IED::RpcError(IED::ErrorCode::Unavailable, (Core::String("cannot write ") + path.View()).View());
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("path", path.View());
+		json.IntField("bytes", total);
+		json.BoolField("local", total > most);
+		if (scratch) {
+			json.EndObject();
+			return json.ToString();
+		}
+		TicketBoard* board = nullptr;
+		{
+			IED::HostLock guard(*m_Context);
+			board = BoardOf(ws.m_Id.View());
+			Ticket* ticket = TicketOf(board, id.View());
+			Core::String frameOf = params.Str("frameOf", Core::StringView(""));
+			if (frameOf.IsEmpty()) {
+				TicketFile* file = new TicketFile();
+				file->m_Id = ticket->NextId("f");
+				file->m_Name = name;
+				file->m_Path = path;
+				file->m_Mime = MimeOf(params.Str("mime", contentType.View()).View());
+				file->m_Bytes = total;
+				ticket->m_Files.Push(file);
+				json.Field("fileId", file->m_Id.View());
+			}
+			else {
+				TicketFile* video = ticket->FindFile(frameOf.View());
+				if (!video) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("no file ") + frameOf.View()).View());
+				video->m_Frames.Push(path);
+				json.Field("fileId", video->m_Id.View());
+			}
+			Changed(board, ticket);
+		}
+		Save(board);
+		json.EndObject();
+		return json.ToString();
+	}
+
+	Core::Array<Core::String> TaskBoardService::Detach(Core::StringView wsId, Core::StringView id, Core::StringView fileId) {
+		IED::Workspace ws = WorkspaceOrThrow(wsId);
+		Core::Array<Core::String> paths;
+		TicketBoard* board = nullptr;
+		{
+			IED::HostLock guard(*m_Context);
+			board = BoardOf(wsId);
+			Ticket* ticket = TicketOf(board, id);
+			TicketFile* file = ticket->FindFile(fileId);
+			if (!file) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("no file ") + fileId).View());
+			paths = file->m_Frames;
+			paths.Push(file->m_Path);
+			for (int64 i = ticket->m_Files.Count() - 1; i >= 0; --i)
+				if (ticket->m_Files[i] == file) ticket->m_Files.RemoveAt(i);
+			Changed(board, ticket);
+		}
+		Save(board);
+		Core::Array<Core::String> trash;
+		for (const Core::String& path : paths) {
+			if (!FS::FileExists(IED::WorkspaceFile(ws, path.View()).CStr())) continue;
+			Core::String entry;
+			Core::String problem;
+			if (IED::MoveToTrash(wsId, path.View(), entry, problem)) trash.Push(entry);
+			else m_Context->Log((((Core::String("cannot delete ") + path.View()) + ": ") + problem.View()).View());
+		}
+		return trash;
+	}
+
+	// --- The scratch pad -------------------------------------------------------------------------------------------------
+
+	Core::String TaskBoardService::Page(const IED::Params& params) {
+		IED::Workspace ws = WorkspaceOrThrow(params.Str("wsId").View());
+		Core::String name = Core::String(params.Str("name").View().Trimmed());
+		if (name.IsEmpty() || name.ByteLength() > 80 || FileNameOf(name.View(), Core::StringView("")) != name) throw IED::RpcError(IED::ErrorCode::BadRequest, "a page's name is 1 to 80 characters, without / \\ : * ? \" < > |");
+		Core::String path = ((Core::String(c_Folder) + "scratch/") + name.View()) + ".md";
+		Core::String problem;
+		const bool there = FS::FileExists(IED::WorkspaceFile(ws, path.View()).CStr());
+		if (!there && !IED::WriteFile(ws, path.View(), Core::StringView(""), problem)) throw IED::RpcError(IED::ErrorCode::Unavailable, (((Core::String("cannot write ") + path.View()) + ": ") + problem.View()).View());
+		Core::Array<Core::String> pages = PagesOf(ws);
+		{
+			IED::HostLock guard(*m_Context);
+			TicketBoard* board = BoardOf(ws.m_Id.View());
+			board->m_Pages = pages;
+			PagesChanged(board);
+		}
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("path", path.View());
+		json.BoolField("made", !there);
+		json.EndObject();
+		return json.ToString();
+	}
+}

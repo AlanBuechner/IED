@@ -1,0 +1,122 @@
+// The task board (docs/36): tasks on a board with files, links and comments, a queue that has the AI carry out the ones
+// marked ready, in order and each on its own model, and a scratch pad for planning. The tasks are files under .ied/tasks;
+// the server owns the board and the queue.
+{
+	"manifestVersion": 1,
+	"id": "ied.taskboard",
+	"name": "Task Board",
+	"version": "0.1.0",
+	"description": "A board of tasks with images, videos, files and links, a queue that runs the ready ones with the AI, and a scratch pad for planning.",
+	"publisher": "IED",
+	"ied": { "api": "^1" },
+	"runtime": { "kind": "builtin", "entry": "TaskBoard::Activate", "ui": "ui/index.js" },
+	"activation": ["onWorkspaceOpen"],
+	"permissions": ["fs.read", "fs.write", "ai.tools"],
+	"contributes": {
+		"settings": { "schema": "settings.schema.json", "page": "Task Board" },
+		"aiUses": [
+			{ "id": "task", "title": "Task board", "description": "The tasks the queue runs, when a task names no model of its own.", "model": "taskboard.ai.model", "effort": "taskboard.ai.effort" }
+		],
+		"skills": ["skills"],
+		"bindings": {
+			"provides": [
+				{ "name": "taskboard.query", "version": "1", "kind": "function", "description": "A ticket_* tool's answer: {wsId, tool: list|read|create|update|comment|ready, args, chatId?} -> {text}." }
+			],
+			"consumes": [
+				{ "name": "taskboard.query", "version": "1" },
+				{ "name": "chat.state", "version": "1.0.0", "optional": true },
+				{ "name": "chat.start", "version": "1.0.0", "optional": true },
+				{ "name": "chat.message", "version": "1.0.0", "optional": true },
+				{ "name": "chat.stopTurn", "version": "1.0.0", "optional": true },
+				{ "name": "chat.modelMenu", "version": "1", "optional": true },
+				{ "name": "chat.modelLabel", "version": "1", "optional": true }
+			]
+		},
+		"activities": [
+			{ "id": "ied.taskboard", "title": "Tasks", "icon": "$(project)", "order": 36, "documents": ["tasks", "task", "scratch", "chat"], "emptyWell": ["ied.taskboard.show", "ied.taskboard.new", "ied.taskboard.scratch"], "newTab": "ied.taskboard.show" }
+		],
+		"toolWindows": [
+			{ "id": "ied.taskboard.list", "title": "Tasks", "icon": "$(project)", "view": "TaskList", "defaultDock": "left", "activity": "ied.taskboard", "phoneNav": false }
+		],
+		"commands": [
+			{ "id": "ied.taskboard.show", "title": "Task Board", "category": "View", "icon": "$(project)" },
+			{ "id": "ied.taskboard.new", "title": "New Task...", "category": "Tasks", "icon": "$(add)" },
+			{ "id": "ied.taskboard.newAbout", "title": "New Task About This...", "category": "Tasks", "icon": "$(project)" },
+			{ "id": "ied.taskboard.open", "title": "Open Task", "category": "Tasks" },
+			{ "id": "ied.taskboard.scratch", "title": "Scratch Pad", "category": "Tasks", "icon": "$(notebook)" },
+			{ "id": "ied.taskboard.pause", "title": "Pause or Resume the Task Queue", "category": "Tasks", "icon": "$(debug-pause)" }
+		],
+		"keybindings": [
+			{ "command": "ied.taskboard.new", "key": "ctrl+alt+k" }
+		],
+		"menus": {
+			"menubar/view": [
+				{ "command": "ied.taskboard.show", "group": "2_windows" }
+			],
+			"explorer/context": [
+				{ "command": "ied.taskboard.newAbout", "group": "8_tasks", "when": "explorerItemKind == 'file' || explorerItemKind == 'folder' || explorerItemKind == 'project'" }
+			],
+			"tab/context": [
+				{ "command": "ied.taskboard.newAbout", "group": "8_tasks", "when": "tabKind == 'doc' || tabKind == 'board' || tabKind == 'chat'" }
+			]
+		},
+		"statusBarItems": [
+			{ "id": "ied.taskboard.status", "alignment": "left", "priority": 35, "view": "TaskStatus", "command": "ied.taskboard.show" }
+		],
+		"systemMessageSections": [
+			{ "id": "taskboard", "maxTokens": 200, "text": "The owner's task board (Tasks activity) holds the work planned for this workspace as tasks T-1, T-2, ... - not your own task list (tasks_set). ticket_list shows it, ticket_read a task. When the owner speaks of a task, ticket or T-<n>, or asks to note work for later, use the ticket_* tools; read the task-board skill before writing tasks. Put work you notice but were not asked to do on the board with ticket_create (it goes to the Backlog) and say so. The owner decides what is ready to run." }
+		],
+		"toolCalls": [
+			{
+				"name": "ticket_list",
+				"description": "The task board: every column's tasks in order, a line each (id, title, priority, due date, labels, checklist progress, what it waits for, whether an AI works on it). Narrow it to one column by id or title; archived: true lists the archived ones too.",
+				"class": "read",
+				"group": "taskboard",
+				"parallelSafe": true,
+				"inputSchema": { "type": "object", "properties": { "column": { "type": "string" }, "archived": { "type": "boolean" } }, "additionalProperties": false },
+				"function": "TaskBoard::TicketListTool"
+			},
+			{
+				"name": "ticket_read",
+				"description": "A whole task of the task board: its column, description, checklist (k1, k2, ...), links (planning boards, files, chats, tasks, web pages), files with their paths (look at an image with image_view), comments, and what earlier runs of it came to.",
+				"class": "read",
+				"group": "taskboard",
+				"parallelSafe": true,
+				"inputSchema": { "type": "object", "properties": { "id": { "type": "string", "description": "T-12" } }, "required": ["id"], "additionalProperties": false },
+				"function": "TaskBoard::TicketReadTool"
+			},
+			{
+				"name": "ticket_create",
+				"description": "Makes a task on the task board, in the Backlog (or another column for planned work). Write the title as what will be true when it is done, and the description so that a model that sees only the task can carry it out: what to change, where, why, and how to tell it works. checklist is the steps that can be checked off, links what it is about: [{\"kind\": \"board\", \"ref\": \"design/menus.iedboard\"}, {\"kind\": \"file\", \"ref\": \"src/ui/Menu.cf\"}]; after names tasks that must be finished first.",
+				"class": "write",
+				"group": "taskboard",
+				"inputSchema": { "type": "object", "properties": { "title": { "type": "string" }, "description": { "type": "string", "description": "Markdown." }, "column": { "type": "string", "description": "Its id: backlog (the default), todo." }, "priority": { "enum": ["none", "low", "medium", "high", "urgent"] }, "labels": { "type": "array", "items": { "type": "string" } }, "due": { "type": "string", "description": "2026-12-20" }, "checklist": { "type": "array", "items": { "type": "string" } }, "after": { "type": "array", "items": { "type": "string" } }, "links": { "type": "array", "items": { "type": "object", "properties": { "kind": { "enum": ["board", "file", "folder", "chat", "task", "url"] }, "ref": { "type": "string" }, "title": { "type": "string" } }, "required": ["kind", "ref"], "additionalProperties": false } } }, "required": ["title"], "additionalProperties": false },
+				"function": "TaskBoard::TicketCreateTool"
+			},
+			{
+				"name": "ticket_update",
+				"description": "Changes a task of the task board: the fields given replace the task's (labels and after whole); check and uncheck tick checklist entries by id, add_checklist adds entries, add_links links; column moves it. While you work on a task from the queue, tick its entries as you finish them and do not move it.",
+				"class": "write",
+				"group": "taskboard",
+				"inputSchema": { "type": "object", "properties": { "id": { "type": "string", "description": "T-12" }, "title": { "type": "string" }, "description": { "type": "string" }, "column": { "type": "string" }, "priority": { "enum": ["none", "low", "medium", "high", "urgent"] }, "labels": { "type": "array", "items": { "type": "string" } }, "due": { "type": "string" }, "after": { "type": "array", "items": { "type": "string" } }, "check": { "type": "array", "items": { "type": "string" } }, "uncheck": { "type": "array", "items": { "type": "string" } }, "add_checklist": { "type": "array", "items": { "type": "string" } }, "add_links": { "type": "array", "items": { "type": "object", "properties": { "kind": { "enum": ["board", "file", "folder", "chat", "task", "url"] }, "ref": { "type": "string" }, "title": { "type": "string" } }, "required": ["kind", "ref"], "additionalProperties": false } } }, "required": ["id"], "additionalProperties": false },
+				"function": "TaskBoard::TicketUpdateTool"
+			},
+			{
+				"name": "ticket_comment",
+				"description": "Adds a comment to a task of the task board: a decision and why, what was found, what is left. The owner reads it on the task.",
+				"class": "write",
+				"group": "taskboard",
+				"inputSchema": { "type": "object", "properties": { "id": { "type": "string", "description": "T-12" }, "text": { "type": "string", "description": "Markdown." } }, "required": ["id", "text"], "additionalProperties": false },
+				"function": "TaskBoard::TicketCommentTool"
+			},
+			{
+				"name": "ticket_ready",
+				"description": "Marks a task ready: the queue has an AI carry it out when the tasks before it are done. Only when the owner allows it (taskboard.ai.mayQueue) and asked for it.",
+				"class": "write",
+				"group": "taskboard",
+				"inputSchema": { "type": "object", "properties": { "id": { "type": "string", "description": "T-12" } }, "required": ["id"], "additionalProperties": false },
+				"function": "TaskBoard::TicketReadyTool"
+			}
+		]
+	}
+}

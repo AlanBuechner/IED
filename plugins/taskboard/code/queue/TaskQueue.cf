@@ -1,0 +1,314 @@
+// The queue (docs/36 "The queue"): one thread that, for each workspace, follows the chats of the tasks being worked on
+// and starts the next task when there is room. It asks the chat plugin through its bindings (chat.state, chat.start,
+// chat.message), so never inside a lock.
+
+include "TaskBoardService.ch"
+include "queue/TaskQueue.ch"
+
+namespace TaskBoard
+{
+	const int64 c_LookNs = 2000000000;          // how often the chats being followed are asked
+	const int64 c_IdleNs = 30000000000;         // with nothing queued or running
+	const int64 c_CutOffMs = 30000;             // how long a chat a restart cut off has to go on by itself
+	const int64 c_RetryAfterNs = 30000000000;   // before a task that could not start is tried again
+
+	ChatLook ReadLook(const Serialization::DomNode& state) {
+		ChatLook look;
+		Core::StringView name = state.Member("state").AsView();
+		Core::StringView stop = state.Member("stop").AsView();
+		Core::StringView reason = state.Member("reason").AsView();
+		if (state.Member("deleted").AsBool()) look.m_Progress = Progress::Gone;
+		else if (name == "awaiting_approval" || name == "awaiting_answer") {
+			look.m_Progress = Progress::Needs;
+			look.m_Detail = Core::String(name == "awaiting_approval" ? "approval" : "answer");
+		}
+		else if (name == "running" || state.Member("running").AsBool()) look.m_Progress = Progress::Running;
+		else if (name == "suspended") {
+			look.m_Progress = Progress::Waiting;
+			look.m_Detail = Core::String(reason);
+		}
+		else if (name == "paused") {
+			look.m_Progress = reason == "interrupted" ? Progress::CutOff : Progress::Needs;
+			look.m_Detail = Core::String(reason);
+		}
+		else if (state.Member("background").AsInt() > 0 || state.Member("queued").AsInt() > 0) look.m_Progress = Progress::Waiting;
+		else if (stop == "finished") look.m_Progress = Progress::Finished;
+		else if (stop == "interrupted") look.m_Progress = Progress::CutOff;
+		else {
+			look.m_Progress = Progress::Needs;
+			look.m_Detail = Core::String(stop == "user_cancelled" ? Core::StringView("stopped") : stop.IsEmpty() ? Core::StringView("empty") : stop);
+		}
+		return look;
+	}
+
+	// The fields a call of chat.state takes.
+	static Core::String StateArgs(Core::StringView chatId, bool answer) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("chatId", chatId);
+		if (answer) json.BoolField("answer", true);
+		json.EndObject();
+		return json.ToString();
+	}
+
+	static ChatLook Look(Core::StringView chatId) {
+		IED::Result state = IED::CallBinding(Core::StringView("chat.state"), StateArgs(chatId, false).View());
+		ChatLook look;
+		if (!state.Ok()) {
+			// Its workspace's chats may not be read yet.
+			look.m_Progress = Progress::CutOff;
+			look.m_Detail = Core::String("gone");
+			return look;
+		}
+		Serialization::DomDoc doc;
+		look = ReadLook(Serialization::ReadJson(state.m_Json.View(), doc).root);
+		if (look.m_Progress != Progress::Finished) return look;
+		IED::Result answer = IED::CallBinding(Core::StringView("chat.state"), StateArgs(chatId, true).View());
+		if (!answer.Ok()) return look;
+		Serialization::DomDoc whole;
+		Serialization::DomNode root = Serialization::ReadJson(answer.m_Json.View(), whole).root;
+		look.m_Model = Core::String(root.Member("model").AsView());
+		look.m_Answer = Core::String(root.Member("answer").AsView());
+		return look;
+	}
+
+	static bool Show(ActiveRun* run, const char* state, Core::StringView detail) {
+		if (run->m_State == state && run->m_Detail.View() == detail) return false;
+		run->m_State = Core::String(state);
+		run->m_Detail = Core::String(detail);
+		return true;
+	}
+
+	// A run that came to nothing: its task is first in the queue again.
+	static void BackToFront(TicketBoard* board, ActiveRun* run) {
+		for (int64 i = board->m_Runs.Count() - 1; i >= 0; --i)
+			if (board->m_Runs[i] == run) board->m_Runs.RemoveAt(i);
+		QueueEntry* entry = new QueueEntry();
+		entry->m_Id = run->m_Id;
+		board->Enqueue(entry, board->m_Queue.IsEmpty() ? Core::StringView("") : board->m_Queue[0]->m_Id.View());
+	}
+
+	bool ApplyLook(TaskBoardService* service, TicketBoard* board, ActiveRun* run, const ChatLook& look, int64 nowMs, bool review) {
+		// The server stopped before the chat's first turn was kept: nothing was done, so the task starts again.
+		if (look.m_Progress == Progress::Needs && look.m_Detail == "empty" && run->m_Loaded) {
+			BackToFront(board, run);
+			service->QueueChanged(board);
+			return true;
+		}
+		if (look.m_Progress != Progress::CutOff) {
+			run->m_CutOffMs = 0;
+			run->m_Loaded = false;
+		}
+		if (look.m_Progress == Progress::Running) return Show(run, "running", Core::StringView(""));
+		if (look.m_Progress == Progress::Waiting) return Show(run, "waiting", look.m_Detail.View());
+		if (look.m_Progress == Progress::Needs) return Show(run, "needs", look.m_Detail == "empty" ? Core::StringView("stopped") : look.m_Detail.View());
+		if (look.m_Progress == Progress::CutOff) {
+			if (run->m_CutOffMs == 0) run->m_CutOffMs = nowMs;
+			if (nowMs - run->m_CutOffMs < c_CutOffMs) return false;
+			if (look.m_Detail != "gone") return Show(run, "needs", Core::StringView("interrupted"));
+			// Nor was the chat kept.
+			BackToFront(board, run);
+			service->QueueChanged(board);
+			return true;
+		}
+		if (look.m_Progress == Progress::Gone) {
+			service->EndRun(board, run, "gone", Core::StringView(""), Core::StringView(""));
+			return true;
+		}
+		Ticket* ticket = board->Find(run->m_Id.View());
+		service->EndRun(board, run, "finished", look.m_Model.View(), look.m_Answer.View());
+		if (!ticket) return true;
+		Column* to = board->ColumnOf(review ? ColumnKind::Review : ColumnKind::Done);
+		Core::Array<Ticket*> moved = review ? board->Place(ticket, to->m_Id.View(), Core::StringView("")) : board->PlaceFirst(ticket, to->m_Id.View());
+		for (Ticket* each : moved) service->Changed(board, each);
+		service->ShowQueue(board);
+		return true;
+	}
+
+	// Asks each running task's chat where it stands.
+	static void Follow(TaskBoardService* service, TicketBoard* board) {
+		Core::Array<Core::String> ids;
+		Core::Array<Core::String> chats;
+		{
+			IED::HostLock guard(*service->m_Context);
+			for (ActiveRun* run : board->m_Runs) {
+				if (run->m_ChatId.IsEmpty()) continue;
+				ids.Push(run->m_Id);
+				chats.Push(run->m_ChatId);
+			}
+		}
+		const bool review = service->Flag(Core::StringView("taskboard.queue.review"), board->m_WsId.View());
+		for (int64 i = 0; i < ids.Count(); ++i) {
+			ChatLook look = Look(chats[i].View());
+			IED::HostLock guard(*service->m_Context);
+			ActiveRun* run = board->RunOf(ids[i].View());
+			// Stopped, or started again, meanwhile.
+			if (!run || run->m_ChatId != chats[i]) continue;
+			if (ApplyLook(service, board, run, look, NowMs(), review)) service->ShowQueue(board);
+		}
+	}
+
+	// What starts one task, read inside the lock.
+	class Start
+	{
+		public Core::String m_Id;
+		public Core::String m_ChatId;    // its chat goes on; "" for a new one
+		public Core::String m_Message;   // chat.message's, for that
+		public Core::String m_Args;      // chat.start's
+	}
+
+	// chat.start's arguments for `ticket`.
+	static Core::String StartArgs(const TicketBoard& board, const Ticket& ticket) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("wsId", board.m_WsId.View());
+		json.Field("title", ((ticket.m_Id + " ") + ticket.m_Title.View()).View());
+		json.Field("text", TaskMessage(board, ticket).View());
+		json.Field("section", "Tasks");
+		json.Field("use", "task");
+		json.Field("mode", ticket.m_Mode.View());
+		if (!ticket.m_Model.IsEmpty()) json.Field("model", ticket.m_Model.View());
+		if (!ticket.m_Effort.IsEmpty()) json.Field("effort", ticket.m_Effort.View());
+		json.Key(Core::StringView("meta"));
+		json.BeginObject();
+		json.Field("taskboard", ticket.m_Id.View());
+		json.EndObject();
+		json.Key(Core::StringView("files"));
+		json.BeginArray();
+		for (TicketFile* file : ticket.m_Files) {
+			if (!file->IsImage()) continue;
+			json.BeginObject();
+			json.Field("path", file->m_Path.View());
+			json.Field("name", file->m_Name.View());
+			json.Field("mime", file->m_Mime.View());
+			json.EndObject();
+		}
+		// A video's stills, which a model that sees pictures sees.
+		for (TicketFile* file : ticket.m_Files) {
+			for (const Core::String& frame : file->m_Frames) {
+				json.BeginObject();
+				json.Field("path", frame.View());
+				json.Field("mime", "image/jpeg");
+				json.EndObject();
+			}
+		}
+		json.EndArray();
+		json.EndObject();
+		return json.ToString();
+	}
+
+	// Takes the next task off the queue as one being started; null when none starts now.
+	static Start* Next(TaskBoardService* service, TicketBoard* board, int64 parallel, bool pastProblems) {
+		IED::HostLock guard(*service->m_Context);
+		if (service->m_Stopping || board->m_Queue.IsEmpty() || board->Taken(pastProblems) >= parallel) return nullptr;
+		if (board->m_RetryNs && clock_now_ns() < board->m_RetryNs) return nullptr;
+		IED::Workspace ws;
+		if (!IED::FindWorkspace(board->m_WsId.View(), ws)) return nullptr;
+		Core::String problem = ws.m_Trusted ? Core::String() : Core::String("this workspace is not trusted, so no task starts in it");
+		if (!problem.IsEmpty()) {
+			if (board->m_Problem != problem) {
+				board->m_Problem = problem;
+				service->ShowQueue(board);
+			}
+			return nullptr;
+		}
+		QueueEntry* entry = board->NextReady();
+		if (!entry) return nullptr;
+		Ticket* ticket = board->Find(entry->m_Id.View());
+		board->Dequeue(entry->m_Id.View());
+		if (!ticket) {
+			service->QueueChanged(board);
+			return nullptr;
+		}
+		ActiveRun* run = new ActiveRun();
+		run->m_Id = ticket->m_Id;
+		run->m_StartedMs = NowMs();
+		run->m_State = Core::String("starting");
+		board->m_Runs.Push(run);
+		board->m_Problem = Core::String();
+		Start* start = new Start();
+		start->m_Id = ticket->m_Id;
+		start->m_ChatId = entry->m_ChatId;
+		if (!entry->m_ChatId.IsEmpty()) start->m_Message = ChangesMessage(*ticket, entry->m_Text.View());
+		start->m_Args = StartArgs(*board, *ticket);
+		service->QueueChanged(board);
+		return start;
+	}
+
+	static Core::String MessageArgs(const Start& start) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("chatId", start.m_ChatId.View());
+		json.Field("text", start.m_Message.View());
+		json.EndObject();
+		return json.ToString();
+	}
+
+	static void Begin(TaskBoardService* service, TicketBoard* board, const Start& start) {
+		Core::String chatId;
+		Core::String problem;
+		if (!start.m_ChatId.IsEmpty()) {
+			// Its chat may have been deleted since: the task starts in a new one then, with the changes among its comments.
+			IED::Result sent = IED::CallBinding(Core::StringView("chat.message"), MessageArgs(start).View());
+			if (sent.Ok()) chatId = start.m_ChatId;
+		}
+		if (chatId.IsEmpty()) {
+			IED::Result made = IED::CallBinding(Core::StringView("chat.start"), start.m_Args.View());
+			Serialization::DomDoc doc;
+			if (made.Ok()) chatId = Core::String(Serialization::ReadJson(made.m_Json.View(), doc).root.Member("chatId").AsView());
+			else problem = made.m_Error;
+			if (made.Ok() && chatId.IsEmpty()) problem = Core::String("its chat could not be made");
+		}
+		bool stopped = false;
+		{
+			IED::HostLock guard(*service->m_Context);
+			ActiveRun* run = board->RunOf(start.m_Id.View());
+			if (!run || !run->m_ChatId.IsEmpty()) stopped = true;   // the owner stopped it meanwhile
+			else if (problem.IsEmpty()) {
+				run->m_ChatId = chatId;
+				run->m_State = Core::String("running");
+			}
+			else {
+				BackToFront(board, run);
+				board->m_Problem = (start.m_Id + " could not start: ") + problem.View();
+				board->m_RetryNs = clock_now_ns() + c_RetryAfterNs;
+				service->m_Context->Log(board->m_Problem.View());
+			}
+			if (!stopped) service->QueueChanged(board);
+		}
+		if (stopped && !chatId.IsEmpty()) IED::CallBinding(Core::StringView("chat.stopTurn"), StateArgs(chatId.View(), false).View());
+	}
+
+	static void Step(TaskBoardService* service, TicketBoard* board) {
+		Follow(service, board);
+		const int64 parallel = Math::Max((int64)1, service->Number(Core::StringView("taskboard.queue.parallel"), board->m_WsId.View(), 1));
+		const bool pastProblems = service->Text(Core::StringView("taskboard.queue.onProblem"), board->m_WsId.View()) == "continue";
+		// What the last pass changed is kept before a chat starts on it.
+		service->Save(board);
+		while (true) {
+			Start* start = Next(service, board, parallel, pastProblems);
+			if (!start) break;
+			service->Save(board);
+			Begin(service, board, *start);
+			service->Save(board);
+		}
+	}
+
+	void RunQueue(TaskBoardService* service) {
+		while (true) {
+			Core::Array<TicketBoard*> boards;
+			{
+				IED::HostLock guard(*service->m_Context);
+				bool busy = false;
+				for (const Core::KeyValue<Core::String, TicketBoard*>& entry : service->m_Boards)
+					if (!entry.value->m_Queue.IsEmpty() || !entry.value->m_Runs.IsEmpty()) busy = true;
+				if (!service->m_Stopping && !service->m_Poked) guard.Wait(service->m_Wake, busy ? c_LookNs : c_IdleNs);
+				service->m_Poked = false;
+				if (service->m_Stopping) return;
+				for (const Core::KeyValue<Core::String, TicketBoard*>& entry : service->m_Boards)
+					if (!entry.value->m_Queue.IsEmpty() || !entry.value->m_Runs.IsEmpty()) boards.Push(entry.value);
+			}
+			for (TicketBoard* board : boards) Step(service, board);
+		}
+	}
+}

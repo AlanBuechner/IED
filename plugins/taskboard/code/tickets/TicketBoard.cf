@@ -1,0 +1,344 @@
+include "TicketBoard.ch"
+
+namespace TaskBoard
+{
+	const char* ColumnKindName(ColumnKind kind) {
+		if (kind == ColumnKind::Ready) return "ready";
+		if (kind == ColumnKind::Active) return "active";
+		if (kind == ColumnKind::Review) return "review";
+		if (kind == ColumnKind::Done) return "done";
+		return "open";
+	}
+
+	bool ReadColumnKind(Core::StringView text, ColumnKind& kind) {
+		const ColumnKind[5] kinds = { ColumnKind::Open, ColumnKind::Ready, ColumnKind::Active, ColumnKind::Review, ColumnKind::Done };
+		for (int32 i = 0; i < 5; ++i) {
+			if (text != ColumnKindName(kinds[i])) continue;
+			kind = kinds[i];
+			return true;
+		}
+		return false;
+	}
+
+	static Column* Made(const char* id, const char* title, ColumnKind kind) {
+		Column* column = new Column();
+		column->m_Id = Core::String(id);
+		column->m_Title = Core::String(title);
+		column->m_Kind = kind;
+		return column;
+	}
+
+	void DefaultColumns(Core::Array<Column*>& columns) {
+		columns.Clear();
+		columns.Push(Made("backlog", "Backlog", ColumnKind::Open));
+		columns.Push(Made("todo", "To Do", ColumnKind::Open));
+		columns.Push(Made("ready", "Ready", ColumnKind::Ready));
+		columns.Push(Made("active", "In Progress", ColumnKind::Active));
+		columns.Push(Made("review", "Review", ColumnKind::Review));
+		columns.Push(Made("done", "Done", ColumnKind::Done));
+	}
+
+	Ticket* TicketBoard::Find(Core::StringView id) const {
+		for (Ticket* ticket : m_Tickets)
+			if (ticket->m_Id.View() == id) return ticket;
+		return nullptr;
+	}
+
+	Column* TicketBoard::FindColumn(Core::StringView id) const {
+		for (Column* column : m_Columns)
+			if (column->m_Id.View() == id) return column;
+		return nullptr;
+	}
+
+	Column* TicketBoard::ColumnOf(ColumnKind kind) const {
+		for (Column* column : m_Columns)
+			if (column->m_Kind == kind) return column;
+		return nullptr;
+	}
+
+	Column* TicketBoard::FirstOpen() const { return ColumnOf(ColumnKind::Open); }
+
+	int64 TicketBoard::QueueIndex(Core::StringView id) const {
+		for (int64 i = 0; i < m_Queue.Count(); ++i)
+			if (m_Queue[i]->m_Id.View() == id) return i;
+		return -1;
+	}
+
+	ActiveRun* TicketBoard::RunOf(Core::StringView id) const {
+		for (ActiveRun* run : m_Runs)
+			if (run->m_Id.View() == id) return run;
+		return nullptr;
+	}
+
+	Column* TicketBoard::Resting(const Ticket& ticket) const {
+		Column* column = FindColumn(ticket.m_Column.View());
+		return column && column->m_Kind != ColumnKind::Ready ? column : FirstOpen();
+	}
+
+	Column* TicketBoard::Shown(const Ticket& ticket) const {
+		if (RunOf(ticket.m_Id.View())) return ColumnOf(ColumnKind::Active);
+		if (QueueIndex(ticket.m_Id.View()) >= 0) return ColumnOf(ColumnKind::Ready);
+		return Resting(ticket);
+	}
+
+	Core::Array<Core::String> TicketBoard::Waits(const Ticket& ticket) const {
+		Core::Array<Core::String> waits;
+		for (const Core::String& id : ticket.m_After) {
+			Ticket* first = Find(id.View());
+			if (!first || first->m_Archived) continue;
+			const ColumnKind kind = Shown(*first)->m_Kind;
+			if (kind != ColumnKind::Review && kind != ColumnKind::Done) waits.Push(id);
+		}
+		return waits;
+	}
+
+	Core::Array<Ticket*> TicketBoard::InColumn(Core::StringView column) const {
+		Core::Array<Ticket*> found;
+		for (Ticket* ticket : m_Tickets)
+			if (!ticket->m_Archived && Resting(*ticket)->m_Id.View() == column) found.Push(ticket);
+		found.SortBy([](Ticket* a, Ticket* b) -> bool { return a->m_Rank != b->m_Rank ? a->m_Rank < b->m_Rank : TicketNumber(a->m_Id.View()) < TicketNumber(b->m_Id.View()); });
+		return found;
+	}
+
+	Core::Array<Ticket*> TicketBoard::Place(Ticket* ticket, Core::StringView column, Core::StringView before) {
+		Core::Array<Ticket*> order = InColumn(column);
+		for (int64 i = order.Count() - 1; i >= 0; --i)
+			if (order[i] == ticket) order.RemoveAt(i);
+		int64 at = order.Count();
+		for (int64 i = 0; i < order.Count(); ++i)
+			if (order[i]->m_Id.View() == before) at = i;
+		Core::Array<Ticket*> changed;
+		ticket->m_Column = Core::String(column);
+		changed.Push(ticket);
+		const bool first = at == 0;
+		const bool last = at == order.Count();
+		if (first && last) ticket->m_Rank = c_RankStep;
+		else if (first) ticket->m_Rank = order[0]->m_Rank - c_RankStep;
+		else if (last) ticket->m_Rank = order[at - 1]->m_Rank + c_RankStep;
+		else if (order[at]->m_Rank - order[at - 1]->m_Rank > 1) ticket->m_Rank = order[at - 1]->m_Rank + (order[at]->m_Rank - order[at - 1]->m_Rank) / 2;
+		else {
+			// No number is left between the two: the column's are spread out again.
+			order.Insert(at, ticket);
+			for (int64 i = 0; i < order.Count(); ++i) {
+				if (order[i] != ticket) changed.Push(order[i]);
+				order[i]->m_Rank = (i + 1) * c_RankStep;
+			}
+		}
+		return changed;
+	}
+
+	Core::Array<Ticket*> TicketBoard::PlaceFirst(Ticket* ticket, Core::StringView column) {
+		Core::Array<Ticket*> order = InColumn(column);
+		Core::String first;
+		for (Ticket* each : order) {
+			if (each == ticket) continue;
+			first = each->m_Id;
+			break;
+		}
+		return Place(ticket, column, first.View());
+	}
+
+	void TicketBoard::Enqueue(QueueEntry* entry, Core::StringView before) {
+		Dequeue(entry->m_Id.View());
+		const int64 at = before.IsEmpty() ? -1 : QueueIndex(before);
+		if (at < 0) m_Queue.Push(entry);
+		else m_Queue.Insert(at, entry);
+	}
+
+	bool TicketBoard::Dequeue(Core::StringView id) {
+		const int64 at = QueueIndex(id);
+		if (at < 0) return false;
+		m_Queue.RemoveAt(at);
+		return true;
+	}
+
+	QueueEntry* TicketBoard::NextReady() const {
+		for (QueueEntry* entry : m_Queue) {
+			if (entry->m_Now) return entry;
+			Ticket* ticket = m_Paused ? nullptr : Find(entry->m_Id.View());
+			if (ticket && Waits(*ticket).IsEmpty()) return entry;
+		}
+		return nullptr;
+	}
+
+	int64 TicketBoard::Taken(bool pastProblems) const {
+		int64 taken = 0;
+		for (ActiveRun* run : m_Runs)
+			if (!pastProblems || !run->NeedsOwner()) taken += 1;
+		return taken;
+	}
+
+	// --- Columns ---------------------------------------------------------------------------------------------------------
+
+	Core::Array<Column*> ColumnsFrom(const Serialization::DomNode& list) {
+		if (list.Kind() != Serialization::DomKind::Array) throw IED::RpcError(IED::ErrorCode::BadRequest, "columns must be a list of {id, title, kind}");
+		Core::Array<Column*> columns;
+		int64[5] counts = { 0, 0, 0, 0, 0 };
+		for (int64 i = 0; i < list.Count(); ++i) {
+			Column* column = new Column();
+			column->m_Id = Core::String(list.At(i).Member("id").AsView().Trimmed());
+			column->m_Title = Core::String(list.At(i).Member("title").AsView().Trimmed());
+			if (column->m_Id.IsEmpty() || column->m_Title.IsEmpty()) throw IED::RpcError(IED::ErrorCode::BadRequest, "a column needs an id and a title");
+			if (column->m_Title.ByteLength() > 80 || column->m_Id.ByteLength() > 80) throw IED::RpcError(IED::ErrorCode::BadRequest, "a column's title is at most 80 characters");
+			if (!ReadColumnKind(list.At(i).Member("kind").AsView(), column->m_Kind)) throw IED::RpcError(IED::ErrorCode::BadRequest, "a column's kind must be open, ready, active, review or done");
+			for (Column* other : columns)
+				if (other->m_Id == column->m_Id) throw IED::RpcError(IED::ErrorCode::BadRequest, "two columns have the same id");
+			counts[(int32)column->m_Kind] += 1;
+			columns.Push(column);
+		}
+		if (counts[0] < 1) throw IED::RpcError(IED::ErrorCode::BadRequest, "the board needs a column for tasks that are only planned");
+		for (int32 i = 1; i < 5; ++i)
+			if (counts[i] != 1) throw IED::RpcError(IED::ErrorCode::BadRequest, "the board has one Ready, one In Progress, one Review and one Done column");
+		return columns;
+	}
+
+	void WriteColumns(IED::JsonWriter& json, const TicketBoard& board) {
+		json.BeginArray();
+		for (Column* column : board.m_Columns) {
+			json.BeginObject();
+			json.Field("id", column->m_Id.View());
+			json.Field("title", column->m_Title.View());
+			json.Field("kind", ColumnKindName(column->m_Kind));
+			json.EndObject();
+		}
+		json.EndArray();
+	}
+
+	Core::String WriteBoardFile(const TicketBoard& board) {
+		Core::StringBuilder out;
+		out.Append("{\n\"format\": \"ied.taskboard/1\",\n\"nextId\": ");
+		out.AppendInt(board.m_NextId);
+		out.Append(",\n\"columns\": [");
+		for (int64 i = 0; i < board.m_Columns.Count(); ++i) {
+			IED::JsonWriter json;
+			json.BeginObject();
+			json.Field("id", board.m_Columns[i]->m_Id.View());
+			json.Field("title", board.m_Columns[i]->m_Title.View());
+			json.Field("kind", ColumnKindName(board.m_Columns[i]->m_Kind));
+			json.EndObject();
+			out.Append(i ? ",\n" : "\n");
+			out.Append(json.View());
+		}
+		out.Append("\n]\n}\n");
+		return out.ToString();
+	}
+
+	bool ReadBoardFile(Core::StringView text, TicketBoard& board) {
+		Serialization::DomDoc doc;
+		Serialization::ReadResult parsed = Serialization::ReadJson(text, doc);
+		if (!parsed.Ok() || parsed.root.Kind() != Serialization::DomKind::Object || parsed.root.Member("format").AsView() != "ied.taskboard/1") return false;
+		try {
+			board.m_Columns = ColumnsFrom(parsed.root.Member("columns"));
+		}
+		catch (IED::RpcError& error) {
+			return false;
+		}
+		board.m_NextId = Math::Max((int64)1, parsed.root.Member("nextId").AsInt());
+		return true;
+	}
+
+	// --- This machine's state --------------------------------------------------------------------------------------------
+
+	Core::String WriteState(const TicketBoard& board) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.BoolField("paused", board.m_Paused);
+		json.Key(Core::StringView("queue"));
+		json.BeginArray();
+		for (QueueEntry* entry : board.m_Queue) {
+			json.BeginObject();
+			json.Field("id", entry->m_Id.View());
+			if (!entry->m_ChatId.IsEmpty()) json.Field("chatId", entry->m_ChatId.View());
+			if (!entry->m_Text.IsEmpty()) json.Field("text", entry->m_Text.View());
+			if (entry->m_Now) json.BoolField("now", true);
+			json.EndObject();
+		}
+		json.EndArray();
+		json.Key(Core::StringView("runs"));
+		json.BeginArray();
+		for (ActiveRun* run : board.m_Runs) {
+			json.BeginObject();
+			json.Field("id", run->m_Id.View());
+			json.Field("chatId", run->m_ChatId.View());
+			json.IntField("startedMs", run->m_StartedMs);
+			json.EndObject();
+		}
+		json.EndArray();
+		json.EndObject();
+		return json.ToString();
+	}
+
+	void ReadState(Core::StringView text, TicketBoard& board) {
+		Serialization::DomDoc doc;
+		Serialization::ReadResult parsed = Serialization::ReadJson(text, doc);
+		if (!parsed.Ok() || parsed.root.Kind() != Serialization::DomKind::Object) return;
+		board.m_Paused = parsed.root.Member("paused").AsBool();
+		Serialization::DomNode list = parsed.root.Member("queue");
+		for (int64 i = 0; i < list.Count(); ++i) {
+			QueueEntry* entry = new QueueEntry();
+			entry->m_Id = Core::String(list.At(i).Member("id").AsView());
+			entry->m_ChatId = Core::String(list.At(i).Member("chatId").AsView());
+			entry->m_Text = Core::String(list.At(i).Member("text").AsView());
+			entry->m_Now = list.At(i).Member("now").AsBool();
+			if (board.Find(entry->m_Id.View()) && board.QueueIndex(entry->m_Id.View()) < 0) board.m_Queue.Push(entry);
+		}
+		list = parsed.root.Member("runs");
+		for (int64 i = 0; i < list.Count(); ++i) {
+			Core::String id = Core::String(list.At(i).Member("id").AsView());
+			Core::String chatId = Core::String(list.At(i).Member("chatId").AsView());
+			if (!board.Find(id.View()) || board.RunOf(id.View())) continue;
+			if (chatId.IsEmpty()) {
+				// The server stopped before the task's chat was made: it is first in the queue again.
+				QueueEntry* entry = new QueueEntry();
+				entry->m_Id = id;
+				board.Enqueue(entry, board.m_Queue.IsEmpty() ? Core::StringView("") : board.m_Queue[0]->m_Id.View());
+				continue;
+			}
+			board.Dequeue(id.View());
+			ActiveRun* run = new ActiveRun();
+			run->m_Id = id;
+			run->m_ChatId = chatId;
+			run->m_StartedMs = list.At(i).Member("startedMs").AsInt();
+			run->m_State = Core::String("running");
+			run->m_Loaded = true;
+			board.m_Runs.Push(run);
+		}
+	}
+
+	void WriteQueue(IED::JsonWriter& json, const TicketBoard& board) {
+		json.BeginObject();
+		json.BoolField("paused", board.m_Paused);
+		if (!board.m_Problem.IsEmpty()) json.Field("problem", board.m_Problem.View());
+		json.Key(Core::StringView("order"));
+		json.BeginArray();
+		for (QueueEntry* entry : board.m_Queue) {
+			json.BeginObject();
+			json.Field("id", entry->m_Id.View());
+			Ticket* ticket = board.Find(entry->m_Id.View());
+			Core::Array<Core::String> waits = ticket ? board.Waits(*ticket) : Core::Array<Core::String>();
+			if (!waits.IsEmpty()) {
+				json.Key(Core::StringView("waits"));
+				json.BeginArray();
+				for (const Core::String& id : waits) json.String(id.View());
+				json.EndArray();
+			}
+			if (!entry->m_ChatId.IsEmpty()) json.Field("chatId", entry->m_ChatId.View());
+			if (entry->m_Now) json.BoolField("now", true);
+			json.EndObject();
+		}
+		json.EndArray();
+		json.Key(Core::StringView("running"));
+		json.BeginArray();
+		for (ActiveRun* run : board.m_Runs) {
+			json.BeginObject();
+			json.Field("id", run->m_Id.View());
+			json.Field("chatId", run->m_ChatId.View());
+			json.Field("state", run->m_State.View());
+			json.Field("detail", run->m_Detail.View());
+			json.IntField("startedMs", run->m_StartedMs);
+			json.EndObject();
+		}
+		json.EndArray();
+		json.EndObject();
+	}
+}

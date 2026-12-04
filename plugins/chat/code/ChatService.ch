@@ -66,6 +66,9 @@ namespace Ai
 		public Core::Array<Core::String> HiddenFolderRules(const Chat* self) const;
 		// A new chat in `ws`, published on its chats: topic.
 		public Chat* Create(const IED::Workspace& ws, Core::StringView title, ChatMode mode, Core::StringView group);
+		// A new chat in `ws` as chat.create's params {title, mode, use, model, effort, section, meta, ...} say (PluginChats.ch
+		// too); throws bad_request with no chat made known.
+		public Chat* CreateFrom(const IED::Workspace& ws, const IED::Params& params);
 		// chat_title: the chat named `title` by its own AI (docs/04 "Chat names"); false when it keeps a name someone else
 		// chose.
 		public bool NameByAi(Chat* chat, Core::StringView title);

@@ -1,0 +1,106 @@
+// A workspace's board (docs/36): its columns and tasks, and - this machine's alone - the queue and what runs. Plain data,
+// changed under the host lock by the service; a task's place on the board is its file's column unless this machine's queue
+// holds it (Ready) or runs it (In Progress).
+
+include "Ticket.ch"
+
+namespace TaskBoard
+{
+	enum class ColumnKind { Open, Ready, Active, Review, Done }
+
+	const char* ColumnKindName(ColumnKind kind);
+	bool ReadColumnKind(Core::StringView text, ColumnKind& kind);
+
+	class Column
+	{
+		public Core::String m_Id;
+		public Core::String m_Title;
+		public ColumnKind m_Kind;
+	}
+
+	// A place in the queue.
+	class QueueEntry
+	{
+		public Core::String m_Id;       // the task
+		public Core::String m_ChatId;   // a task sent back with changes: its chat goes on, with `text`
+		public Core::String m_Text;
+		public bool m_Now;              // Run Now: it starts though the queue is paused, and waits for no other task
+	}
+
+	// A task being run.
+	class ActiveRun
+	{
+		public Core::String m_Id;
+		public Core::String m_ChatId;   // "" until its chat is made
+		public int64 m_StartedMs;
+		public Core::String m_State;    // starting, running, waiting (for another chat), needs (the owner)
+		public Core::String m_Detail;   // what it needs: "approval", "answer", why it paused, "stopped", "interrupted"
+		public bool m_Loaded;           // read from the state of a server that stopped, and not looked at since
+		public int64 m_CutOffMs;        // since when a restart's interruption has gone on; 0 for none
+
+		public bool NeedsOwner() const { return m_State == "needs"; }
+	}
+
+	class TicketBoard
+	{
+		public Core::String m_WsId;
+		public Core::Array<Column*> m_Columns;
+		public int64 m_NextId;
+		public Core::Array<Ticket*> m_Tickets;
+		public Core::Array<QueueEntry*> m_Queue;
+		public Core::Array<ActiveRun*> m_Runs;
+		public bool m_Paused;
+		public Core::String m_Problem;  // why the queue cannot go on ("no model fast in ai.models")
+		public Core::Array<Core::String> m_Pages;
+		public Core::String m_SavedBoard;   // board.json's text as last read or written
+		public bool m_BoardDirty;           // board.json is to be written
+		public bool m_StateDirty;           // this machine's state is
+		public Core::String m_QueueShown;   // the queue as the clients last got it
+		public int64 m_RetryNs;             // a task that could not start is tried again then
+
+		public Ticket* Find(Core::StringView id) const;
+		public Column* FindColumn(Core::StringView id) const;
+		public Column* ColumnOf(ColumnKind kind) const;
+		// The first open column: where a task goes back to when its own column is gone or not one to rest in.
+		public Column* FirstOpen() const;
+		public int64 QueueIndex(Core::StringView id) const;
+		public ActiveRun* RunOf(Core::StringView id) const;
+		// The column the board shows the task in.
+		public Column* Shown(const Ticket& ticket) const;
+		// Its file's column, mended: one that exists and is not Ready; the first open one otherwise.
+		public Column* Resting(const Ticket& ticket) const;
+		// The tasks its `after` names that are not finished (in Review or Done, archived or gone).
+		public Core::Array<Core::String> Waits(const Ticket& ticket) const;
+		// The tasks resting in `column`, in order.
+		public Core::Array<Ticket*> InColumn(Core::StringView column) const;
+		// Puts a task into `column` before task `before` ("": at the end); the tasks whose rank changed, it among them.
+		public Core::Array<Ticket*> Place(Ticket* ticket, Core::StringView column, Core::StringView before);
+		// Puts a task at the top of `column`.
+		public Core::Array<Ticket*> PlaceFirst(Ticket* ticket, Core::StringView column);
+		// Puts an entry into the queue before task `before` ("": at the end), out of where it was.
+		public void Enqueue(QueueEntry* entry, Core::StringView before);
+		public bool Dequeue(Core::StringView id);
+		// The queued task that starts next: the first that waits for none (while the queue is paused, a Run Now); null for
+		// none.
+		public QueueEntry* NextReady() const;
+		// How many places of the queue's `parallel` are taken: every run, or - `pastProblems` - those not needing the owner.
+		public int64 Taken(bool pastProblems) const;
+	}
+
+	void DefaultColumns(Core::Array<Column*>& columns);
+	// The columns `list` ([{id, title, kind}]) names; throws bad_request when a kind is missing or there twice, or an id or
+	// title is.
+	Core::Array<Column*> ColumnsFrom(const Serialization::DomNode& list);
+	// board.json.
+	Core::String WriteBoardFile(const TicketBoard& board);
+	// False when `text` is none; the board keeps its columns then.
+	bool ReadBoardFile(Core::StringView text, TicketBoard& board);
+	// .ied/local/taskboard/state.json.
+	Core::String WriteState(const TicketBoard& board);
+	void ReadState(Core::StringView text, TicketBoard& board);
+	void WriteColumns(IED::JsonWriter& json, const TicketBoard& board);
+	// The queue as the clients get it: {paused, problem?, order: [{id, waits?}], running: [{id, chatId, state, detail, startedMs}]}.
+	void WriteQueue(IED::JsonWriter& json, const TicketBoard& board);
+
+	const int64 c_RankStep = 1024;
+}

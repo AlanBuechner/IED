@@ -1,0 +1,348 @@
+"""The task board (docs/36): tasks made, changed and moved through ied.taskboard/*, kept as files under .ied/tasks one
+field to a line and read again when they change on disk, files added in parts, the AI's ticket_* tools - and the queue:
+tasks marked ready run one after another in the order of the board, each in a chat of its own on its own model, the
+finished ones wait in Review with the AI's summary, changes asked for go to the same chat, a task that needs the owner
+holds the queue, one that comes after another waits, and what runs goes on after a restart of the server."""
+
+import asyncio
+import json
+import os
+import shutil
+import time
+
+from server import workspace_file
+from test_chat import REPO, TURN_SECONDS, ChatCase, FakeModel, call_step, text_step
+
+WAIT = 20
+TOPIC = "ied.taskboard/ws:w1"
+
+
+def finish(summary, call_id="f1"):
+	return call_step("finish", {"summary": summary, "verification": "none"}, call_id)
+
+
+def stalled(script, seconds):
+	"""`script` with a stall of `seconds` (at the checks' time scale of 0.02) before its first chunk."""
+	steps = script["responses"][0]["steps"]
+	return dict(script, responses=[{"steps": [{"stall": seconds / 0.02}] + steps}])
+
+
+class TaskBoardCase(ChatCase):
+	def setUp(self):
+		super().setUp()
+		self.other_model = FakeModel()
+		self.addCleanup(self.other_model.stop)
+
+	def start_server(self):
+		plugin = os.path.join(self.home, "plugins", "taskboard")
+		if not os.path.exists(plugin):
+			shutil.copytree(os.path.join(REPO, "plugins", "taskboard"), plugin, ignore=shutil.ignore_patterns("code"))
+		return super().start_server()
+
+	async def asyncSetUp(self):
+		await super().asyncSetUp()
+		await self.use_models()
+		await self.follow()
+
+	async def use_models(self):
+		patient = {"prefillBaseS": 60, "idleS": 30, "prefillRate": 1000000}
+		models = {"fake": {"endpoint": self.model.url + "/v1", "watchdog": patient}, "other": {"endpoint": self.other_model.url + "/v1", "watchdog": patient}}
+		await self.client.request("settings.set", {"tier": "app", "key": "ai.models", "value": models})
+
+	async def follow(self):
+		await self.client.sub([TOPIC])
+		self.board = (await self.client.wait_for(TOPIC, lambda f: f["t"] == "snap", timeout=WAIT))[-1]["data"]
+
+	async def call(self, method, **params):
+		return await self.client.request("ied.taskboard/" + method, dict({"wsId": "w1"}, **params), timeout=WAIT)
+
+	async def task(self, title, column="todo", **fields):
+		return (await self.call("create", set=dict({"title": title}, **fields), column=column))["id"]
+
+	async def read(self, task_id):
+		return await self.call("read", id=task_id)
+
+	async def column(self, task_id):
+		return (await self.read(task_id))["column"]
+
+	async def until(self, what, check, seconds=TURN_SECONDS):
+		"""Asks until `check()` gives something true."""
+		end = time.monotonic() + seconds
+		while time.monotonic() < end:
+			found = await check()
+			if found:
+				return found
+			await asyncio.sleep(0.1)
+		self.fail("not within %d s: %s" % (seconds, what))
+
+	async def in_column(self, task_id, column):
+		async def check():
+			return await self.column(task_id) == column
+		await self.until("%s in %s" % (task_id, column), check)
+		return (await self.read(task_id))["task"]
+
+	async def run_state(self, task_id, state):
+		async def check():
+			queue = (await self.snapshot())["queue"]
+			return [r for r in queue["running"] if r["id"] == task_id and r["state"] == state]
+		return (await self.until("%s %s" % (task_id, state), check))[0]
+
+	async def snapshot(self):
+		await self.client.unsub([TOPIC])
+		await self.follow()
+		return self.board
+
+	def file(self, path):
+		return os.path.join(self.repo, *path.split("/"))
+
+	async def query(self, tool, args, chat_id=""):
+		return await self.client.request("plugins.call", {"name": "taskboard.query", "wsId": "w1", "args": {"wsId": "w1", "tool": tool, "args": args, "chatId": chat_id}}, timeout=WAIT)
+
+	def upload(self, data, mime):
+		reply = self.server.request("PUT", "/w/w1/api/upload", body=data, headers={"Cookie": self.cookie, "Content-Type": mime})
+		return json.loads(reply.body)["blobId"]
+
+
+class TaskBoardTests(TaskBoardCase):
+	async def test_tasks_are_files_one_field_to_a_line(self):
+		self.assertEqual(["backlog", "todo", "ready", "active", "review", "done"], [c["id"] for c in self.board["columns"]])
+		task = await self.task("Pause menu", priority="high", labels=["ui"], description="Escape opens it", checklist=["Resume", "Quit"])
+		self.assertEqual("T-1", task)
+		event = (await self.client.wait_for(TOPIC, lambda f: f.get("kind") == "task", timeout=WAIT))[-1]["data"]
+		self.assertEqual(("Pause menu", 0, 2, True), (event["title"], event["checked"], event["checks"], event["described"]))
+		await self.call("check", id=task, item="k2", done=True)
+		comment = (await self.call("comment", id=task, text="Look at the old one first"))["commentId"]
+		self.assertEqual("c1", comment)
+		with open(self.file(".ied/tasks/T-1.json"), encoding="utf-8") as file:
+			lines = file.read().split("\n")
+		self.assertIn('"priority": "high",', lines)
+		self.assertIn('{"id":"k2","text":"Quit","done":true}', lines)
+		second = await self.task("Second")
+		third = await self.task("Third")
+		await self.call("move", id=third, column="todo", before=task)
+		tasks = {t["id"]: t for t in (await self.snapshot())["tasks"]}
+		self.assertLess(tasks[third]["rank"], tasks[task]["rank"])
+		self.assertLess(tasks[task]["rank"], tasks[second]["rank"])
+		refused = await self.client.request_frame("ied.taskboard/update", {"wsId": "w1", "id": task, "set": {"title": "X", "priority": "soon"}})
+		self.assertEqual("bad_request", refused["error"]["code"])
+		self.assertEqual("Pause menu", (await self.read(task))["task"]["title"])
+
+	async def test_a_task_changed_on_disk_is_read_again_and_a_deleted_one_comes_back(self):
+		task = await self.task("Pause menu")
+		path = self.file(".ied/tasks/T-1.json")
+		with open(path, encoding="utf-8") as file:
+			text = file.read()
+		with open(path, "w", encoding="utf-8", newline="\n") as file:
+			file.write(text.replace("Pause menu", "Pause screen").replace('"todo"', '"review"'))
+		await self.client.wait_for(TOPIC, lambda f: f.get("kind") == "task" and f["data"]["title"] == "Pause screen", timeout=WAIT)
+		self.assertEqual("review", await self.column(task))
+		with open(self.file(".ied/tasks/T-40.json"), "w", encoding="utf-8", newline="\n") as file:
+			file.write(text.replace("T-1", "T-40"))
+		await self.client.wait_for(TOPIC, lambda f: f.get("kind") == "task" and f["data"]["id"] == "T-40", timeout=WAIT)
+		self.assertEqual("T-41", await self.task("Next"), "an id from another machine is never used again")
+		trash = (await self.call("delete", id=task))["trash"]
+		await self.client.wait_for(TOPIC, lambda f: f.get("kind") == "task.gone" and f["data"]["id"] == task, timeout=WAIT)
+		self.assertFalse(os.path.exists(path))
+		await self.client.request("trash.restore", {"wsId": "w1", "id": trash[0]})
+		await self.client.wait_for(TOPIC, lambda f: f.get("kind") == "task" and f["data"]["id"] == task, timeout=WAIT)
+
+	async def test_columns_are_the_owners(self):
+		columns = [dict(c) for c in self.board["columns"]]
+		columns[0]["title"] = "Ideas"
+		columns.insert(1, {"id": "design", "title": "Design", "kind": "open"})
+		await self.call("columns", columns=columns)
+		task = await self.task("Sketch it", column="design")
+		self.assertEqual("design", await self.column(task))
+		await self.call("columns", columns=[c for c in columns if c["id"] != "design"])
+		self.assertEqual("backlog", await self.column(task), "a deleted column's tasks are in the first one")
+		refused = await self.client.request_frame("ied.taskboard/columns", {"wsId": "w1", "columns": [c for c in columns if c["id"] != "ready"]})
+		self.assertIn("one Ready", refused["error"]["message"])
+
+	async def test_files_come_in_parts_and_large_ones_stay_local(self):
+		task = await self.task("Fix the flicker")
+		image = await self.call("attach", id=task, upload="up-image-1", name="shot?.png", mime="image/png", blobId=self.upload(b"\x89PNG....", "image/png"), offset=0, done=True)
+		self.assertEqual(".ied/tasks/files/T-1/shot_.png", image["path"])
+		self.assertEqual((await self.snapshot())["tasks"][0]["cover"], image["path"])
+		await self.client.request("settings.set", {"tier": "app", "key": "taskboard.attachments.committedMaxMB", "value": 1})
+		first = b"a" * 900000
+		second = b"b" * 900000
+		part = await self.call("attach", id=task, upload="up-video-1", name="clip.mp4", mime="video/mp4", blobId=self.upload(first, "video/mp4"), offset=0, done=False)
+		self.assertEqual(900000, part["bytes"])
+		whole = await self.call("attach", id=task, upload="up-video-1", name="clip.mp4", mime="video/mp4", blobId=self.upload(second, "video/mp4"), offset=900000, done=True)
+		self.assertTrue(whole["local"])
+		self.assertEqual(".ied/local/taskboard/files/T-1/clip.mp4", whole["path"])
+		with open(workspace_file(self.data, self.repo, whole["path"]), "rb") as file:
+			self.assertEqual(first + second, file.read())
+		await self.call("attach", id=task, upload="up-frame-1", name="clip-1.jpg", mime="image/jpeg", blobId=self.upload(b"jpeg", "image/jpeg"), offset=0, done=True, frameOf=whole["fileId"])
+		files = (await self.read(task))["task"]["files"]
+		self.assertEqual([".ied/tasks/files/T-1/clip-1.jpg"], files[1]["frames"])
+		broken = await self.client.request_frame("ied.taskboard/attach", {"wsId": "w1", "id": task, "upload": "up-video-2", "name": "x.mp4", "mime": "video/mp4", "blobId": self.upload(b"z", "video/mp4"), "offset": 5, "done": True})
+		self.assertEqual("conflict", broken["error"]["code"])
+		await self.call("detach", id=task, fileId=whole["fileId"])
+		self.assertEqual(["shot_.png"], [f["name"] for f in (await self.read(task))["task"]["files"]])
+		self.assertFalse(os.path.exists(workspace_file(self.data, self.repo, whole["path"])))
+
+	async def test_scratch_pages_are_files(self):
+		made = await self.call("page", name="Scratch Pad")
+		self.assertEqual({"path": ".ied/tasks/scratch/Scratch Pad.md", "made": True}, made)
+		self.assertEqual(["Scratch Pad"], (await self.snapshot())["pages"])
+		self.assertFalse((await self.call("page", name="Scratch Pad"))["made"])
+		refused = await self.client.request_frame("ied.taskboard/page", {"wsId": "w1", "name": "../x"})
+		self.assertEqual("bad_request", refused["error"]["code"])
+		picture = await self.call("attach", scratch=True, upload="up-page-1", name="a.png", mime="image/png", blobId=self.upload(b"png", "image/png"), offset=0, done=True)
+		self.assertEqual(".ied/tasks/scratch/files/a.png", picture["path"])
+
+	async def test_the_ais_tools(self):
+		made = await self.query("create", {"title": "Save slots", "description": "Three of them", "checklist": ["UI", "Storage"], "links": [{"kind": "file", "ref": "src/main.c"}]}, "c9")
+		self.assertIn("Made T-1 in Backlog", made["result"]["text"])
+		self.assertIn("checklist 1/2", (await self.query("update", {"id": "T-1", "check": ["k2"], "column": "todo"}, "c9"))["result"]["text"])
+		await self.query("comment", {"id": "1", "text": "Storage is a JSON file"}, "c9")
+		text = (await self.query("read", {"id": "T-1"}))["result"]["text"]
+		for part in ("# T-1: Save slots", "column: To Do", "- [x] k2: Storage", "- file src/main.c", "AI, "):
+			self.assertIn(part, text)
+		self.assertIn("- T-1 Save slots (checklist 1/2)", (await self.query("list", {}))["result"]["text"])
+		with self.assertRaisesRegex(Exception, "only the owner marks tasks ready"):
+			await self.query("ready", {"id": "T-1"}, "c9")
+		with self.assertRaisesRegex(Exception, "no column later"):
+			await self.query("update", {"id": "T-1", "column": "later", "title": "Not this"}, "c9")
+		self.assertEqual("Save slots", (await self.read("T-1"))["task"]["title"], "a refused change changes nothing")
+
+
+class TaskQueueTests(TaskBoardCase):
+	async def test_ready_tasks_run_in_order_each_on_its_model(self):
+		first = await self.task("Port the ring", description="Make Ring.h a template", model="fake", effort="high", checklist=["Port"])
+		second = await self.task("Write the docs", model="other", mode="ask")
+		self.model.queue(stalled(call_step("ticket_update", {"id": first, "check": ["k1"]}, "u1"), 2), finish("Ported the ring; tests pass"))
+		self.other_model.queue(text_step("The docs are in docs/ring.md."))
+		# The second is put before the first on the board: order is the queue's, not when a task was made.
+		await self.call("queue", paused=True)
+		await self.call("move", id=second, column="ready")
+		await self.call("move", id=first, column="ready", before=second)
+		queue = (await self.snapshot())["queue"]
+		self.assertEqual([first, second], [e["id"] for e in queue["order"]])
+		self.assertTrue(queue["paused"])
+		self.assertEqual("ready", await self.column(first))
+		await self.call("queue", paused=False)
+		run = await self.run_state(first, "running")
+		self.assertEqual("active", await self.column(first))
+		self.assertEqual("ready", await self.column(second), "one at a time")
+		conflict = await self.client.request_frame("ied.taskboard/move", {"wsId": "w1", "id": first, "column": "done"})
+		self.assertIn("stop it first", conflict["error"]["message"])
+		done = await self.in_column(first, "review")
+		self.assertEqual(("finished", "Ported the ring; tests pass", "fake", run["chatId"]), tuple(done["runs"][0][k] for k in ("result", "summary", "model", "chatId")))
+		self.assertTrue(done["checklist"][0]["done"], "the AI ticked its checklist")
+		other = await self.in_column(second, "review")
+		self.assertEqual(("The docs are in docs/ring.md.", "other"), (other["runs"][0]["summary"], other["runs"][0]["model"]))
+		chat = await self.summary(run["chatId"])
+		self.assertEqual(("T-1 Port the ring", "Tasks", "agent", "task"), (chat["title"], chat["section"], chat["mode"], chat["use"]))
+		sent = [m for m in self.model.requests()[0]["body"]["messages"] if m["role"] == "user"][0]["content"]
+		for part in ("# T-1: Port the ring", "Make Ring.h a template", "- [ ] k1: Port"):
+			self.assertIn(part, sent)
+		self.assertEqual([], (await self.snapshot())["queue"]["order"])
+		await self.call("move", id=first, column="done")
+		self.assertEqual(1, (await self.call("archiveDone"))["archived"])
+
+	async def test_changes_go_to_the_same_chat_before_the_rest_of_the_queue(self):
+		first = await self.task("Blue button")
+		self.model.queue(finish("It is blue"))
+		await self.call("move", id=first, column="ready")
+		done = await self.in_column(first, "review")
+		chat_id = done["runs"][0]["chatId"]
+		second = await self.task("Red button", model="other")
+		await self.call("queue", paused=True)
+		await self.call("move", id=second, column="ready")
+		self.model.queue(finish("It is navy", "f2"))
+		self.other_model.queue(finish("It is red"))
+		await self.call("changes", id=first, text="Darker, please")
+		self.assertEqual([first, second], [e["id"] for e in (await self.snapshot())["queue"]["order"]])
+		await self.call("queue", paused=False)
+		await self.in_column(second, "review")
+		again = (await self.read(first))["task"]
+		self.assertEqual([(chat_id, "It is blue"), (chat_id, "It is navy")], [(r["chatId"], r["summary"]) for r in again["runs"]])
+		told = [m for m in self.model.requests()[-1]["body"]["messages"] if m["role"] == "user"][-1]["content"]
+		self.assertIn("Darker, please", told)
+		self.assertEqual("Darker, please", again["comments"][0]["text"])
+
+	async def test_a_task_that_needs_the_owner_holds_the_queue(self):
+		first = await self.task("Ask me")
+		second = await self.task("Not yet", model="other")
+		self.model.queue(stalled(text_step("never"), 60))
+		await self.call("move", id=first, column="ready")
+		await self.call("move", id=second, column="ready")
+		run = await self.run_state(first, "running")
+		await self.client.request("chat.stop", {"chatId": run["chatId"]})
+		stopped = await self.run_state(first, "needs")
+		self.assertEqual("stopped", stopped["detail"])
+		self.assertEqual("ready", await self.column(second), "nothing starts on half-done work")
+		self.model.queue(finish("Asked and answered"))
+		self.other_model.queue(finish("Now"))
+		await self.call("continue", id=first, text="Go on with the second option")
+		done = await self.in_column(first, "review")
+		self.assertEqual("Asked and answered", done["runs"][0]["summary"])
+		await self.in_column(second, "review")
+
+	async def test_stop_puts_it_back_and_the_next_one_starts(self):
+		first = await self.task("Long one")
+		second = await self.task("Short one", model="other")
+		self.model.queue(stalled(text_step("never"), 60))
+		self.other_model.queue(finish("Short"))
+		await self.call("move", id=first, column="ready")
+		await self.call("move", id=second, column="ready")
+		run = await self.run_state(first, "running")
+		await self.call("stop", id=first)
+		self.assertEqual("todo", await self.column(first))
+		await self.in_column(second, "review")
+		self.assertEqual("idle", (await self.summary(run["chatId"]))["state"])
+		self.assertEqual("stopped", (await self.read(first))["task"]["runs"][0]["result"])
+
+	async def test_a_task_after_another_waits_for_it(self):
+		base = await self.task("Base", model="other")
+		top = await self.task("Top", after=[base])
+		free = await self.task("Free")
+		self.model.queue(finish("Free is done", "f1"), finish("Top is done", "f2"))
+		await self.call("move", id=top, column="ready")
+		await self.call("move", id=free, column="ready")
+		await self.in_column(free, "review")
+		order = (await self.snapshot())["queue"]["order"]
+		self.assertEqual([(top, [base])], [(e["id"], e["waits"]) for e in order])
+		await self.call("move", id=base, column="done")
+		await self.in_column(top, "review")
+
+	async def test_a_task_that_cannot_start_says_why_and_keeps_its_place(self):
+		first = await self.task("No such model", model="gone")
+		await self.call("move", id=first, column="ready")
+
+		async def problem():
+			return (await self.snapshot())["queue"].get("problem")
+		self.assertIn("T-1 could not start: no model gone", await self.until("a problem", problem))
+		self.assertEqual("ready", await self.column(first))
+		self.model.queue(finish("Started"))
+		await self.call("update", id=first, set={"model": "fake"})
+		await self.call("run", id=first)
+		await self.in_column(first, "review")
+		self.assertNotIn("problem", (await self.snapshot())["queue"])
+
+	async def test_the_queue_goes_on_after_a_restart(self):
+		first = await self.task("Before")
+		second = await self.task("After", model="other")
+		self.model.queue(stalled(text_step("never"), 60))
+		await self.call("move", id=first, column="ready")
+		await self.call("move", id=second, column="ready")
+		run = await self.run_state(first, "running")
+
+		async def asked():
+			return self.model.requests()
+		await self.until("the model is asked", asked)
+		await asyncio.sleep(2)
+		self.client.abort()
+		self.server.stop(remove_data=False)
+		# The chat goes on by itself once the server is back (docs/12), and the queue follows it.
+		self.model.queue(finish("Finished after the restart"))
+		self.other_model.queue(finish("Then this"))
+		self.server = self.start_server()
+		self.assertTrue(self.server.started, self.server.error)
+		await self.connect()
+		await self.follow()
+		done = await self.in_column(first, "review")
+		self.assertEqual(("Finished after the restart", run["chatId"]), (done["runs"][0]["summary"], done["runs"][0]["chatId"]))
+		await self.in_column(second, "review")
