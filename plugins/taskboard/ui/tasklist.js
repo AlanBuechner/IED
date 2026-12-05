@@ -3,6 +3,7 @@
 // in its field finds any task instead.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { showMenu, TaskActions } from "./actions.js";
 import { beforeAt, coalesced, columnOfKind, draftsOf, matches, parseFilter, priorityOf, progressOf, queueStatus, shownColumn, storeOf, taskNumber, viewKindOf, viewsOf } from "./model.js";
 import { startTask } from "./newtask.js";
@@ -39,6 +40,7 @@ export class TaskListView {
 		this.dragged = "";
 		this.render = coalesced(() => this.draw());
 		this.search = h("input.input-field.tk-list-search", { type: "search", placeholder: "Find a task", "aria-label": "Find a task", spellcheck: "false", on: { input: () => this.draw() } });
+		keepDraft(this.search, "taskboard.find");
 		this.pauseButton = h("button.ib", { on: { click: () => this.actions.pause(!this.store.board.queue.paused) } });
 		this.list = h("div.tk-list");
 		ctx.el.classList.add("tk-list-window");

@@ -3,6 +3,7 @@
 // range whose instances are listed slowest first, and a click on one shows it in the timeline.
 
 import { h, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { readTheme } from "./timelinedraw.js";
 import { duration, count, instant } from "./format.js";
 import { scopeLabel } from "./panels.js";
@@ -13,6 +14,8 @@ export class FindZonePanel {
 		this.onJump = onJump;
 		this.name = "";
 		this.nameField = h("input.input-field.prof-filter", { type: "search", placeholder: "Zone name", "aria-label": "Zone name", on: { change: () => this.find(this.nameField.value.trim()) } });
+		// The zone looked for last, typed or picked, is looked for again in the next capture opened.
+		this.draft = keepDraft(this.nameField, "profiler.zoneName", { restored: (text) => this.find(text.trim(), true) });
 		this.summary = h("span.muted");
 		this.canvas = h("canvas.prof-histo-canvas", { "aria-label": "Durations" });
 		this.axis = h("div.histo-axis");
@@ -30,9 +33,11 @@ export class FindZonePanel {
 		if (this.name) this.load();
 	}
 
-	find(name) {
+	// The instances of zone `name`: typed, picked elsewhere, or (`kept`) the one put back from the draft.
+	find(name, kept) {
 		this.name = name;
 		this.nameField.value = name;
+		if (!kept) this.draft.changed();
 		this.low = undefined;
 		this.high = undefined;
 		this.load();

@@ -5,6 +5,7 @@
 // the file changes on disk.
 
 import { h, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { fileUrl, fetchRange, watchFile } from "./fileurl.js";
 import { downloadButton, formatSize, notice } from "./chrome.js";
 import { byteText, bytesPerRow, charText, inspect, offsetDigits, offsetText, parseOffset, printable } from "./hexrows.js";
@@ -29,6 +30,8 @@ export class HexViewer {
 		this.generation = 0;
 		this.info = h("span.ft-info");
 		this.goTo = h("input.ft-goto.mono", { type: "text", placeholder: "Go to offset", title: "Go to an offset: 0x1F or 1Fh in hex, 31 in decimal (Ctrl+G)", "aria-label": "Go to offset", on: { keydown: (e) => this.goToKey(e) } });
+		// The offset stays in the box after going there, and for the next time the file opens.
+		keepDraft(this.goTo, "filetypes.hexGoTo:" + path);
 		this.endianButton = h("button.btn.flat.ft-text", { title: "Read the inspector's values little- or big-endian", on: { click: () => this.toggleEndian() } }, "LE");
 		this.window = h("div.ft-hex-rows.mono");
 		this.spacer = h("div.ft-hex-spacer");

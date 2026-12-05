@@ -8,6 +8,7 @@
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { MenuHost } from "/ui-kit/menu.js";
 import { confirmDialog, promptDialog } from "/ui-kit/dialog.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { commonFolder } from "./newboard.js";
 import { chatMark, followChats } from "./boardchats.js";
 
@@ -92,6 +93,7 @@ export class BoardListView {
 			this.query = this.filter.value.trim().toLowerCase();
 			this.render();
 		} } });
+		keepDraft(this.filter, "board.search");
 		this.list = h("div.board-list", { role: "tree", "aria-label": "Boards" });
 		ctx.el.classList.add("board-list-window");
 		replace(ctx.el,

@@ -1,25 +1,31 @@
 // bufview.js - the buffer view (docs/22 "Buffer view"): a buffer's bytes after the selected event, read as rows of a
 // layout - the one its binding suggests (a vertex buffer's attributes, an index buffer's format), which the user can
-// edit - a page of elements at a time from an offset.
+// edit - a page of elements at a time from an offset. A layout typed for a buffer is kept (drafts.js): the capture
+// closed or the page reloaded, the buffer shows with it again.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { DOT, bytes } from "./format.js";
 import { parseLayout, readRows } from "./layout.js";
 
 const PAGE_ROWS = 256;
 
+// A short name of a text (FNV-1a), for a draft's key: a suggested layout can be long.
+function hashOf(text) {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+	return (hash >>> 0).toString(36);
+}
+
 export class BufferPanel {
 	// read(id, eid, offset, size) resolves to the bytes (an ArrayBuffer).
-	constructor({ onClose, read }) {
+	constructor({ captureId, onClose, read }) {
+		this.captureId = captureId || "";
 		this.read = read;
 		this.edited = new Map();         // the user's layout for a buffer as one binding suggested it: "id|suggested" -> text
 		this.generation = 0;
 		this.title = h("b");
-		this.layoutInput = h("input.gpu-buf-layout", {
-			type: "text", spellcheck: "false", "aria-label": "Layout",
-			title: "One element's fields in order: float3 position; float2 uv; uint16 index; unorm8x4 color; float4x4 world; pad 4; or hex",
-			on: { change: () => this.setLayout(this.layoutInput.value) },
-		});
+		this.layoutInput = this.layoutBox();
 		this.offsetInput = h("input", { type: "number", min: "0", "aria-label": "Offset in bytes", title: "Offset in bytes", on: { change: () => this.go(Number(this.offsetInput.value) || 0) } });
 		this.status = h("span.range");
 		this.problem = h("div.gpu-state-msg.error", { hidden: true });
@@ -43,10 +49,27 @@ export class BufferPanel {
 		this.target = target;
 		this.key = target.id + "|" + (target.layout || "");
 		this.layoutText = this.edited.get(this.key) || target.layout || "float4";
-		this.layoutInput.value = this.layoutText;
 		this.offset = target.offset || 0;
 		this.eid = eid;
+		// A box of its own for each buffer, so each keeps its own draft; a kept layout put back is read at once.
+		const box = this.layoutBox();
+		box.value = this.layoutText;
+		const key = this.key;
+		keepDraft(box, "gpu.bufferLayout:" + this.captureId + ":" + target.id + ":" + hashOf(target.layout || ""), {
+			restored: (text) => box === this.layoutInput && key === this.key && this.setLayout(text),
+		});
+		this.layoutInput.replaceWith(box);
+		this.layoutInput = box;
 		this.load();
+	}
+
+	layoutBox() {
+		const box = h("input.gpu-buf-layout", {
+			type: "text", spellcheck: "false", "aria-label": "Layout",
+			title: "One element's fields in order: float3 position; float2 uv; uint16 index; unorm8x4 color; float4x4 world; pad 4; or hex",
+			on: { change: () => this.setLayout(box.value) },
+		});
+		return box;
 	}
 
 	// The same rows after another event.

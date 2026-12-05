@@ -7,6 +7,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { SECRET_NAME, STALE_SERVER, ago, keptNote, normalizeUrl, servedSections, shortVersion, stateLook, storeTrouble, tokenSource } from "./configservermodel.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 
 const URL_KEY = "configServer.url";
 const TOKEN_KEY = "configServer.token";
@@ -23,6 +24,10 @@ export class ConfigServerPage {
 		this.urlField = h("input.input-field", { type: "text", id: "cs-url", placeholder: "http://nas.lan:8780/", spellcheck: "false", autocomplete: "off", on: { keydown: (event) => this.enter(event) } });
 		this.tokenField = h("input.input-field", { type: "password", id: "cs-token", spellcheck: "false", autocomplete: "new-password", on: { keydown: (event) => this.enter(event) } });
 		this.certField = h("input.input-field", { type: "text", id: "cs-cert", placeholder: "Optional: a PEM file of the server's own CA", spellcheck: "false", autocomplete: "off", on: { keydown: (event) => this.enter(event) } });
+		// The address and certificate typed and not connected with are kept (docs/15 "Never lose input"); the token never
+		// is: it is a secret.
+		this.urlDraft = keepDraft(this.urlField, "configServer.url");
+		this.certDraft = keepDraft(this.certField, "configServer.cert");
 		this.tokenNote = h("div.cs-note");
 		this.tokenActions = h("span.cs-inline");
 		this.message = h("div.set-message.c-error", { role: "alert", hidden: true });
@@ -209,6 +214,8 @@ export class ConfigServerPage {
 			this.urlField.value = url;
 			if (url !== (this.value(URL_KEY) || "")) await this.write(URL_KEY, url);
 			else await this.shell.client.request("configServer.retry", {});
+			this.urlDraft.clear();
+			this.certDraft.clear();
 		}
 		catch (e) {
 			this.say(/unknown method/.test(e.message) ? STALE_SERVER : e.message);
@@ -226,6 +233,7 @@ export class ConfigServerPage {
 			await this.reset(URL_KEY);
 			this.urlField.value = "";
 			this.filled.url = "";
+			this.urlDraft.clear();
 		}
 		catch (e) {
 			this.say(e.message);

@@ -1,0 +1,179 @@
+include "Drafts.ch"
+include "host/Server.ch"
+
+namespace Ied
+{
+	Core::String DraftsTopic(const Workspace* ws) { return Core::String("drafts:") + ws->m_WsId.View(); }
+
+	FS::Path DraftsFile(const Workspace* ws) { return ws->m_LocalState / "drafts.json"; }
+
+	Core::String DraftsSnapshot(const DraftSet* set) {
+		return (Core::String("{\"drafts\":") + set->Json().View()) + "}";
+	}
+
+	// --- DraftSet ----------------------------------------------------------------------------------------------------
+
+	void DraftSet::Load(Core::StringView file, Core::String& error) {
+		this.m_File = Core::String(file);
+		m_Items.Clear();
+		if (!FS::FileExists(this.m_File.CStr())) return;
+		FS::File opened = FS::File(this.m_File.CStr(), "rb");
+		Core::String text = opened.ReadText();
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(text.View(), *doc);
+		Serialization::DomNode drafts = read.Ok() ? read.root.Member("drafts") : Serialization::DomNode();
+		if (drafts.Kind() != Serialization::DomKind::Array) {
+			error = Core::String("ignoring ") + file + ": not a drafts file";
+			return;
+		}
+		for (int64 i = 0; i < drafts.Count(); ++i) {
+			Serialization::DomNode node = drafts.At(i);
+			StoredDraft draft;
+			draft.m_Key = Core::String(node.Member("key").AsView());
+			draft.m_Text = Core::String(node.Member("text").AsView());
+			draft.m_Ms = node.Member("ms").AsInt();
+			if (draft.m_Key.IsEmpty() || draft.m_Text.IsEmpty() || IndexOf(draft.m_Key.View()) >= 0) continue;
+			m_Items.Push(draft);
+		}
+	}
+
+	int64 DraftSet::IndexOf(Core::StringView key) const {
+		for (int64 i = 0; i < m_Items.Count(); ++i)
+			if (m_Items[i].m_Key.View() == key) return i;
+		return -1;
+	}
+
+	Core::String DraftSet::Text(Core::StringView key) const {
+		const int64 at = IndexOf(key);
+		return at < 0 ? Core::String() : m_Items[at].m_Text;
+	}
+
+	bool DraftSet::Set(Core::StringView key, Core::StringView text, int64 now) {
+		const int64 at = IndexOf(key);
+		if (at >= 0) m_Items.RemoveAt(at);
+		else if (text.IsEmpty()) return true;
+		if (!text.IsEmpty()) {
+			StoredDraft draft;
+			draft.m_Key = Core::String(key);
+			draft.m_Text = Core::String(text);
+			draft.m_Ms = now;
+			m_Items.Insert(0, draft);
+		}
+		int64 bytes = 0;
+		for (int64 i = 0; i < m_Items.Count(); ++i) {
+			bytes += m_Items[i].m_Key.ByteLength() + m_Items[i].m_Text.ByteLength();
+			if (i > 0 && (i >= c_DraftsKept || bytes > c_DraftsMostBytes)) {
+				while (m_Items.Count() > i) m_Items.RemoveAt(m_Items.Count() - 1);
+				break;
+			}
+		}
+		return Save();
+	}
+
+	Core::String DraftSet::Json() const {
+		JsonWriter json;
+		json.BeginObject();
+		for (const StoredDraft& draft : m_Items) {
+			json.Key(draft.m_Key.View());
+			json.String(draft.m_Text.View());
+		}
+		json.EndObject();
+		return json.ToString();
+	}
+
+	bool DraftSet::Save() const {
+		if (m_Items.IsEmpty()) {
+			if (FS::FileExists(m_File.CStr())) FS::RemoveFile(m_File.CStr());
+			return !FS::FileExists(m_File.CStr());
+		}
+		JsonWriter json;
+		json.BeginObject();
+		json.IntField("v", 1);
+		json.Key(Core::StringView("drafts"));
+		json.BeginArray();
+		for (const StoredDraft& draft : m_Items) {
+			json.BeginObject();
+			json.Field("key", draft.m_Key.View());
+			json.Field("text", draft.m_Text.View());
+			json.IntField("ms", draft.m_Ms);
+			json.EndObject();
+		}
+		json.EndArray();
+		json.EndObject();
+		FS::Path file = FS::Path(m_File.View());
+		FS::MakeDirectories(file.Parent().CStr());
+		return FS::WriteFileAtomically(file.CStr(), (const void*)json.View().Data(), json.View().ByteLength());
+	}
+
+	// --- Drafts ------------------------------------------------------------------------------------------------------
+
+	// A draft's event carries its whole text, so the ring keeps fewer of them than a topic's default; a client too far
+	// behind takes the snapshot again.
+	static TopicLimits DraftLimits() {
+		TopicLimits limits;
+		limits.m_Events = 200;
+		limits.m_Bytes = 2 * 1024 * 1024;
+		limits.m_Coalescible = false;
+		return limits;
+	}
+
+	void Drafts::Init(Server* server) {
+		this.m_Server = server;
+		this.m_App = nullptr;
+		Drafts* self = this;
+		server->m_Rpc.Register("draft.set", [self](Call& call, const Params& params) -> Core::String { return self->SetMethod(call, params); });
+		if (!server->IsMaster()) return;
+		DraftSet* app = new DraftSet();
+		Core::String error;
+		app->Load((FS::Path(server->m_Config.m_DataDir.View()) / "drafts.json").View(), error);
+		if (!error.IsEmpty()) server->Log(error.View());
+		this.m_App = app;
+		server->m_Hub.Add(Core::StringView("drafts"), [app]() -> Core::String { return DraftsSnapshot(app); }, DraftLimits());
+	}
+
+	void Drafts::Opened(Workspace* ws) {
+		WorkspaceDrafts* kept = new WorkspaceDrafts();
+		kept->m_Ws = ws;
+		Core::String error;
+		kept->m_Set.Load(DraftsFile(ws).View(), error);
+		if (!error.IsEmpty()) m_Server->Log(error.View());
+		m_Workspaces.Push(kept);
+		m_Server->m_Hub.Add(DraftsTopic(ws).View(), [kept]() -> Core::String { return DraftsSnapshot(&kept->m_Set); }, DraftLimits());
+	}
+
+	// The set `params` name - a workspace's by its wsId, else (on the master) the app's - and its topic.
+	DraftSet* Drafts::SetOf(const Params& params, Core::String& topic) {
+		if (!params.Has("wsId") || params.Str("wsId").IsEmpty()) {
+			if (!m_App) throw RpcError(ErrorCode::BadRequest, "missing field 'wsId'");
+			topic = Core::String("drafts");
+			return m_App;
+		}
+		Workspace* ws = m_Server->m_Workspaces->Get(params.Str("wsId").View());
+		for (WorkspaceDrafts* kept : m_Workspaces) {
+			if (kept->m_Ws != ws) continue;
+			topic = DraftsTopic(ws);
+			return &kept->m_Set;
+		}
+		throw RpcError(ErrorCode::NotFound, "that workspace keeps no drafts here");
+	}
+
+	Core::String Drafts::SetMethod(Call& call, const Params& params) {
+		Core::String topic;
+		DraftSet* set = SetOf(params, topic);
+		Core::String key = params.Str("key");
+		if (key.IsEmpty() || key.ByteLength() > c_DraftKeyMostBytes) throw RpcError(ErrorCode::BadRequest, "a draft's key is 1 to 256 bytes");
+		if (!params.Has("text")) throw RpcError(ErrorCode::BadRequest, "missing field 'text'");
+		Core::String text = params.Str("text");
+		if (text.ByteLength() > c_DraftMostBytes) throw RpcError(ErrorCode::BadRequest, "a draft is at most 256 KiB");
+		if (set->Text(key.View()).View() == text.View()) return Core::String("{}");
+		if (!set->Set(key.View(), text.View(), Platform::UnixTimeNs() / 1000000)) throw RpcError(ErrorCode::Unavailable, "the draft could not be kept");
+		JsonWriter changed;
+		changed.BeginObject();
+		changed.Field("key", key.View());
+		changed.Field("text", text.View());
+		changed.Field("by", call.ClientId());
+		changed.EndObject();
+		m_Server->m_Hub.Publish(topic.View(), "draft.changed", changed.View());
+		return Core::String("{}");
+	}
+}

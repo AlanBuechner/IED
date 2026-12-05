@@ -3,6 +3,7 @@
 // ASCII and Latin-1 characters. Reloaded when the file changes on disk.
 
 import { h, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { fileUrl, fetchFile, watchFile } from "./fileurl.js";
 import { downloadButton, formatSize, notice, openWithButton } from "./chrome.js";
 import { fontNames } from "./fontnames.js";
@@ -20,6 +21,8 @@ export class FontViewer {
 		this.family = "ied-font-" + ++fonts;
 		this.info = h("span.ft-info");
 		this.sample = h("input.ft-font-sample", { type: "text", value: SAMPLE, "aria-label": "Sample text", on: { input: () => this.renderSizes() } });
+		// The text typed over the sample is every font's sample from then on.
+		keepDraft(this.sample, "filetypes.fontSample");
 		this.body = h("div.ft-font-body");
 		this.stage = h("div.ft-stage.ft-font-stage", null, this.body);
 		ctx.el.classList.add("ft-view");

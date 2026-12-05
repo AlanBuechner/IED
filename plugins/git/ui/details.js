@@ -3,6 +3,7 @@
 // unstaged and untracked, staged - with stage, unstage and discard per file or all, and the commit composer.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { firstLine, longDate, statusClass, statusTitle } from "./model.js";
 
 function split(path) {
@@ -82,17 +83,27 @@ export class CommitDetails {
 
 export class ChangesPane {
 	// events: {pick(change, staged), stage(paths), unstage(paths), discard(paths), commit(message, amend) -> Promise<bool>,
-	// lastMessage() -> Promise<string>, draft(text) (to keep it), fileIcon(path)}
-	constructor(events, draft) {
+	// lastMessage() -> Promise<string>, fileIcon(path)}; legacy: {text, taken()}, a message an older IED kept in the
+	// browser, used when the server keeps none.
+	constructor(events, legacy) {
 		this.events = events;
 		this.changes = null;
 		this.selected = null;   // {path, staged}
 		this.lists = h("div.git-changes", { role: "listbox", "aria-label": "Local changes" });
 		this.message = h("textarea.input-field.git-message", {
 			placeholder: "Summary\n\nDescription", "aria-label": "Commit message", rows: "4",
-			on: { input: () => { this.events.draft(this.message.value); this.renderComposer(); }, keydown: (e) => { if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); this.commit(); } } },
+			on: { input: () => this.renderComposer(), keydown: (e) => { if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); this.commit(); } } },
 		});
-		this.message.value = draft || "";
+		// The message typed and not committed is the workspace's, kept by the server (docs/15 "Never lose input").
+		this.draft = keepDraft(this.message, "git.commit", { loaded: (text) => {
+			if (!legacy || !legacy.text) return;
+			if (!text && !this.message.value) {
+				this.message.value = legacy.text;
+				this.draft.changed();
+				this.renderComposer();
+			}
+			legacy.taken();
+		} });
 		this.amend = h("input", { type: "checkbox", "aria-label": "Amend the last commit", on: { change: () => this.toggleAmend() } });
 		this.commitButton = h("button.btn.primary", { on: { click: () => this.commit() } }, icon("check"), "Commit");
 		this.summaryLength = h("span.muted.git-count");
@@ -161,7 +172,7 @@ export class ChangesPane {
 	async toggleAmend() {
 		if (this.amend.checked && !this.message.value.trim()) {
 			this.message.value = await this.events.lastMessage();
-			this.events.draft(this.message.value);
+			this.draft.changed();
 		}
 		this.renderComposer();
 	}
@@ -173,7 +184,7 @@ export class ChangesPane {
 		if (done) {
 			this.message.value = "";
 			this.amend.checked = false;
-			this.events.draft("");
+			this.draft.clear();
 		}
 		this.renderComposer();
 	}

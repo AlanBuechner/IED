@@ -144,6 +144,8 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 .input-field:focus { border-color: var(--focus); outline: none; }
 .input-field::placeholder { color: var(--text-2); }
+/* A box holding text typed and not applied yet, kept as a draft (drafts.js): a setting's, a toolbar variable's. */
+.input-field.unsaved, .input-field.unsaved:focus { border-color: var(--accent-unsaved); }
 select.input-field { padding-right: var(--space-2); cursor: pointer; }
 
 /* ---------- popups and menus ---------- */

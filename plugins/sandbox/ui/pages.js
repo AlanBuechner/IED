@@ -5,6 +5,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { confirmDialog, promptDialog } from "/ui-kit/dialog.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { duration, runOf, runResult, sandboxState, shortPlatform, suggestName, validName, validationSummary } from "./model.js";
 import { Console, TONE, resultTone, runHeader, runRow } from "./parts.js";
 
@@ -45,7 +46,8 @@ export class SandboxPage {
 
 	async runCommand() {
 		const box = this.store.sandbox(this.name);
-		const command = await promptDialog({ title: "Run in " + this.name, message: "A shell command (sh -lc) run in /workspace, the workspace's folder.", value: this.actions.lastCommand || (box && box.validate) || "", placeholder: "make test" });
+		const command = await promptDialog({ title: "Run in " + this.name, message: "A shell command (sh -lc) run in /workspace, the workspace's folder.", value: this.actions.lastCommand || (box && box.validate) || "", placeholder: "make test",
+			draft: "sandbox.run:" + this.name });
 		if (!command || !command.trim()) return;
 		this.actions.lastCommand = command;
 		this.picked = null;
@@ -221,6 +223,12 @@ export class NewPage {
 		});
 		const nameOk = validName(form.name) && !taken.includes(form.name);
 		const ok = nameOk && this.actions.trusted() && !windows;
+		// The text boxes, made again with each drawing; what is typed in them is kept (drafts.js) until the sandbox is
+		// created: the page closed or reloaded, New Sandbox has it back. A kept name is checked as soon as it is back.
+		const packages = h("input.input-field", { type: "text", value: form.packages, placeholder: "more packages, by this system's names", on: { input: (event) => { form.packages = event.target.value; } } });
+		const validate = h("input.input-field", { type: "text", value: form.validate, placeholder: "cmake -B build/$IED_SANDBOX && cmake --build build/$IED_SANDBOX && ctest --test-dir build/$IED_SANDBOX", on: { input: (event) => { form.validate = event.target.value; } } });
+		const name = h("input.input-field" + (nameOk ? "" : ".sbx-bad"), { type: "text", value: form.name, on: { input: (event) => { form.name = event.target.value; form.nameEdited = true; } , change: () => this.draw() } });
+		this.drafts = [keepDraft(packages, "sandbox.newPackages"), keepDraft(validate, "sandbox.newValidate"), keepDraft(name, "sandbox.newName", { restored: () => this.draw() })];
 		this.buttons = h("div.sbx-actions", null,
 			h("button.btn.primary", { disabled: !ok, on: { click: () => this.create(true) } }, icon("package"), "Create and Build"),
 			h("button.btn", { disabled: !ok, on: { click: () => this.create(false) } }, "Create"),
@@ -241,12 +249,12 @@ export class NewPage {
 				field("Platform", select(form.platform, platforms.map((p) => [p.platform, shortPlatform(p.platform) + (p.native ? " - native" : p.runs ? " - emulated" : " - needs emulators")]), (value) => { form.platform = value; this.draw(); }),
 					platform && !platform.native ? (platform.runs ? "Runs under QEMU emulation: exact instructions, 5-20x slower." : h("span", null, "Docker has no emulator for it yet. ", h("button.btn.flat.sbx-small", { on: { click: () => this.installEmulators() } }, "Install emulators"))) : null),
 				field("Presets", h("div.sbx-presets", null, presetBoxes)),
-				field("Packages", h("input.input-field", { type: "text", value: form.packages, placeholder: "more packages, by this system's names", on: { input: (event) => { form.packages = event.target.value; } } })),
-				field("Validate", h("input.input-field", { type: "text", value: form.validate, placeholder: "cmake -B build/$IED_SANDBOX && cmake --build build/$IED_SANDBOX && ctest --test-dir build/$IED_SANDBOX", on: { input: (event) => { form.validate = event.target.value; } } }), "The command Validate All runs here. Build into build/$IED_SANDBOX: sandboxes share the workspace and run at once."),
+				field("Packages", packages),
+				field("Validate", validate, "The command Validate All runs here. Build into build/$IED_SANDBOX: sandboxes share the workspace and run at once."),
 				field("Network", select(form.network, [["none", "Off while running (safer)"], ["full", "On"]], (value) => { form.network = value; }), "Installing packages always has the network."),
 				field("Desktop", h("label.sbx-preset" + (form.desktop ? ".on" : ""), null, h("input", { type: "checkbox", checked: form.desktop, on: { change: (event) => { form.desktop = event.target.checked; this.draw(); } } }), "A desktop"),
 					"A screen (1280x800) the AI and you can see and drive, for windowed programs - games, editors, GUI tests. Adds the desktop preset."),
-				field("Name", h("input.input-field" + (nameOk ? "" : ".sbx-bad"), { type: "text", value: form.name, on: { input: (event) => { form.name = event.target.value; form.nameEdited = true; } , change: () => this.draw() } }), nameOk ? null : "Lowercase letters, digits and '-', not taken."),
+				field("Name", name, nameOk ? null : "Lowercase letters, digits and '-', not taken."),
 				this.buttons));
 	}
 
@@ -262,6 +270,7 @@ export class NewPage {
 			presets: form.presets, packages: form.packages.split(/\s+/).filter(Boolean), validate: form.validate, network: form.network, desktop: form.desktop, build,
 		});
 		if (!answer) return;
+		for (const draft of this.drafts || []) draft.clear();
 		if (answer.notes) this.store.ied.toast(answer.notes, { level: "warn" });
 		this.form = null;
 		this.actions.openBox(answer.name, false);

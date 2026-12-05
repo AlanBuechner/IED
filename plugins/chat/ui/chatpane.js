@@ -6,6 +6,7 @@
 import { h, icon } from "/ui-kit/dom.js";
 import { confirmDialog } from "/ui-kit/dialog.js";
 import { openAddress } from "/ui-kit/linkclicks.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { ChatModel, solutionPrivacy } from "./chatmodel.js";
 import { TranscriptView } from "./transcript.js";
 import { CodeColors } from "./codecolors.js";
@@ -150,6 +151,8 @@ export class ChatPane {
 			approve: (approval, decision, message) => this.approve(approval, decision, message),
 			allowAlways: (approval) => this.allowAlways(approval),
 			answer: (question, text) => this.request("chat.answer", { chatId: this.chatId, questionId: question.questionId, answer: text }),
+			// A card's box kept until what it holds is used (docs/15 "Never lose input"): `what` names it in this chat.
+			keepDraft: (field, what, options) => keepDraft(field, "chat." + what + ":" + this.chatId, options),
 			send: (text, as, extras) => this.send(text, as, extras),
 			mentionRows: (query) => this.mentionRows(query),
 			upload: (file) => this.upload(file),

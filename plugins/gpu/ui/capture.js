@@ -6,6 +6,7 @@
 // capture's replay session on the server.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { EventsGrid } from "./events.js";
 import { Timeline } from "./timeline.js";
 import { StateTree } from "./statetree.js";
@@ -62,7 +63,7 @@ export class CaptureView {
 		this.viewer.onChange = (what, v) => this.reloadTexture({ [what]: v });
 		this.shader = new ShaderPanel({ onClose: () => this.showPanel(this.viewer.el), onDebugThread: (thread) => this.debug({ eid: this.outputEid, stage: "cs", thread }, "thread (" + thread.join(", ") + ")"),
 			onEdit: (stage) => this.editShader(stage) });
-		this.editPane = new EditPane({ ied: this.ied, onClose: () => this.showPanel(this.viewer.el), onApply: (request) => this.applyEdit(request), onRevert: (key) => this.revertEdit(key) });
+		this.editPane = new EditPane({ ied: this.ied, captureId: this.captureId, onClose: () => this.showPanel(this.viewer.el), onApply: (request) => this.applyEdit(request), onRevert: (key) => this.revertEdit(key) });
 		this.mesh = new MeshPanel({ onClose: () => this.showPanel(this.viewer.el), onDebugVertex: (vertex) => this.debug({ eid: this.outputEid, stage: "vs", vertex, instance: 0 }, "vertex " + vertex) });
 		this.debugger = new ShaderDebugPanel({ onClose: () => { this.showPanel(this.viewer.el); this.select(this.eid); } });
 		this.history = new PixelHistoryPanel({ onClose: () => { this.showPanel(this.viewer.el); this.select(this.eid); }, onSelect: (eid) => this.select(eid), onDebug: (eid, x, y) => this.debugPixel(eid, x, y) });
@@ -70,11 +71,12 @@ export class CaptureView {
 		this.compare = new CompareView({ ied: this.ied, wsId: this.ctx.wsId, captureId: this.captureId, session: this.session, onShow: (eid) => { this.setView("pipeline"); this.select(eid); },
 			onTimed: (result) => this.compareTimed(result) });
 		this.compare.repeat = this.timingRepeat;
-		this.buffer = new BufferPanel({ onClose: () => this.unpin(), read: (id, eid, offset, size) => this.readBuffer(id, eid, offset, size) });
+		this.buffer = new BufferPanel({ captureId: this.captureId, onClose: () => this.unpin(), read: (id, eid, offset, size) => this.readBuffer(id, eid, offset, size) });
 		this.panel = h("div.gpu-col.grow.gpu-rv-host", null, this.viewer.el);
 		this.timingButton = h("button.btn.flat", { title: "Replay the frame several times with timestamps around every action", on: { click: () => this.collectTiming() } }, icon("watch"), "Collect Timing Data");
 		this.timingChip = h("span.chip.gpu-wide", { hidden: true });
 		this.filter = h("input.input-field.gpu-filter.gpu-wide", { placeholder: "Filter events: kind:draw Cube >0.01ms", on: { input: () => this.events.setFilter(this.filter.value) } });
+		keepDraft(this.filter, "gpu.eventFilter:" + this.captureId);
 		this.backend = h("span.gpu-backend.gpu-wide");
 		this.meshButton = h("button.btn.flat.gpu-wide", { title: "The selected draw's vertex inputs", on: { click: () => this.showMesh() } }, icon("symbol-structure"), "Mesh");
 		this.editDiff = false;

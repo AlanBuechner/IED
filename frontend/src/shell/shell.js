@@ -8,6 +8,7 @@ import { resolveIdentity, deviceClassOf } from "../ws/identity.js";
 import { MenuHost } from "/ui-kit/menu.js";
 import { fileTabRef, viewersFor } from "/ui-kit/fileviewers.js";
 import { isTextInput } from "/ui-kit/dom.js";
+import { drafts } from "/ui-kit/drafts.js";
 import { ContextKeys } from "./context.js";
 import { Commands } from "./commands.js";
 import { Bindings } from "./bindings.js";
@@ -278,6 +279,8 @@ export class Shell {
 		this.shownRoot = listed ? listed.root : null;
 		this.resized();
 		if (this.client.show) this.client.show(wsId);
+		// What is typed in boxes and not used yet: this workspace's from now on (docs/15 "Never lose input").
+		drafts.connect(this.client, wsId);
 		try {
 			sessionStorage.setItem(WORKSPACE_KEY, wsId || "");
 			if (this.shownRoot) sessionStorage.setItem(ROOT_KEY, this.shownRoot);

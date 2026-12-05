@@ -4,6 +4,7 @@
 import { h } from "/ui-kit/dom.js";
 import { MenuHost } from "/ui-kit/menu.js";
 import { confirmDialog } from "/ui-kit/dialog.js";
+import { forgetDraft, keepDraft } from "/ui-kit/drafts.js";
 import { columnOfKind, modeOf, MODES, PRIORITIES, progressOf, queueIndex, runOf, sentence, shownColumn } from "./model.js";
 
 const PHONE = "(max-width: 719px)";
@@ -13,8 +14,10 @@ const modelNames = new Map();
 
 export const isPhone = () => window.matchMedia(PHONE).matches;
 
-// A question answered with a text of several lines: the text, trimmed, or null. Ctrl+Enter answers.
-export function textDialog({ title, message = "", value = "", placeholder = "", confirm = "OK", optional = false }) {
+// A question answered with a text of several lines: the text, trimmed, or null. Ctrl+Enter answers. With `draft` (a
+// key, /ui-kit/drafts.js) what is typed is kept, a cancelled or lost dialog asked again having it back, until the
+// caller has used the answer and calls forgetDraft(draft).
+export function textDialog({ title, message = "", value = "", placeholder = "", confirm = "OK", optional = false, draft = "" }) {
 	return new Promise((resolve) => {
 		const previous = document.activeElement;
 		const finish = (answer) => {
@@ -24,6 +27,7 @@ export function textDialog({ title, message = "", value = "", placeholder = "", 
 		};
 		const field = h("textarea.input-field.tk-dialog-text", { placeholder, "aria-label": title, rows: "5" });
 		field.value = value;
+		if (draft) keepDraft(field, draft, { restored: (text) => field.setSelectionRange(text.length, text.length) });
 		const answer = () => {
 			const text = field.value.trim();
 			if (text || optional) finish(text);
@@ -123,14 +127,23 @@ export class TaskActions {
 		return this.store.attempt("run", { id });
 	}
 
+	// What is typed in these dialogs is kept until the server has it (docs/15 "Never lose input").
 	async goOn(id, ask) {
-		const text = ask ? await textDialog({ title: "Continue " + id, message: "Sent to its chat. Leave it empty to just go on.", placeholder: "What the AI should know or do", confirm: "Continue", optional: true }) : "";
-		return text === null ? null : this.store.attempt("continue", { id, text });
+		const draft = "taskboard.continue:" + id;
+		const text = ask ? await textDialog({ title: "Continue " + id, message: "Sent to its chat. Leave it empty to just go on.", placeholder: "What the AI should know or do", confirm: "Continue", optional: true, draft }) : "";
+		if (text === null) return null;
+		const done = await this.store.attempt("continue", { id, text });
+		if (done && ask) forgetDraft(draft);
+		return done;
 	}
 
 	async changes(id) {
-		const text = await textDialog({ title: "Request changes to " + id, message: "The task goes to the front of the queue, and the same chat gets this.", placeholder: "What should be different", confirm: "Send Back" });
-		return text ? this.store.attempt("changes", { id, text }) : null;
+		const draft = "taskboard.changes:" + id;
+		const text = await textDialog({ title: "Request changes to " + id, message: "The task goes to the front of the queue, and the same chat gets this.", placeholder: "What should be different", confirm: "Send Back", draft });
+		if (!text) return null;
+		const done = await this.store.attempt("changes", { id, text });
+		if (done) forgetDraft(draft);
+		return done;
 	}
 
 	archive(id, archived) {

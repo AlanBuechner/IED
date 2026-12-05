@@ -235,6 +235,10 @@ export class PlanPanel {
 			this.text,
 			h("div.board-plan-foot", null, this.status));
 		this.timer = 0;
+		// The page hidden or closed while a save waits: it goes at once (docs/15 "Never lose input").
+		const leaving = () => this.timer && this.save();
+		window.addEventListener("pagehide", leaving);
+		document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && leaving());
 	}
 
 	render() {
@@ -261,6 +265,7 @@ export class PlanPanel {
 
 	save() {
 		clearTimeout(this.timer);
+		this.timer = 0;
 		const plan = this.model.plans.find((p) => p.id === this.current);
 		if (!plan || plan.text === this.text.value) return;
 		plan.text = this.text.value;

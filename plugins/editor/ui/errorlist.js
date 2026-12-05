@@ -3,6 +3,7 @@
 // Line and Source; Enter or a double click opens the place. Rows past MAX_ROWS are counted, not drawn.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 
 const MAX_ROWS = 5000;
 const KINDS = [
@@ -29,6 +30,7 @@ export class ErrorList {
 			on: { click: () => this.toggle(kind.key) },
 		}));
 		this.search = h("input.input-field.el-search", { type: "search", placeholder: "Search Error List", "aria-label": "Search Error List", on: { input: () => this.render() } });
+		keepDraft(this.search, "errorlist.search");
 		this.list = h("div.el-rows", { tabindex: "0", role: "grid", "aria-label": "Error List", on: { keydown: (event) => this.key(event) } });
 		ctx.el.append(
 			h("div.ed-tools", null, ...this.toggles, h("span.grow"), this.search),

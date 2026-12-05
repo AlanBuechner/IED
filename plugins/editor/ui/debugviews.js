@@ -6,6 +6,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { TreeView } from "/ui-kit/tree.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { framePath } from "./debug.js";
 
 // "main.c, line 7" for a frame's place; the file name alone, as VS shows it.
@@ -127,6 +128,7 @@ export class Watch {
 		this.debug = debug;
 		this.breakpoints = breakpoints;
 		this.field = h("input.input-field.watch-add", { placeholder: "Add item to watch", "aria-label": "Add item to watch", spellcheck: "false", on: { keydown: (event) => this.adding(event) } });
+		this.draft = keepDraft(this.field, "watch.add");
 		this.host = h("div.ed-fill", { on: { keydown: (event) => this.key(event) } });
 		ctx.el.append(h("div.dbg-head", null, h("span.lv-name", null, "Name"), h("span.lv-value", null, "Value"), h("span.lv-type", null, "Type")), this.host, h("div.watch-foot", null, this.field));
 		this.tree = new TreeView(this.host, {
@@ -175,6 +177,7 @@ export class Watch {
 		const text = this.field.value.trim();
 		if (!text) return;
 		this.field.value = "";
+		this.draft.clear();
 		this.breakpoints.setWatches(this.breakpoints.watches.concat(text));
 	}
 

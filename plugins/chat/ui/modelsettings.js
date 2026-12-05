@@ -8,6 +8,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { confirmDialog } from "/ui-kit/dialog.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { compact } from "./chatmodel.js";
 import { catalogEfforts, familyName, follows, runsOf, versionsOf } from "./claudecatalog.js";
 
@@ -173,9 +174,13 @@ export class ModelsPage {
 		const field =(label, key, value, extra) => {
 			const input = h("input.input-field", Object.assign({ "aria-label": label, spellcheck: "false", value: value === undefined ? "" : String(value) }, extra || {}));
 			fields[key] = input;
+			// What is typed and not saved is kept (docs/15 "Never lose input"); Save or Cancel forgets it.
+			kept.push(keepDraft(input, "chat.model:" + (name || "new") + ":" + key));
 			return h("label.set-field", null, h("span", null, label), input);
 		};
 		const fields = {};
+		const kept = [];
+		const forget = () => kept.forEach((draft) => draft.clear());
 		const privacy = h("select.input-field", { "aria-label": "Privacy" }, ...PRIVACY.map((p) => h("option", Object.assign({ value: p }, (profile.privacy || "local") === p ? { selected: true } : {}), p)));
 		const visionNow = profile.vision === undefined ? "" : String(profile.vision);
 		const vision = h("select.input-field", { "aria-label": "Images" }, ...IMAGES.map(([value, label]) => h("option", Object.assign({ value }, value === visionNow ? { selected: true } : {}), label)));
@@ -207,6 +212,7 @@ export class ModelsPage {
 			models[made.name] = kept;
 			const error = await this.settings.set("ai.models", models, "app");
 			if (error) return fail(new Error(error));
+			forget();
 			this.editing = null;
 			this.render();
 			return null;
@@ -243,6 +249,7 @@ export class ModelsPage {
 				h("button.btn.primary", { on: { click: save } }, "Save"),
 				h("button.btn", { on: { click: test } }, icon("plug"), "Test connection"),
 				h("button.btn.flat", { on: { click: () => {
+					forget();
 					this.editing = null;
 					this.render();
 				} } }, "Cancel")));

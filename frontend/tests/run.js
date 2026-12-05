@@ -12,6 +12,7 @@ import "./dockplace.test.js";
 import "./tabsnew.test.js";
 import "./views.test.js";
 import "./layoutstore.test.js";
+import "./drafts.test.js";
 import "./ansi.test.js";
 import "./client.test.js";
 import "./router.test.js";

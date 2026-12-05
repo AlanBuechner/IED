@@ -2,6 +2,7 @@
 // window and activity, filtered by the words typed, run with Enter.
 
 import { h, iconFrom, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 
 const MOST_ROWS = 200;
 
@@ -47,6 +48,7 @@ export function showPalette(shell) {
 	}
 
 	function run(entry) {
+		draft.clear();
 		close();
 		shell.commands.run(entry.command, entry.args);
 	}
@@ -81,6 +83,8 @@ export function showPalette(shell) {
 		event.preventDefault();
 		event.stopPropagation();
 	});
+	// What was typed and not run comes back, chosen, so typing replaces it (docs/15 "Never lose input").
+	const draft = keepDraft(input, "palette", { restored: () => input.select() });
 	render();
 	document.body.append(el);
 	document.addEventListener("pointerdown", outside, true);

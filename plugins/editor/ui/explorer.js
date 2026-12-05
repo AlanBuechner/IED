@@ -10,6 +10,7 @@
 import { h, icon } from "/ui-kit/dom.js";
 import { TreeView } from "/ui-kit/tree.js";
 import { choiceDialog, confirmDialog, promptDialog } from "/ui-kit/dialog.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { SEARCH_LIMIT, SearchState, holds, markedParts, projectPath } from "./explorersearch.js";
 
 const SEARCH_DELAY_MS = 200;
@@ -64,6 +65,7 @@ export class Explorer {
 			type: "search", placeholder: "Search Solution Explorer (Ctrl+;)", "aria-label": "Search Solution Explorer", spellcheck: "false",
 			on: { input: () => this.searchSoon(), keydown: (event) => this.searchKey(event) },
 		});
+		this.searchDraft = keepDraft(this.searchField, "explorer.search");
 		this.searchNote = h("span.ex-search-note.muted", { "aria-live": "polite" });
 		this.search = null;           // the SearchState while the box holds a query
 		this.searchTimer = null;
@@ -366,6 +368,7 @@ export class Explorer {
 		if (event.key === "Escape") {
 			if (this.searchField.value) {
 				this.searchField.value = "";
+				this.searchDraft.clear();
 				this.endSearch();
 			}
 			else this.tree.focus();
@@ -548,7 +551,7 @@ export class Explorer {
 	}
 
 	async addExistingFolder() {
-		const folder = await promptDialog({ title: "Add Existing Folder as Project", message: "The folder, relative to the solution's folder.", placeholder: "tools/packer", confirm: "Add" });
+		const folder = await promptDialog({ title: "Add Existing Folder as Project", message: "The folder, relative to the solution's folder.", placeholder: "tools/packer", confirm: "Add", draft: "editor.addFolder" });
 		if (folder) await this.project("project.add", { folder }, (made) => "Added the project " + made.project + ".");
 	}
 

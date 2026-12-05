@@ -3,6 +3,7 @@
 // settings window's own rows for the other websearch.* keys. Every setting here is the app tier's.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { engineTestLine, lastSearchLine, searxLine, seconds, torLine, withEngine, withoutEngine } from "./model.js";
 
 const ENGINES = "websearch.engines";
@@ -22,6 +23,10 @@ export class SearchPage {
 		this.statusEl = h("div.ws-status");
 		this.enginesEl = h("div.ws-engines");
 		this.optionsEl = h("div.ws-options");
+		// The engine to add: one box for the page's life, so what is typed outlives the list drawn again around it.
+		this.addInput = h("input.input-field.ws-add", { list: "ws-catalog", placeholder: "Add an engine by SearXNG's name", "aria-label": "Engine to add", spellcheck: "false",
+			on: { keydown: (e) => e.key === "Enter" && this.addEngine() } });
+		this.addDraft = keepDraft(this.addInput, "websearch.addEngine");
 		replace(ctx.el,
 			h("div.set-crumbs", null, "Web" + ARROW + "Search" + DOT, h("span.mono", null, "websearch.*")),
 			h("h1", null, "Search"),
@@ -116,26 +121,32 @@ export class SearchPage {
 				h("span.ws-engine-test.ws-" + line.tone, null, line.text),
 				h("button.btn.flat", { title: "Remove " + name, "aria-label": "Remove " + name, disabled: engines.length < 2, on: { click: () => this.setEngines(withoutEngine(engines, name)) } }, icon("close")));
 		});
-		const input = h("input.input-field.ws-add", { list: "ws-catalog", placeholder: "Add an engine by SearXNG's name", "aria-label": "Engine to add", spellcheck: "false" });
-		const add = () => this.setEngines(withEngine(engines, input.value));
-		input.addEventListener("keydown", (e) => {
-			if (e.key === "Enter") add();
-		});
 		const offered = this.catalog.filter((e) => !engines.includes(e.name));
+		const typing = document.activeElement === this.addInput;
 		replace(this.enginesEl,
 			h("div.ws-engine-list", null, rows),
 			h("div.set-bar", null,
-				input,
+				this.addInput,
 				h("datalist", { id: "ws-catalog" }, offered.map((e) => h("option", { value: e.name }, e.categories.join(", ")))),
-				h("button.btn", { on: { click: add } }, icon("add"), "Add"),
+				h("button.btn", { on: { click: () => this.addEngine() } }, icon("add"), "Add"),
 				h("button.btn", { disabled: this.busy.test, on: { click: () => this.testEngines() } }, icon("beaker"), this.busy.test ? "Testing..." : "Test engines"),
 				note(this.notes.engines)));
+		if (typing) this.addInput.focus({ preventScroll: true });
 	}
 
+	// The engine typed joins the list; the box empties once the setting has it.
+	async addEngine() {
+		if (await this.setEngines(withEngine(this.value(ENGINES) || [], this.addInput.value))) return;
+		this.addInput.value = "";
+		this.addDraft.clear();
+	}
+
+	// Resolves the setting's refusal, "" when it took the list.
 	async setEngines(list) {
 		const error = await this.settings.set(ENGINES, list, "app");
 		this.notes.engines = error ? { text: error, tone: "bad" } : null;
 		this.renderEngines();
+		return error || "";
 	}
 
 	async testEngines() {
@@ -159,6 +170,8 @@ export class SearchPage {
 
 	tryPanel() {
 		const input = h("input.input-field.ws-query", { placeholder: "Search the web as the AI would", "aria-label": "Search the web", spellcheck: "false" });
+		// The query stays in the box after a search, and so for the next time the page opens.
+		keepDraft(input, "websearch.query");
 		const out = h("div.ws-results");
 		const go = async () => {
 			const query = input.value.trim();

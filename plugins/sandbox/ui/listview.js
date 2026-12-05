@@ -84,5 +84,6 @@ export async function askValidateCommand(store, lastCommand) {
 		message: "The command to run in each sandbox (sandboxes with a validate command of their own run it when this is empty). Build into build/$IED_SANDBOX: sandboxes share the workspace and run at once.",
 		value: last || lastCommand || "",
 		placeholder: "cmake -B build/$IED_SANDBOX && cmake --build build/$IED_SANDBOX && ctest --test-dir build/$IED_SANDBOX",
+		draft: "sandbox.validateAll",
 	});
 }

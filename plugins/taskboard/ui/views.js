@@ -4,6 +4,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { confirmDialog, promptDialog } from "/ui-kit/dialog.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { isPhone, showMenu, TaskActions } from "./actions.js";
 import { startTask } from "./newtask.js";
 import { coalesced, draftsOf, freeViewName, newViewId, parseFilter, storeOf, VIEW_KINDS, viewKindOf, viewOf, viewsOf } from "./model.js";
@@ -62,6 +63,7 @@ export function newViewDialog(ied, store, { kind = "list", filter = "" } = {}) {
 				problem.textContent = e.message;
 				return null;
 			}
+			kept.forEach((draft) => draft.clear());
 			finish(id);
 			return ied.tabs.open(viewRef(id), { preview: false });
 		};
@@ -80,6 +82,9 @@ export function newViewDialog(ied, store, { kind = "list", filter = "" } = {}) {
 		h("div.dialog-buttons", null, h("button.btn", { on: { click: () => finish(null) } }, "Cancel"), h("span.grow"), h("button.btn.primary", { on: { click: make } }, "Create")));
 		const veil = h("div.dialog-veil", { on: { mousedown: (event) => event.target === veil && finish(null) } }, box);
 		name.value = freeViewName(views, viewKindOf(chosen).label);
+		// What is typed is kept until the view is made (docs/15 "Never lose input"); a kept name counts as typed.
+		const atEnd = (text) => name.setSelectionRange(text.length, text.length);
+		const kept = [keepDraft(name, "taskboard.newView.name", { restored: atEnd }), keepDraft(filterField, "taskboard.newView.filter")];
 		showKinds();
 		document.body.append(veil);
 		name.focus();

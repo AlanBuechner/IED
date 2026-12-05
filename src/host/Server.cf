@@ -47,6 +47,7 @@ namespace Ied
 		m_Blobs = new Blobs();
 		m_Outputs = new Outputs(self);
 		m_Layouts = new Layouts(self);
+		m_Drafts = new Drafts(self);
 		m_Trash = new Trash(self);
 		m_Search = new Search(self);
 		m_Diagnostics = new Diagnostics(self);

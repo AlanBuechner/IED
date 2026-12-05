@@ -3,6 +3,7 @@
 // comes from the server's tasks:<wsId> topic, so every window shows the same selections and the same runs.
 
 import { h, icon, iconFrom, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 
 const TICK_MS = 1000;
 
@@ -196,7 +197,15 @@ function variableElement(variable, state) {
 		return h("label.tb-toggle", { title: label }, h("input", { type: "checkbox", checked: variable.value === "true" ? "" : null, on: { change: (event) => state.select(variable.key, event.target.checked ? "true" : "false") } }), label);
 	}
 	if (variable.kind === "text") {
-		return h("input.input-field.tb-text", { value: variable.value, title: label, "aria-label": label, on: { change: (event) => state.select(variable.key, event.target.value) } });
+		// Kept as typed until it is chosen (Enter or leaving the box): a toolbar drawn again or a page closed first loses
+		// none of it (docs/15 "Never lose input").
+		const unsaved = () => field.classList.toggle("unsaved", field.value !== variable.value);
+		const field = h("input.input-field.tb-text", { value: variable.value, title: label, "aria-label": label, on: { input: unsaved, change: (event) => {
+			state.select(variable.key, event.target.value);
+			draft.clear();
+		} } });
+		const draft = keepDraft(field, "toolbar.variable:" + variable.key, { restored: unsaved });
+		return field;
 	}
 	return h("select.input-field.tb-select", { title: label, "aria-label": label, on: { change: (event) => state.select(variable.key, event.target.value) } },
 		...variable.values.map((value) => h("option", { value, selected: value === variable.value ? "" : null }, value)));

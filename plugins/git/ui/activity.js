@@ -6,6 +6,7 @@
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { MenuHost } from "/ui-kit/menu.js";
 import { confirmDialog, promptDialog } from "/ui-kit/dialog.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { RepoModel, ReposModel, labelsByOid } from "./model.js";
 import { GraphList } from "./graphlist.js";
 import { RefsPane } from "./refspane.js";
@@ -70,15 +71,28 @@ export class GitActivityView {
 			discard: (paths) => this.discard(paths),
 			commit: (message, amend) => this.commit(message, amend),
 			lastMessage: async () => ((await this.call("git.lastMessage", {})) || { message: "" }).message,
-			draft: (text) => store("ied.git.draft:" + this.wsId, text),
 			fileIcon: (path) => this.ied.icons.file(path),
-		}, stored("ied.git.draft:" + this.wsId, ""));
+		}, this.legacyDraft());
 		this.diff = new DiffPane(this.ied, { open: (path) => this.open(path), mode: (mode) => store("ied.git.diffMode", mode) }, stored("ied.git.diffMode", "inline"));
 		this.build();
 		this.stopRepos = this.ied.client.subscribe("gitrepos:" + this.wsId, {
 			snap: (data) => this.reposChanged(data),
 			evt: (kind, data) => this.reposChanged(data),
 		});
+	}
+
+	// The commit message an older IED kept in this browser (the server keeps it now, ChangesPane): taken once.
+	legacyDraft() {
+		const key = "ied.git.draft:" + this.wsId;
+		const text = stored(key, "");
+		return { text: typeof text === "string" ? text : "", taken: () => {
+			try {
+				localStorage.removeItem(key);
+			}
+			catch {
+				// a private window kept nothing
+			}
+		} };
 	}
 
 	dispose() {
@@ -94,6 +108,7 @@ export class GitActivityView {
 		this.pushCount = h("span.count");
 		this.pullCount = h("span.count");
 		this.search = h("input.input-field.git-search", { type: "search", placeholder: "Search message, author, hash", "aria-label": "Search commits", on: { input: () => this.searchSoon() } });
+		keepDraft(this.search, "git.search");
 		this.localChip = h("button.chip.solid.phone-only", { on: { click: () => this.select(LOCAL) } });
 		this.syncChip = h("button.chip.phone-only", { on: { click: () => this.push() } });
 		this.moreChip = h("button.chip.phone-only", { title: "Git actions", "aria-label": "Git actions", on: { click: (e) => this.phoneMenu(e) } }, icon("ellipsis"));
@@ -369,13 +384,13 @@ export class GitActivityView {
 	}
 
 	async newBranch(from) {
-		const name = await promptDialog({ title: "New branch", message: from ? "From " + from.slice(0, 7) : "From HEAD", placeholder: "feature/name", confirm: "Create and check out", check: branchProblem });
+		const name = await promptDialog({ title: "New branch", message: from ? "From " + from.slice(0, 7) : "From HEAD", placeholder: "feature/name", confirm: "Create and check out", check: branchProblem, draft: "git.newBranch" });
 		if (name) await this.call("git.branch", { name, from: from || undefined, checkout: true });
 	}
 
 	async stash() {
 		if (!this.model.localCount()) return this.ied.toast("No local changes to stash.", { level: "info" });
-		const message = await promptDialog({ title: "Stash local changes", message: "Untracked files are stashed too.", placeholder: "What they are", confirm: "Stash", check: () => "" });
+		const message = await promptDialog({ title: "Stash local changes", message: "Untracked files are stashed too.", placeholder: "What they are", confirm: "Stash", check: () => "", draft: "git.stash" });
 		if (message !== null) await this.call("git.stash", { message, untracked: true });
 	}
 

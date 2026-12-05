@@ -4515,6 +4515,117 @@ def close_tab(run, ref):
 		run.page.click(".tab[data-ref='%s'] .x" % ref)
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Drafts (docs/15 "Never lose input", docs/10 "Drafts"): what is typed in a box and not used yet is kept by the server.
+
+DRAFTS_SENT = "async () => { const d = (await import('/ui-kit/drafts.js')).drafts; return d.loaded && d.pending.size === 0 && !d.timer; }"
+KEPT_DRAFTS = "async () => Object.fromEntries((await import('/ui-kit/drafts.js')).drafts.texts)"
+
+
+def drafts_sent(run):
+	"""What was typed has gone to the server (half a second after typing stops)."""
+	deadline = time.monotonic() + 10
+	while not run.page.evaluate(DRAFTS_SENT):
+		check(time.monotonic() < deadline, "the drafts were not sent")
+		time.sleep(0.1)
+	time.sleep(0.3)
+
+
+def wait_value(run, selector, text):
+	run.page.wait_for_function("([sel, text]) => { const e = document.querySelector(sel); return Boolean(e) && e.value === text; }", arg=[selector, text], timeout=10000)
+
+
+@scenario(viewports=("desktop", "phone"), targets=("real",))
+def drafts_kept(run):
+	"""The answer to a chat's question and the task board's Request Changes come back after the box closed and after
+	the page was closed, and are forgotten once used; the git commit message survives a reload. A restart of the server
+	is a server check (test_drafts)."""
+	page = open_chat(run)
+	run.target.queue_model(
+		model_script({"toolCall": {"name": "ask_user", "arguments": {"question": "Which greeting should it print?"}}}, {"finish": "tool_calls"}),
+		model_script({"text": "Printing it.", "chunk": 6}, {"finish": "stop"}))
+	send(page, "write the greeting")
+	chat = ".view[data-ref='chat:%s']" % run.chat_id
+	answer = chat + " .chat-question input"
+	page.wait_for_selector(answer, timeout=20000)
+	page.fill(answer, "Hello there, and welcome")
+	drafts_sent(run)
+	run.shot("answer-typed")
+	page.context.close()
+	page = run.open(fresh=False)
+	show_chat(run)
+	wait_value(run, answer, "Hello there, and welcome")
+	run.shot("answer-kept")
+	page.click(chat + " .chat-question .btn.primary")
+	page.wait_for_selector(chat + " .chat-foot:has-text('Finished')", timeout=30000)
+	drafts_sent(run)
+	check(not [key for key in page.evaluate(KEPT_DRAFTS) if key.startswith("chat.answer:")], "the answer sent is forgotten: %r" % page.evaluate(KEPT_DRAFTS))
+
+	# Request Changes: closed with Escape and asked again, then the page closed; sending it forgets it.
+	page = open_tasks(run)
+	task = make_task(run, "Write the greeting", description="Say hello.")
+	tasks_call(run, "move", id=task, column="ready", before="")
+	run.target.queue_model(model_script(finish_call("The greeting is written."), {"finish": "tool_calls"}))
+	tasks_call(run, "queue", paused=False)
+	wait_review(run, {"Write the greeting"})
+	show_column(run, "Review")
+	page.click(".tk-card:has-text('Write the greeting')")
+	page.wait_for_selector(".tk-entry.run:has-text('Finished')")
+	changes = ".tk-task-head .btn:has-text('Request Changes')"
+	text = "Make it warmer." + chr(10) + "And name the player."
+	page.click(changes)
+	page.fill(".tk-dialog-text", text)
+	page.keyboard.press("Escape")
+	page.wait_for_selector(".tk-dialog-text", state="detached")
+	page.click(changes)
+	wait_value(run, ".tk-dialog-text", text)
+	run.shot("changes-asked-again")
+	page.keyboard.press("Escape")
+	drafts_sent(run)
+	page.context.close()
+	page = run.open(fresh=False)
+	show_tasks(run)
+	show_column(run, "Review")
+	page.click(".tk-card:has-text('Write the greeting')")
+	page.click(changes)
+	wait_value(run, ".tk-dialog-text", text)
+	run.shot("changes-kept")
+	run.target.queue_model(model_script(finish_call("The greeting is warmer now.", "f2"), {"finish": "tool_calls"}))
+	page.click(".dialog .btn.primary")
+	page.wait_for_function("document.querySelectorAll('.tk-entry.run').length === 2", timeout=30000)
+	drafts_sent(run)
+	check("taskboard.changes:" + task not in page.evaluate(KEPT_DRAFTS), "the changes sent are forgotten")
+	page.click(changes)
+	wait_value(run, ".tk-dialog-text", "")
+	page.keyboard.press("Escape")
+	tasks_call(run, "queue", paused=True)
+	if run.phone:
+		return
+
+	# The commit message, through a reload; emptied, it is forgotten.
+	page = open_git(run)
+	notes = os.path.join(run.target.workspace, "src", "e2e-drafts.txt")
+	with open(notes, "w", encoding="utf-8") as f:
+		f.write("kept" + chr(10))
+	try:
+		page.wait_for_selector(".git-row.local")
+		page.click(".git-row.local")
+		message = "Say hello" + chr(10) + chr(10) + "The greeting is warmer."
+		page.fill(".git-message", message)
+		drafts_sent(run)
+		page.reload()
+		page.wait_for_function("document.documentElement.dataset.ready === '1' && window.ied_shell && ied_shell.client.state === 'live'", timeout=20000)
+		page.wait_for_selector(".git-row.local", timeout=20000)
+		page.click(".git-row.local")
+		wait_value(run, ".git-message", message)
+		run.shot("commit-message-kept")
+		page.fill(".git-message", "")
+		drafts_sent(run)
+		check("git.commit" not in page.evaluate(KEPT_DRAFTS), "an emptied message is forgotten")
+	finally:
+		os.remove(notes)
+
+
 @scenario(viewports=("desktop", "phone"), targets=("real",))
 def task_views(run):
 	"""Views as Jira has them: a List made with New View (filtered, sorted and grouped, all of it kept with the board), a

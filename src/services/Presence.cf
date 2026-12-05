@@ -42,6 +42,8 @@ namespace Ied
 		Core::Array<Core::String> methods = MasterMethods();
 		Core::Array<Core::String> topics;
 		topics.Push(Core::String("server"));
+		// The drafts typed with no workspace shown (Drafts.ch); draft.set reaches the master by naming no wsId.
+		topics.Push(Core::String("drafts"));
 		m_Server->m_Code->Registered(methods, topics);
 		JsonWriter json;
 		json.BeginObject();

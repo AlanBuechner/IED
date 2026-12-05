@@ -4,6 +4,7 @@
 
 import { h, icon, isTextInput, replace } from "/ui-kit/dom.js";
 import { confirmDialog } from "/ui-kit/dialog.js";
+import { forgetDraft, keepDraft } from "/ui-kit/drafts.js";
 import { showImage } from "/ui-kit/imageview.js";
 import { showMenu, TaskActions } from "./actions.js";
 import { labelChip } from "./boardview.js";
@@ -44,11 +45,17 @@ export class TaskView {
 		this.renderSoon = coalesced(() => this.renderAll());
 		this.build();
 		this.stop = this.store.on((kind, data) => this.event(kind, data));
+		// The page hidden or closed: what is typed and waits for its save goes now (docs/15 "Never lose input").
+		this.leaving = (event) => (event.type === "pagehide" || document.visibilityState === "hidden") && this.flush();
+		window.addEventListener("pagehide", this.leaving);
+		document.addEventListener("visibilitychange", this.leaving);
 		this.load();
 	}
 
 	dispose() {
 		this.stop();
+		window.removeEventListener("pagehide", this.leaving);
+		document.removeEventListener("visibilitychange", this.leaving);
 		this.renderSoon.cancel();
 		clearTimeout(this.reloadTimer);
 		const id = this.id;
@@ -473,6 +480,8 @@ export class TaskView {
 			},
 			blur: () => add.value.trim() && this.addEntries([add.value]),
 		} });
+		// An entry typed and not added yet is kept (docs/15 "Never lose input") until it is on the list.
+		keepDraft(add, "taskboard.checkAdd:" + this.id);
 		replace(this.checklist, this.section("Checklist", items.length ? done + "/" + items.length : 0),
 			items.length ? h("div.tk-bar", null, h("div.tk-bar-fill", { style: { width: Math.round(done / items.length * 100) + "%" } })) : null,
 			h("div.tk-checks", null, items.map((entry, index) => this.entryEl(entry, index))), add);
@@ -546,6 +555,7 @@ export class TaskView {
 		const texts = lines.map((line) => line.trim()).filter(Boolean);
 		if (!texts.length) return;
 		add.value = "";
+		forgetDraft("taskboard.checkAdd:" + this.id);
 		this.task.checklist = (this.task.checklist || []).concat(texts.map((text) => ({ text, done: false })));
 		const focused = document.activeElement === add;
 		await this.saveEntries(true);
@@ -679,6 +689,8 @@ export class TaskView {
 		const send = h("button.btn", { title: "Ctrl+Enter", on: { click: () => this.comment(box, send) } }, "Comment");
 		box.value = typed;
 		send.disabled = !typed.trim();
+		// A comment typed and not sent is kept until it is (docs/15 "Never lose input").
+		keepDraft(box, "taskboard.comment:" + this.id);
 		replace(this.activity, this.section("Activity", entries.length), h("div.tk-activity", null, entries.map((e) => e.el())), h("div.tk-comment-new", null, box, send));
 		if (typed) grow(box);
 		if (focused) box.focus({ preventScroll: true });
@@ -690,6 +702,7 @@ export class TaskView {
 		send.disabled = true;
 		if (await this.store.attempt("comment", { id: this.id, text })) {
 			box.value = "";
+			forgetDraft("taskboard.comment:" + this.id);
 			grow(box);
 		}
 		else send.disabled = false;
@@ -792,6 +805,7 @@ export class TaskView {
 		const add = (text) => {
 			const label = text.trim().slice(0, 60);
 			input.value = "";
+			forgetDraft("taskboard.label:" + this.id);
 			if (label && !labels.some((l) => l.toLowerCase() === label.toLowerCase())) {
 				input.blur();
 				this.save({ labels: [...labels, label] }, true).then(() => {
@@ -814,6 +828,7 @@ export class TaskView {
 			change: () => add(input.value),
 			blur: () => setTimeout(() => this.task && this.renderSide(), 0),
 		} });
+		keepDraft(input, "taskboard.label:" + this.id);
 		return h("div.tk-label-field", null, labels.map((label) => labelChip(label, () => this.save({ labels: labels.filter((l) => l !== label) }, true))), input,
 			h("datalist", { id: listId }, labelsOf(this.store.board).filter((l) => !labels.includes(l)).map((l) => h("option", { value: l }))));
 	}

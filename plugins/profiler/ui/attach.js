@@ -6,6 +6,7 @@
 // usual (the first one is opened). On a phone it is a bottom sheet.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 
 const PHONE = "(max-width: 719px)";
 
@@ -46,7 +47,10 @@ export function showAttach(ied, wsId, attached) {
 	const before = document.activeElement;
 	let processes = [];
 	let chosen = null;
+	let looking = false;   // prof.processes is on its way: the list says so until it answers
 	const filter = h("input.input-field.prof-attach-filter", { type: "search", placeholder: "Filter by name or pid", "aria-label": "Filter processes", spellcheck: "false", on: { input: () => draw() } });
+	// The filter stays for the next time, as VS's does.
+	keepDraft(filter, "profiler.attachFilter");
 	const children = h("input", { type: "checkbox", checked: true, "aria-label": "Include child processes" });
 	const list = h("div.prof-attach-list", { role: "tree", "aria-label": "Processes" });
 	const problem = h("div.dialog-problem.c-error", { hidden: true });
@@ -77,6 +81,7 @@ export function showAttach(ied, wsId, attached) {
 	document.body.append(veil);
 
 	function draw() {
+		if (looking) return;
 		const rows = processRows(processes).filter(({ process }) => processMatches(process, filter.value));
 		if (!processes.length) {
 			replace(list, h("div.muted.prof-attach-empty", null, "No program that profiles is running. A program started from IED's Profile task is connected already; one built without IED's profiling cannot be attached."));
@@ -112,6 +117,7 @@ export function showAttach(ied, wsId, attached) {
 
 	async function load() {
 		replace(list, h("div.muted.prof-attach-empty", null, "Looking for programs..."));
+		looking = true;
 		try {
 			processes = (await ied.client.request("prof.processes", { wsId })).processes || [];
 		}
@@ -120,6 +126,7 @@ export function showAttach(ied, wsId, attached) {
 			problem.textContent = e.message || String(e);
 			problem.hidden = false;
 		}
+		looking = false;
 		if (chosen !== null && !processes.some((p) => p.pid === chosen)) chosen = null;
 		attachButton.disabled = chosen === null;
 		draw();

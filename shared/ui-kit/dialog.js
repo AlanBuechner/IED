@@ -3,6 +3,7 @@
 //     if (await confirmDialog({ title: "Delete", message: "'a.c' will be deleted permanently.", confirm: "Delete" })) ...
 
 import { h } from "./dom.js";
+import { keepDraft } from "./drafts.js";
 
 // Resolves true when the person confirms, false otherwise. `danger` marks the confirm button as destructive.
 export function confirmDialog({ title, message, confirm = "OK", cancel = "Cancel", danger = false }) {
@@ -74,8 +75,9 @@ export function choiceDialog({ title, message, choices, cancel = "Cancel" }) {
 }
 
 // A question with a text answer (a branch name, a stash message): resolves the text, trimmed, or null when cancelled.
-// Enter answers; Escape or a click outside cancels. `check` returns why a text cannot be the answer, or "".
-export function promptDialog({ title, message, value = "", placeholder = "", confirm = "OK", cancel = "Cancel", check = () => "" }) {
+// Enter answers; Escape or a click outside cancels. `check` returns why a text cannot be the answer, or "". With `draft`
+// (a key, drafts.js) what is typed is kept until it is the answer: a cancelled or lost dialog asked again has it back.
+export function promptDialog({ title, message, value = "", placeholder = "", confirm = "OK", cancel = "Cancel", check = () => "", draft = "" }) {
 	return new Promise((resolve) => {
 		const previous = document.activeElement;
 		const phone = window.matchMedia("(max-width: 719px)").matches;
@@ -86,11 +88,15 @@ export function promptDialog({ title, message, value = "", placeholder = "", con
 		};
 		const problem = h("div.dialog-problem.c-error");
 		const field = h("input.input-field", { type: "text", value, placeholder, "aria-label": title, spellcheck: "false" });
+		// A kept text is gone on with: the caret after it.
+		const kept = draft ? keepDraft(field, draft, { restored: (text) => field.setSelectionRange(text.length, text.length) }) : null;
 		const answer = () => {
 			const text = field.value.trim();
 			const why = text ? check(text) : "A name is needed";
 			problem.textContent = why;
-			if (!why) finish(text);
+			if (why) return;
+			if (kept) kept.clear();
+			finish(text);
 		};
 		const yes = h("button.btn.primary", { on: { click: answer } }, confirm);
 		const no = h("button.btn", { on: { click: () => finish(null) } }, cancel);

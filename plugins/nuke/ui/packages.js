@@ -5,6 +5,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { confirmDialog, choiceDialog } from "/ui-kit/dialog.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import {
 	browseRows, checkoutOf, descriptionOf, filtered, installedRows, packageName, requirementFor, requirementMeaning, requirementOf,
 	rowBringing, sameRepository, sourceOf, addWords, treeLink, updateOf, updateRows,
@@ -38,6 +39,7 @@ export class PackagesView {
 	build() {
 		this.tabButtons = TABS.map(([id, label]) => h("button.pm-tab", { role: "tab", dataset: { tab: id }, on: { click: () => this.choose(id) } }, label));
 		this.search = h("input.input-field.pm-search", { type: "search", placeholder: "Search", "aria-label": "Search the packages", on: { input: () => this.render() } });
+		keepDraft(this.search, "nuke.packageSearch");
 		this.busy = h("span.pm-busy.muted", { role: "status" });
 		this.bar = h("div.pm-bar", null, h("nav.pm-tabs", { role: "tablist" }, this.tabButtons), this.search, this.busy,
 			h("button.ib", { title: "Refresh (what this machine knows)", "aria-label": "Refresh", on: { click: () => this.refresh(false) } }, icon("refresh")),

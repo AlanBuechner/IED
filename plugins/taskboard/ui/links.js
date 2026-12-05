@@ -91,7 +91,7 @@ export async function pickLink(ied, store, kind, exceptId, add) {
 		}
 		else if (kind === "task") link = await pickTask(store, exceptId, "Task");
 		else {
-			const url = await promptDialog({ title: "Link a Web Page", placeholder: "https://", confirm: "Link", check: (text) => (/^https?:\/\/\S+$/i.test(text) ? "" : "An address that begins with http:// or https://") });
+			const url = await promptDialog({ title: "Link a Web Page", placeholder: "https://", confirm: "Link", check: (text) => (/^https?:\/\/\S+$/i.test(text) ? "" : "An address that begins with http:// or https://"), draft: "taskboard.linkPage" });
 			link = url ? { kind: "url", ref: url } : null;
 		}
 	}

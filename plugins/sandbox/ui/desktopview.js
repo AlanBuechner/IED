@@ -154,7 +154,7 @@ export class DesktopView {
 		const command = await promptDialog({
 			title: (debug ? "Debug on " : "Launch on ") + this.name,
 			message: debug ? "A program to run under gdb on this desktop: a crash shows the signal and every thread's backtrace (the sandbox needs the debug preset)." : "A program to start on this desktop, as a shell line run in /workspace.",
-			value: this.lastCommand || "", placeholder: "build/$IED_SANDBOX/app",
+			value: this.lastCommand || "", placeholder: "build/$IED_SANDBOX/app", draft: "sandbox.launch:" + this.name,
 		});
 		if (!command || !command.trim()) return;
 		this.lastCommand = command;

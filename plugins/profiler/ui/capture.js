@@ -383,7 +383,8 @@ export class CaptureView {
 			this.ied.toast("Select a range (Shift+drag) or a zone first; the note covers it.", { level: "info" });
 			return;
 		}
-		const text = await promptDialog({ title: "Note " + noteRange({ fromNs: target.from, toNs: target.to }), placeholder: "What happens here", confirm: "Add note", check: (v) => (v.trim() ? "" : "Write the note") });
+		const text = await promptDialog({ title: "Note " + noteRange({ fromNs: target.from, toNs: target.to }), placeholder: "What happens here", confirm: "Add note", check: (v) => (v.trim() ? "" : "Write the note"),
+			draft: "profiler.note:" + this.captureId });
 		if (!text) return;
 		const added = await this.request("prof.annotate", { captureId: this.captureId, from: Math.round(target.from), to: Math.round(target.to), text });
 		if (added) {
@@ -406,7 +407,8 @@ export class CaptureView {
 	}
 
 	async editNote(note) {
-		const text = await promptDialog({ title: "Note " + noteRange(note), value: note.text, confirm: "Save", check: (v) => (v.trim() ? "" : "Write the note") });
+		const text = await promptDialog({ title: "Note " + noteRange(note), value: note.text, confirm: "Save", check: (v) => (v.trim() ? "" : "Write the note"),
+			draft: "profiler.note:" + this.captureId + ":" + note.id });
 		if (text && text !== note.text) await this.request("prof.updateAnnotation", { captureId: this.captureId, id: note.id, text });
 	}
 
@@ -439,7 +441,8 @@ export class CaptureView {
 	// look closer.
 	async askAi(zone) {
 		const scope = this.scope();
-		const question = await promptDialog({ title: "Ask AI about this " + (zone ? "zone" : scope.label), value: zone ? "Why is " + zone.name + " slow, and what would make it faster?" : "Where does the time go here?", confirm: "Ask" });
+		const question = await promptDialog({ title: "Ask AI about this " + (zone ? "zone" : scope.label), value: zone ? "Why is " + zone.name + " slow, and what would make it faster?" : "Where does the time go here?", confirm: "Ask",
+			draft: "profiler.ask:" + this.captureId });
 		if (!question) return;
 		const lines = [question, "", "Profiler capture " + this.captureId + (this.status ? " (" + this.status.app + ")" : "") + ", " + scope.label + " " + instant(scope.from, scope.to - scope.from) + " to " + instant(scope.to, scope.to - scope.from) + "."];
 		const notes = this.notes.filter((n) => n.toNs >= scope.from && n.fromNs <= scope.to);

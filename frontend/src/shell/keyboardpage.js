@@ -6,6 +6,7 @@
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { formatBinding, keyOfEvent } from "./keys.js";
 import { changed, commandLabel, commandRows, conflicts, withDefaults, withKey, withoutKey } from "./keyboardmodel.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 
 const KEY = "keyboard.bindings";
 
@@ -14,6 +15,7 @@ export class KeyboardPage {
 		this.shell = shell;
 		this.ctx = ctx;
 		this.search = h("input.input-field.kb-search", { type: "search", placeholder: "Search commands and keys", "aria-label": "Search commands and keys", on: { input: () => this.render() } });
+		keepDraft(this.search, "keyboard.search");
 		this.onlyChanged = h("input", { type: "checkbox", "aria-label": "Only what I changed", on: { change: () => this.render() } });
 		this.list = h("div.kb-list", { role: "table", "aria-label": "Keyboard shortcuts" });
 		ctx.el.append(h("div.kb-page", null,
@@ -79,10 +81,14 @@ export class KeyboardPage {
 		const clash = h("div.kb-clash.c-warn");
 		const firstDefault = row.keys.find((k) => !k.user);
 		const when = h("input.input-field", { type: "text", value: firstDefault ? firstDefault.when : "", placeholder: "When (optional): activeTabKind == 'doc'", "aria-label": "When", spellcheck: "false" });
+		// The when-clause typed is kept until a shortcut is added with it (docs/15 "Never lose input").
+		const draft = keepDraft(when, "keyboard.when:" + row.command);
 		const finish = (accept) => {
 			this.shell.keybindings.recording = false;
 			veil.remove();
-			if (accept && keys.length) this.write(withKey(this.entries(), row.command, row.args, keys.join(" "), when.value.trim()));
+			if (!accept || !keys.length) return;
+			this.write(withKey(this.entries(), row.command, row.args, keys.join(" "), when.value.trim()));
+			draft.clear();
 		};
 		const update = () => {
 			shown.textContent = keys.length ? formatBinding(keys) : "Press the shortcut";

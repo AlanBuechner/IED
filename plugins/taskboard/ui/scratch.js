@@ -51,7 +51,7 @@ export async function openPage(ied, name) {
 
 export async function newPage(ied) {
 	const store = storeOf(ied, ied.workspace.wsId);
-	const name = await promptDialog({ title: "New Page", placeholder: "Ideas for the next version", confirm: "Create", check: (text) => pageProblem(text, store.board.pages) });
+	const name = await promptDialog({ title: "New Page", placeholder: "Ideas for the next version", confirm: "Create", check: (text) => pageProblem(text, store.board.pages), draft: "taskboard.newPage" });
 	if (name) await openPage(ied, name);
 }
 

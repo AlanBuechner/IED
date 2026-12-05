@@ -7,6 +7,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { MenuHost } from "/ui-kit/menu.js";
+import { forgetDraft, keepDraft } from "/ui-kit/drafts.js";
 import { TIERS, controlKind, findPage, inputText, isModified, pageGroups, pageOwning, parseInput, problemsFor, searchByPage, settingTitle, settingsPages, sourceLabel } from "./settingsmodel.js";
 import { KeyboardPage } from "./keyboardpage.js";
 import { LanguageToolsPage } from "./languagetools.js";
@@ -81,6 +82,7 @@ class SettingsView {
 			this.query = this.searchField.value;
 			this.renderPage();
 		});
+		keepDraft(this.searchField, "settings.search");
 		this.modifiedButton = h("button.btn.flat.set-modified-only", { "aria-pressed": "false", title: "Show only the settings set in some tier", on: { click: () => this.setModifiedOnly(!this.modifiedOnly) } }, icon("filter"), "Modified only");
 		this.foldButtons = h("span.set-folds", null,
 			h("button.ib", { title: "Expand all groups", "aria-label": "Expand all groups", on: { click: () => this.foldAll(false) } }, icon("expand-all")),
@@ -112,6 +114,12 @@ class SettingsView {
 	// What a request about the settings names of the workspace: nothing, without one.
 	scope() {
 		return this.ctx.wsId ? { wsId: this.ctx.wsId } : {};
+	}
+
+	// The draft of a setting's field in a tier (docs/15 "Never lose input"): a text typed and not applied.
+	draftKey(key, tier) {
+		const at = tier || this.tier;
+		return "settings:" + at + (at === "project" ? ":" + (this.project || "") : "") + ":" + key;
 	}
 
 	async loadSchema() {
@@ -443,6 +451,7 @@ class SettingsView {
 				message.textContent = error;
 				message.hidden = false;
 			}
+			return !error;
 		};
 		if (kind === "boolean") {
 			return h("input.set-check", Object.assign({ type: "checkbox", "aria-label": key, on: { change: (event) => commit(event.target.checked) } }, value ? { checked: true } : {}, disabled));
@@ -455,12 +464,21 @@ class SettingsView {
 			? h("textarea.input-field.set-json", Object.assign({ "aria-label": key, spellcheck: "false", rows: String(Math.min(12, inputText(kind, value).split("\n").length + 1)) }, disabled))
 			: h("input.input-field", Object.assign({ "aria-label": key, type: kind === "string" ? "text" : "number", spellcheck: "false" }, disabled));
 		field.value = inputText(kind, value);
+		// A text typed and not applied (refused, or the page closed first) is kept and shown again, marked unsaved, until
+		// it is applied, Escape takes the value back or the setting is reset.
+		const unsaved = () => field.classList.toggle("unsaved", field.value !== inputText(kind, value));
+		const draft = allowed ? keepDraft(field, this.draftKey(key), { restored: unsaved }) : null;
+		field.addEventListener("input", unsaved);
 		let sent = null;   // the text last sent: the blur after an Enter does not send a refused value again
 		const apply = () => {
-			if (field.value === inputText(kind, value) || field.value === sent) return;
+			if (field.value === inputText(kind, value)) {
+				if (draft) draft.clear();
+				return;
+			}
+			if (field.value === sent) return;
 			sent = field.value;
 			try {
-				commit(parseInput(kind, field.value));
+				commit(parseInput(kind, field.value)).then((ok) => ok && draft && draft.clear());
 			}
 			catch (e) {
 				message.textContent = e.message;
@@ -473,7 +491,11 @@ class SettingsView {
 				event.preventDefault();
 				apply();
 			}
-			else if (event.key === "Escape") field.value = inputText(kind, value);
+			else if (event.key === "Escape") {
+				field.value = inputText(kind, value);
+				unsaved();
+				if (draft) draft.clear();
+			}
 		});
 		field.addEventListener("blur", apply);
 		return field;
@@ -498,6 +520,7 @@ class SettingsView {
 		if ((tier || this.tier) === "project") params.project = this.project;
 		try {
 			await this.shell.client.request("settings.reset", params);
+			forgetDraft(this.draftKey(key, tier));
 			if (this.tier === "project") this.loadProject();
 			return null;
 		}

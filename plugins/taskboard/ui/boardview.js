@@ -380,7 +380,7 @@ export class BoardView extends ViewTab {
 	}
 
 	async addColumn() {
-		const title = await promptDialog({ title: "New Column", placeholder: "Ideas", confirm: "Add", check: (text) => this.titleTaken(text, "") });
+		const title = await promptDialog({ title: "New Column", placeholder: "Ideas", confirm: "Add", check: (text) => this.titleTaken(text, ""), draft: "taskboard.newColumn" });
 		if (!title) return;
 		const columns = this.store.board.columns.slice();
 		const ready = columns.findIndex((c) => c.kind === "ready");

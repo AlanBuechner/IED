@@ -15,6 +15,7 @@ include "services/TestHooks.ch"
 include "services/Blobs.ch"
 include "services/Outputs.ch"
 include "services/Layouts.ch"
+include "services/Drafts.ch"
 include "services/Trash.ch"
 include "services/Search.ch"
 include "services/Diagnostics.ch"
@@ -78,6 +79,7 @@ namespace Ied
 		public Blobs* m_Blobs;
 		public Outputs* m_Outputs;
 		public Layouts* m_Layouts;
+		public Drafts* m_Drafts;
 		public Trash* m_Trash;
 		public Search* m_Search;
 		public Diagnostics* m_Diagnostics;

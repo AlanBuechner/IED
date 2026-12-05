@@ -6,6 +6,7 @@
 
 import { h, icon, iconFrom, replace } from "/ui-kit/dom.js";
 import { projectIconSpec } from "/ui-kit/fileglyphs.js";
+import { forgetDraft, keepDraft } from "/ui-kit/drafts.js";
 
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 const LOCATION_KEY = "ied.newProject.location";
@@ -121,6 +122,7 @@ class NewProjectDialog {
 		this.chosen = null;
 		const languages = templateLanguages(this.templates);
 		this.search = h("input.input-field.np-search", { type: "search", placeholder: "Search for templates", "aria-label": "Search for templates", spellcheck: "false", on: { input: () => this.drawList(), keydown: (event) => this.listKey(event) } });
+		keepDraft(this.search, "newProject.search");
 		this.language = h("select.input-field.np-language", { "aria-label": "Language", on: { change: () => this.drawList() } },
 			h("option", { value: "" }, "All languages"), ...languages.map((l) => h("option", { value: l.id }, l.name)));
 		this.list = h("div.np-list", { role: "listbox", "aria-label": "Project templates" });
@@ -193,6 +195,9 @@ class NewProjectDialog {
 		const canAdd = Boolean(ws && template.canAdd);
 		this.name = h("input.input-field", { type: "text", value: this.suggestedName(template), "aria-label": "Project name", spellcheck: "false", autocomplete: "off", on: { input: () => this.check(), keydown: (event) => event.key === "Enter" && this.create() } });
 		this.place = h("input.input-field.mono", { type: "text", value: this.location, "aria-label": "Location", spellcheck: "false", autocomplete: "off", on: { input: () => this.check(), keydown: (event) => event.key === "Enter" && this.create() } });
+		// What is typed is kept until the project is made (docs/15 "Never lose input").
+		keepDraft(this.name, "newProject.name:" + template.key);
+		keepDraft(this.place, "newProject.location");
 		this.solution = h("select.input-field", { "aria-label": "Solution", on: { change: () => this.check() } },
 			h("option", { value: "new" }, "Create new solution"),
 			canAdd ? h("option", { value: "add", selected: this.addTo ? "" : null }, "Add to solution '" + ws.name + "'") : null);
@@ -262,6 +267,7 @@ class NewProjectDialog {
 			return;
 		}
 		if (!adding) remember(params.location);
+		for (const key of ["newProject.search", "newProject.name:" + this.chosen.key, "newProject.location"]) forgetDraft(key);
 		this.close();
 		if (adding) this.shell.toasts.show("Added the project " + params.name + " to the solution: " + made.path, "info");
 		else {

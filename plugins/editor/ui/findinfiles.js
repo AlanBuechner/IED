@@ -1,9 +1,11 @@
 // findinfiles.js - Find in Files (VS Ctrl+Shift+F; docs/10 fs.search): a docked view, not a dialog (docs/15): the
 // query with Match Case and Regular Expression, the files to look in and to skip, and the results by file - Enter or
-// a double click opens a match at its place. The query and options stay in the view while it is open.
+// a double click opens a match at its place. The options stay in the view while it is open; the query and the files
+// to look in and to skip are kept (drafts.js) after it closes too.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { TreeView } from "/ui-kit/tree.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 
 const INCLUDE_HINT = "e.g. **/*.txt, src/**";
 const EXCLUDE_HINT = "default: build, bin, vendor, node_modules, ...";
@@ -25,6 +27,10 @@ export class FindInFiles {
 		this.regex = this.toggle("regex", "Use Regular Expressions");
 		this.include = h("input.input-field", { placeholder: INCLUDE_HINT, "aria-label": "Files to include", on: { keydown: (event) => event.key === "Enter" && this.search() } });
 		this.exclude = h("input.input-field", { placeholder: EXCLUDE_HINT, "aria-label": "Files to exclude", on: { keydown: (event) => event.key === "Enter" && this.search() } });
+		// The boxes keep what is in them after a search too, as the view does while it is open.
+		this.queryDraft = keepDraft(this.query, "findInFiles.query");
+		keepDraft(this.include, "findInFiles.include");
+		keepDraft(this.exclude, "findInFiles.exclude");
 		this.status = h("span.fif-status.muted");
 		const results = h("div.ed-fill.fif-results");
 		ctx.el.append(
@@ -56,7 +62,10 @@ export class FindInFiles {
 
 	// Starts with `text` (the editor's selection) when there is one.
 	start(text) {
-		if (text) this.query.value = text;
+		if (text) {
+			this.query.value = text;
+			this.queryDraft.changed();
+		}
 		this.focus();
 	}
 

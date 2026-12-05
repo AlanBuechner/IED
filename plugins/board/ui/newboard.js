@@ -2,9 +2,11 @@
 // (owner, 2026-11-15: "when we create a new board we should be able to select the folder separately from the name").
 // The folder field suggests the workspace's folders as it is typed - those holding boards first, then the folders
 // under what is typed (fs.list), so a path is picked a level at a time - and a folder that is not there yet is made
-// with the board. Create runs ied.board/create and says the server's refusal in place. A sheet on a phone.
+// with the board. Create runs ied.board/create and says the server's refusal in place. A sheet on a phone. A name or
+// folder typed is kept (drafts.js) until a board is made with it: a cancelled dialog opened again has it back.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 
 const FOLDER_KEY = "ied.board.newFolder";
 const DEFAULT_FOLDER = "design";
@@ -143,12 +145,15 @@ class NewBoardDialog {
 				this.check();
 			},
 		} });
+		this.nameDraft = keepDraft(this.name, "board.newName");
 		this.folder = h("input.input-field.mono", { type: "text", value: folder, placeholder: "the workspace's folder", "aria-label": "Folder", spellcheck: "false", autocomplete: "off", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", on: {
 			input: () => this.folderTyped(),
 			focus: () => this.suggest(),
 			blur: () => setTimeout(() => this.hideSuggestions(), 120),
 			keydown: (event) => this.folderKey(event),
 		} });
+		// A kept folder put back is not being typed: no suggestions under it.
+		this.folderDraft = keepDraft(this.folder, "board.newFolder", { restored: () => this.hideSuggestions() });
 		this.toggle = h("button.ib.board-new-browse", { type: "button", title: "Show the folders", "aria-label": "Show the folders", tabindex: "-1", on: {
 			mousedown: (event) => event.preventDefault(),
 			click: () => {
@@ -266,6 +271,7 @@ class NewBoardDialog {
 	// A suggested folder chosen: it goes in the field, and its own folders are offered next.
 	pick(folder) {
 		this.folder.value = folder;
+		this.folderDraft.changed();
 		this.selected = -1;
 		this.folderTyped();
 		this.folder.focus();
@@ -321,6 +327,8 @@ class NewBoardDialog {
 			return;
 		}
 		remember(folder);
+		this.nameDraft.clear();
+		this.folderDraft.clear();
 		this.finish(made.path);
 	}
 }

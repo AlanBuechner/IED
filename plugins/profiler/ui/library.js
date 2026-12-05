@@ -93,7 +93,7 @@ export class CaptureLibraryView {
 	}
 
 	async importFile() {
-		const path = await promptDialog({ title: "Import a trace", message: "A Chrome trace (.json), a pprof profile or an .iedtrace, by its path in the workspace.", placeholder: "traces/trace.json", confirm: "Import" });
+		const path = await promptDialog({ title: "Import a trace", message: "A Chrome trace (.json), a pprof profile or an .iedtrace, by its path in the workspace.", placeholder: "traces/trace.json", confirm: "Import", draft: "profiler.import" });
 		if (path) this.ied.commands.run("ied.profiler.import", { path });
 	}
 }

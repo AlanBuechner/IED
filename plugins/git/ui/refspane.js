@@ -3,6 +3,7 @@
 // commit in the graph; a double click checks a branch out; the context menu has what can be done with it.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 
 const GROUPS = ["branches", "remotes", "tags", "stashes", "worktrees", "submodules"];
 const TITLES = { branches: "Local branches", remotes: "Remotes", tags: "Tags", stashes: "Stashes", worktrees: "Worktrees", submodules: "Submodules" };
@@ -16,6 +17,7 @@ export class RefsPane {
 		this.filter = h("input.input-field", { type: "search", placeholder: "Filter refs", "aria-label": "Filter refs", on: { input: () => this.render() } });
 		this.list = h("div.git-refs-list", { role: "tree", "aria-label": "Refs" });
 		this.el = h("aside.git-refs", null, h("div.git-refs-filter", null, this.filter), this.list);
+		keepDraft(this.filter, "git.refsFilter");
 	}
 
 	show(refs) {

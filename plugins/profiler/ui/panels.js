@@ -3,6 +3,7 @@
 // the scope it is given: the timeline's selection, else its view, else the whole capture.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { duration, ms, count, instant } from "./format.js";
 
 const SEVERITIES = ["trace", "debug", "info", "warning", "error", "fatal"];
@@ -50,6 +51,7 @@ export class StatsPanel {
 		this.filter = "";
 		this.rows = [];
 		this.filterField = h("input.input-field.prof-filter", { type: "search", placeholder: "Filter zones", "aria-label": "Filter zones", on: { input: () => this.filterChanged() } });
+		keepDraft(this.filterField, "profiler.zoneFilter");
 		this.rangeLabel = h("span.muted.prof-range");
 		this.groups = h("span.seg", null, ...[["zone", "Zones"], ["thread", "Threads"], ["task", "Tasks"]].map(([key, title]) =>
 			h("span" + (key === this.groupBy ? ".on" : ""), { dataset: { group: key }, on: { click: () => this.setGroup(key) } }, title)));
@@ -132,6 +134,7 @@ export class MessagesPanel {
 			clearTimeout(this.timer);
 			this.timer = setTimeout(() => { this.text = this.filterField.value.trim(); this.load(); }, 200);
 		} } });
+		keepDraft(this.filterField, "profiler.messageFilter");
 		this.el = h("div.prof-panel", null,
 			h("div.panel-tools", null, h("span.muted", null, "Messages"), this.countLabel, h("span.grow"), this.severityPick, this.filterField),
 			h("div.scroll", null, this.list));

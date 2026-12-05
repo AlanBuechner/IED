@@ -137,7 +137,7 @@ class Workspaces:
 		ws.solution = solution
 		self.items[ws.ws_id] = ws
 		self.server.hub.add("ws:" + ws.ws_id, lambda: self.snapshot(ws))
-		for service in (self.server.layout, self.server.settings, self.server.outputs, self.server.lsp, self.server.tasks, self.server.debug, self.server.terminals, self.server.tools):
+		for service in (self.server.layout, self.server.drafts, self.server.settings, self.server.outputs, self.server.lsp, self.server.tasks, self.server.debug, self.server.terminals, self.server.tools):
 			service.opened(ws.ws_id)
 		self.server.hub.publish("server", "workspace.opened", ws.summary())
 		return ws

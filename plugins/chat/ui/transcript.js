@@ -36,7 +36,8 @@ function clock(ms) {
 	return String(at.getHours()).padStart(2, "0") + ":" + String(at.getMinutes()).padStart(2, "0");
 }
 
-// actions: {approve(approval, decision, message), allowAlways(approval), answer(question, text), openFile(path, line?),
+// actions: {approve(approval, decision, message), allowAlways(approval), answer(question, text), keepDraft(field, what,
+// options) (a card's box kept until used, /ui-kit/drafts.js), openFile(path, line?),
 // openAddress({kind, href}) (a web or mail address), openChat(chatId), codeBlock(code, fence, closed) (a fenced block's
 // colored <code>), colorDiff(path, spans)}
 export class TranscriptView {
@@ -60,6 +61,12 @@ export class TranscriptView {
 	followLink(target) {
 		if (target.kind === "path") this.actions.openFile(decodeURIComponent(target.href.split("#")[0]));
 		else this.actions.openAddress(target);
+	}
+
+	// A card's box kept (actions.keepDraft), or one that keeps nothing where no one keeps them (the tests).
+	keepDraft(field, what, options) {
+		if (this.actions.keepDraft) return this.actions.keepDraft(field, what, options);
+		return { clear: () => {}, changed: () => {}, flush: () => {}, text: "" };
 	}
 
 	// The window of the chat the model holds (chatmodel.js): a row before it while there is more before, which scrolling
@@ -427,7 +434,11 @@ export class TranscriptView {
 	approvalCard(segment, approval) {
 		const deny = h("div.chat-deny", { hidden: true });
 		const field = h("input.input-field", { placeholder: "Why not? (the model reads it)", "aria-label": "Reason for denying" });
-		const sendDeny = () => this.actions.approve(approval, "deny", field.value.trim());
+		// The reason typed and not sent is kept, its section open again when the card is made anew.
+		const draft = this.keepDraft(field, "deny:" + approval.approvalId, { restored: (text) => { deny.hidden = !text; } });
+		// Any answer to the approval uses the reason (or makes it moot): it is forgotten once the server has the answer.
+		const decide = (decision, message) => Promise.resolve(this.actions.approve(approval, decision, message)).then((ok) => ok && draft.clear());
+		const sendDeny = () => decide("deny", field.value.trim());
 		field.addEventListener("keydown", (event) => {
 			event.stopPropagation();
 			if (event.key === "Enter") sendDeny();
@@ -440,8 +451,8 @@ export class TranscriptView {
 			approval.diff ? this.diffBlock(approval.diff, (approval.args && approval.args.path) || pathOf(segment.argsText)) : null,
 			h("div.why", null, approval.why),
 			h("div.actions", null,
-				h("button.btn.primary", { title: "Alt+A", on: { click: () => this.actions.approve(approval, "allow") } }, icon("check"), "Allow once"),
-				h("button.btn", { title: "Allow calls that match " + approval.subject + " for the rest of this chat", on: { click: () => this.actions.approve(approval, "chat") } }, "Allow for this chat", h("span.muted.desk", null, ": " + approval.subject)),
+				h("button.btn.primary", { title: "Alt+A", on: { click: () => decide("allow") } }, icon("check"), "Allow once"),
+				h("button.btn", { title: "Allow calls that match " + approval.subject + " for the rest of this chat", on: { click: () => decide("chat") } }, "Allow for this chat", h("span.muted.desk", null, ": " + approval.subject)),
 				h("button.btn", { title: "Add " + approval.subject + " to ai.permissions' allow rules", on: { click: () => this.actions.allowAlways(approval) } }, "Always allow\u2026"),
 				h("button.btn", { title: "Alt+D", on: { click: () => {
 					deny.hidden = false;
@@ -455,7 +466,9 @@ export class TranscriptView {
 	// be a sentence or two), and the field for an answer of the owner's own words.
 	questionCard(segment, question) {
 		const field = h("input.input-field", { placeholder: "Your answer", "aria-label": "Your answer" });
-		const send = (text) => text && this.actions.answer(question, text);
+		// The answer typed and not sent is kept until the question is answered (an option chosen answers it too).
+		const draft = this.keepDraft(field, "answer:" + question.questionId);
+		const send = (text) => text && Promise.resolve(this.actions.answer(question, text)).then((ok) => ok && draft.clear());
 		field.addEventListener("keydown", (event) => {
 			event.stopPropagation();
 			if (event.key === "Enter") send(field.value.trim());

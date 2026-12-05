@@ -1,0 +1,83 @@
+// services/drafts: what a box holds and was not used, kept by key - newest first, an empty text forgetting it, the
+// oldest forgotten past the count and the bytes kept, and the file read back.
+
+include "services/Drafts.ch"
+
+static Core::String DraftKey(int64 n) {
+	Core::StringBuilder key;
+	key.Append("box:");
+	key.AppendInt(n);
+	return key.ToString();
+}
+
+[test("server.drafts")]
+class DraftsTests {
+	[test("kept_and_forgotten")]
+	public static void TestKeptAndForgotten() {
+		FS::Path file = FS::TempDirectory() / "ied-drafts-test" / "drafts.json";
+		FS::RemoveAll(file.Parent().CStr());
+		Ied::DraftSet drafts;
+		Core::String error;
+		drafts.Load(file.View(), error);
+		assert_true(error.IsEmpty() && drafts.All().IsEmpty(), "none yet");
+		assert_true(drafts.Set(Core::StringView("chat.answer:q1"), Core::StringView("Use the second one"), 100), "written");
+		assert_true(drafts.Set(Core::StringView("git.commit"), Core::StringView("Fix \"the\" bug\nsecond line"), 200), "another");
+		assert_se("git.commit", drafts.All()[0].m_Key.CStr(), "newest first");
+		assert_se("{\"git.commit\":\"Fix \\\"the\\\" bug\\nsecond line\",\"chat.answer:q1\":\"Use the second one\"}", drafts.Json().CStr(), "as the snapshot gives them");
+		assert_true(drafts.Set(Core::StringView("chat.answer:q1"), Core::StringView("Use the first one"), 300), "changed");
+		assert_eq(2, drafts.All().Count(), "still two");
+		assert_true(drafts.All()[0].m_Ms == 300 && drafts.Text(Core::StringView("chat.answer:q1")).View() == "Use the first one", "moved up, with its new text");
+		Ied::DraftSet again;
+		again.Load(file.View(), error);
+		assert_true(error.IsEmpty() && again.All().Count() == 2, "read back");
+		assert_se("Fix \"the\" bug\nsecond line", again.Text(Core::StringView("git.commit")).CStr(), "the text as typed");
+		assert_true(drafts.Set(Core::StringView("chat.answer:q1"), Core::StringView(""), 400), "forgotten");
+		assert_true(drafts.Text(Core::StringView("chat.answer:q1")).IsEmpty() && drafts.All().Count() == 1, "gone");
+		assert_true(drafts.Set(Core::StringView("never.kept"), Core::StringView(""), 500) && drafts.All().Count() == 1, "forgetting what is not kept changes nothing");
+		assert_true(drafts.Set(Core::StringView("git.commit"), Core::StringView(""), 600) && !FS::FileExists(file.CStr()), "the last one gone: no file");
+		FS::RemoveAll(file.Parent().CStr());
+	}
+
+	[test("limits")]
+	public static void TestLimits() {
+		FS::Path file = FS::TempDirectory() / "ied-drafts-limits" / "drafts.json";
+		FS::RemoveAll(file.Parent().CStr());
+		Ied::DraftSet drafts;
+		Core::String error;
+		drafts.Load(file.View(), error);
+		for (int64 i = 0; i < Ied::c_DraftsKept + 3; ++i) drafts.Set(DraftKey(i).View(), Core::StringView("text"), i);
+		assert_eq(Ied::c_DraftsKept, drafts.All().Count(), "at most so many");
+		assert_true(drafts.Text(DraftKey(0).View()).IsEmpty() && drafts.Text(DraftKey(2).View()).IsEmpty(), "the oldest went");
+		assert_se("text", drafts.Text(DraftKey(3).View()).CStr(), "the rest stay");
+		Core::StringBuilder big;
+		for (int64 i = 0; i < Ied::c_DraftMostBytes; ++i) big.AppendByte('x');
+		for (int64 i = 0; i < 17; ++i) drafts.Set(DraftKey(1000 + i).View(), big.View(), 10000 + i);
+		int64 bytes = 0;
+		for (const Ied::StoredDraft& draft : drafts.All()) bytes += draft.m_Key.ByteLength() + draft.m_Text.ByteLength();
+		assert_true(bytes <= Ied::c_DraftsMostBytes, "at most so many bytes");
+		assert_true(!drafts.Text(DraftKey(1016).View()).IsEmpty() && drafts.Text(DraftKey(1000).View()).IsEmpty(), "the newest big one stays, the oldest went");
+		FS::RemoveAll(file.Parent().CStr());
+	}
+
+	[test("bad_file")]
+	public static void TestBadFile() {
+		FS::Path folder = FS::TempDirectory() / "ied-drafts-bad";
+		FS::RemoveAll(folder.CStr());
+		FS::MakeDirectories(folder.CStr());
+		FS::Path file = folder / "drafts.json";
+		const char* text = "{\"drafts\": 3}";
+		FS::WriteFileAtomically(file.CStr(), (const void*)text, Core::StringView(text).ByteLength());
+		Ied::DraftSet drafts;
+		Core::String error;
+		drafts.Load(file.View(), error);
+		assert_true(!error.IsEmpty() && drafts.All().IsEmpty(), "ignored, and said so");
+		const char* kept = "{\"v\":1,\"drafts\":[{\"key\":\"a\",\"text\":\"one\",\"ms\":5},{\"key\":\"\",\"text\":\"no key\"},{\"key\":\"a\",\"text\":\"twice\"},{\"key\":\"b\",\"text\":\"\"}]}";
+		FS::WriteFileAtomically(file.CStr(), (const void*)kept, Core::StringView(kept).ByteLength());
+		Ied::DraftSet read;
+		Core::String none;
+		read.Load(file.View(), none);
+		assert_true(none.IsEmpty() && read.All().Count() == 1, "only drafts with a key and a text, each key once");
+		assert_se("one", read.Text(Core::StringView("a")).CStr(), "the first of a key");
+		FS::RemoveAll(folder.CStr());
+	}
+}

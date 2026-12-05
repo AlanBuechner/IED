@@ -12,6 +12,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { renderMarkdown } from "/ui-kit/markdown.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import {
 	INLINE_USE, INLINE_SECTION, titleOf, firstMessage, followUpMessage, proposalOf, replyText, lineHunks, hunkCounts,
 	textHash, locateLines, inlineOf, linesLabel,
@@ -256,6 +257,8 @@ class InlineSession {
 			placeholder: "Ask to change these lines, or ask about them",
 			on: { keydown: (e) => this.key(e), input: () => this.grow() },
 		});
+		// What is typed and not sent yet, kept per file: a box closed, or lost to a reload, has it back.
+		this.draft = keepDraft(this.input, "editor.inlineChat:" + this.editor.path);
 		this.modelName = h("span.ic-pick-model", null, "...");
 		this.effortName = h("span.ic-pick-effort");
 		this.modelButton = h("button.ic-pick", { title: "Pick the model and effort this chat runs on", "aria-haspopup": "dialog", hidden: !this.ied.bindings || !this.ied.bindings.has("chat.modelMenu"),
@@ -529,6 +532,7 @@ class InlineSession {
 		this.busy = true;
 		this.error = "";
 		this.input.value = "";
+		this.draft.clear();
 		this.grow();
 		this.render();
 		try {
@@ -567,7 +571,10 @@ class InlineSession {
 		}
 		catch (e) {
 			this.error = "Could not ask: " + e.message;
-			if (!this.input.value) this.input.value = prompt;
+			if (!this.input.value) {
+				this.input.value = prompt;
+				this.draft.changed();
+			}
 		}
 		finally {
 			this.busy = false;

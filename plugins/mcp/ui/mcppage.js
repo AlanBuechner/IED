@@ -6,6 +6,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { confirmDialog } from "/ui-kit/dialog.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { PERMISSIONS, fieldsOf, serverFrom, sourceOf, stateLine, testLine } from "./model.js";
 
 const KEY = "mcp.servers";
@@ -225,26 +226,40 @@ export class McpPage {
 
 	// --- The form ------------------------------------------------------------------------------------------------------
 
+	// The form is drawn again with the list (a server's state changing): what is typed or picked goes into this.draft as it
+	// changes, so nothing is lost, and each field is kept (drafts.js) until Save or Cancel: the page closed or reloaded,
+	// Add server (or the server's Edit) has it back. Environment and Headers are not kept: they may hold tokens.
 	form(name) {
 		const draft = this.draft || fieldsOf(name, {});
 		const inputs = {};
+		const kept = [];
+		// A select's choice is kept as its value, as a box's text is: its `input` comes with each choice.
+		const keep = (input, key, restored) => {
+			input.addEventListener("input", () => {
+				if (this.draft) this.draft[key] = input.value;
+			});
+			if (key !== "env" && key !== "headers") kept.push(keepDraft(input, (name ? "mcp.edit." : "mcp.add.") + key + (name ? ":" + name : ""), { restored }));
+		};
 		const field = (label, key, extra) => {
 			const input = h("input.input-field", Object.assign({ "aria-label": label, spellcheck: "false", value: String(draft[key] === undefined ? "" : draft[key]) }, extra || {}));
 			inputs[key] = input;
+			keep(input, key);
 			return h("label.set-field.mcp-field", { dataset: { field: key } }, h("span", null, label), input);
 		};
 		const area = (label, key, placeholder) => {
 			const input = h("textarea.input-field.mcp-area", { "aria-label": label, spellcheck: "false", rows: "2", placeholder });
 			input.value = draft[key] || "";
 			inputs[key] = input;
+			keep(input, key);
 			return h("label.set-field.mcp-field", { dataset: { field: key } }, h("span", null, label), input);
 		};
-		const select = (label, key, options) => {
+		const select = (label, key, options, restored) => {
 			const input = h("select.input-field", { "aria-label": label }, options.map(([value, text]) => h("option", Object.assign({ value }, String(draft[key]) === value ? { selected: true } : {}), text)));
 			inputs[key] = input;
+			keep(input, key, restored);
 			return h("label.set-field.mcp-field", { dataset: { field: key } }, h("span", null, label), input);
 		};
-		const kind = select("Kind", "kind", [["command", "A command IED starts (stdio)"], ["url", "A running server's URL (streamable HTTP)"]]);
+		const kind = select("Kind", "kind", [["command", "A command IED starts (stdio)"], ["url", "A running server's URL (streamable HTTP)"]], () => show());
 		const commandFields = [
 			field("Command", "command", { placeholder: "python, uvx, npx or a path" }),
 			field("Arguments", "args", { placeholder: "C:/tools/server.py --port 9876" }),
@@ -262,6 +277,9 @@ export class McpPage {
 		};
 		inputs.kind.addEventListener("change", show);
 		const preload = h("input.set-check", Object.assign({ type: "checkbox", "aria-label": "Send its tools whole with every request" }, draft.preload ? { checked: true } : {}));
+		preload.addEventListener("change", () => {
+			if (this.draft) this.draft.preload = preload.checked;
+		});
 		const message = h("div.set-message", { hidden: true });
 		const read = () => {
 			const fields = {};
@@ -291,6 +309,7 @@ export class McpPage {
 			servers[made.name] = made.entry;
 			const error = await this.write(servers);
 			if (error) return fail(new Error(error));
+			for (const text of kept) text.clear();
 			if (this.tests.has("")) this.tests.set(made.name, this.tests.get(""));
 			this.tests.delete("");
 			this.editing = null;
@@ -328,6 +347,7 @@ export class McpPage {
 				h("button.btn.primary", { dataset: { act: "save" }, on: { click: save } }, "Save"),
 				h("button.btn", { dataset: { act: "try" }, disabled: test && test.busy, on: { click: tryIt } }, icon("beaker"), "Test"),
 				h("button.btn.flat", { dataset: { act: "cancel" }, on: { click: () => {
+					for (const text of kept) text.clear();
 					this.editing = null;
 					this.draft = null;
 					this.tests.delete("");

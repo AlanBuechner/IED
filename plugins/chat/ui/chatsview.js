@@ -8,6 +8,7 @@
 import { h, icon, iconFrom, replace } from "/ui-kit/dom.js";
 import { MenuHost } from "/ui-kit/menu.js";
 import { confirmDialog } from "/ui-kit/dialog.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { ChatList, PRIVACY, STATE_LABELS, ago, chatLook, keptFor } from "./chatmodel.js";
 import { archiveChat, chatRequest, deleteChat, restoreChat, unarchiveChat } from "./chatactions.js";
 import { stored, store } from "./stored.js";
@@ -40,6 +41,7 @@ export class ChatsView {
 				if (event.key === "ArrowDown") this.step(event, 1);
 			},
 		} });
+		keepDraft(this.filter, "chats.filter");
 		this.body = h("div.chats-body", { role: "tree", "aria-label": "Chats", on: { keydown: (event) => this.key(event) } });
 		this.el = h("div.chats", null,
 			h("div.chats-bar", null, this.filter,

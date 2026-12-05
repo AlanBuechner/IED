@@ -35,7 +35,7 @@ Rationale for sockets per tab (not per device): tabs can view different workspac
 
 A tab keeps two sockets: the master's (`/ws`) and the shown workspace's (`/w/<wsId>/ws`). Each is a whole protocol v1 session with its own `sessionEpoch`, cursors and resume - the master and a workspace server restart apart from each other, and each socket resumes from its own server's rings and disk as below. The client sends each request and subscription on one of them (`frontend/src/ws/router.js`):
 
-1. A method or topic the master's `routes` name goes to the master. `routes` is in the `server` topic's snapshot, `{methods: [...], topics: [...]}`, and `routes.changed {routes}` follows it: the master's own methods (`server.*`, `ws.list`, `ws.openRecent`, `ws.setFavorite`, `ws.forgetRecent`, `ws.close`, `ws.restart`, `auth.*`, `plugins.setEnabled`, `plugins.approve`, `testhooks.mintToken`, `testhooks.relaunch`), its topic `server`, and the methods and topics the plugins' code in the master registers (`ai.usage`, `ai.claude.*`, `aiusage`; `websearch.*`; `ied.developer/*` - `docs/26` "Servers").
+1. A method or topic the master's `routes` name goes to the master. `routes` is in the `server` topic's snapshot, `{methods: [...], topics: [...]}`, and `routes.changed {routes}` follows it: the master's own methods (`server.*`, `ws.list`, `ws.openRecent`, `ws.setFavorite`, `ws.forgetRecent`, `ws.close`, `ws.restart`, `auth.*`, `plugins.setEnabled`, `plugins.approve`, `testhooks.mintToken`, `testhooks.relaunch`), its topics `server` and `drafts` (the boxes shown with no workspace, "Drafts" below), and the methods and topics the plugins' code in the master registers (`ai.usage`, `ai.claude.*`, `aiusage`; `websearch.*`; `ied.developer/*` - `docs/26` "Servers").
 2. Else, a request whose params name a `wsId`, or a topic whose key holds one as a part (`settings:w2`, `layout:w2:phone`), goes to that workspace's server. A workspace a plugin opened inside a workspace server (`IED::OpenFolder`, developer mode's source) has the id `<wsId>.<n>` and is that server's.
 3. Else it goes to the shown workspace's server (`chat:<chatId>`, `doc:<docId>`, `chat.send {chatId}`), and with no workspace shown, to the master.
 
@@ -87,6 +87,7 @@ A topic is a stream of state changes for one server object. Naming: `<kind>:<id>
 | `settings:app`, `settings:<wsId>` | `settings.changed` | tier files (revision, problems) and every setting's effective value with its source (`docs/07`) |
 | `plugins` | `plugins.changed` (also when a built-in or app plugin's code changes state) | every plugin's summary and state, with its code's (`docs/02`) |
 | `layout:<wsId>:<deviceClass>` | `layout.changed {revision, layout, by}` | `{revision, layout}`: the layout document the client last stored for the workspace and device class (`docs/15`), verbatim; revision 0 with `layout: null` until one is. `layout.set {wsId, deviceClass, layout, expectedRevision}` stores one (an object up to 256 KB, or null to forget it) and answers `{revision}`; an old `expectedRevision` gets `conflict {revision}`. Kept in `.ied/local/layout/<deviceClass>.json` of a solution, and for a folder or a file in `<app data>/workspaces/<key>/layout/`, `key` the first 16 hex digits of the SHA-256 of the workspace folder's canonical path |
+| `drafts:<wsId>`, `drafts` (the master's) | `draft.changed {key, text, by}` (`text` empty: forgotten) | `{drafts: {<key>: <text>}}`: what is typed in the web client's boxes and not used yet ("Drafts" below) |
 | `doc:<docId>` | `doc.edit`, `doc.saved`, `doc.lease`, `doc.diskChanged`, `doc.renamed`, `doc.language`, `doc.readOnly {docId, readOnly, reason}` | text + version + lease holder + dirty + `readOnly` (and `readOnlyReason`) |
 | `diag:<wsId>` | `diag.set {path, source, items}` (LSP diagnostics, UTF-16 ranges; `docs/24`) | all current diagnostics, `{files: {<path>: {<source>: [diagnostic]}}}` |
 | `chat:<chatId>` | `turn.start`, `turn.progress`, `segment.start`, `segment.delta`, `segment.end`, `tool.state`, `approval.request`, `tasks.changed`, `scratch.changed`, `turn.end`, `context.changed` | chat header + its last page of turns (others via `chat.history`) |
@@ -162,6 +163,28 @@ A workspace is a folder, a solution (its `.iedsln`'s folder) or the folder of a 
 | `project.move {wsId, project, to}` | the project's folder moved to `to` (workspace-relative), open documents following it (`doc.renamed`); `conflict` when `to` is there, `bad_request` into its own folder or for the workspace's own folder, `unavailable` when something holds a file in it open or a step fails (the folder put back) |
 
 A launch URL's `#open=<wsId>/<path>[:<line>[:<col>]]` (the control channel's `open`) shows that workspace, and the file when `path` is not empty; the web client's own `#start` shows its start page (`docs/15`).
+
+## Drafts
+
+What is typed in a box of the web client and not used yet - a question's answer, Request Changes, a commit message, a
+search - is the server's, by key (`docs/15` "Never lose input"): it comes back after the box closed, on a reload, on
+another device and after a restart.
+
+| Method | Result |
+|---|---|
+| `draft.set {wsId?, key, text}` | `{}`; `draft.changed {key, text, by}` on the topic when the text changed. An empty `text` forgets the key. `bad_request` for a key that is not 1 to 256 bytes, no `text`, or a text past 256 KiB |
+
+- **Where.** A workspace's drafts (`drafts:<wsId>`, `wsId` given) are its workspace server's, in `drafts.json` of its
+  local state (a solution's `.ied/local/`, a folder's `<app data>/workspaces/<key>/`); with no workspace shown the
+  client sends no `wsId` and they are the master's (`drafts`, in its data folder's `drafts.json`). A workspace server
+  refuses a request without `wsId` (`bad_request`). The file is `{"v": 1, "drafts": [{key, text, ms}]}`, newest
+  first, and is removed when none is left; one that does not read is logged and ignored (the next change writes it anew).
+- **Limits.** 500 drafts and 4 MiB per set; past either the oldest are forgotten.
+- **Keys** name the box and what it is about (`taskboard.changes:T-3`, `chat.answer:q1:c4`, `git.commit`); the
+  client's keys are listed in `docs/15`. The server does not read them.
+- **The client** (`shared/ui-kit/drafts.js`) sends a box's text half a second after typing stops, and at once when
+  the box loses the focus or the page is hidden; it subscribes to the shown workspace's topic and puts a kept text in
+  a box made again, never over a box in use (focused, or holding text not sent yet).
 
 ## Files
 

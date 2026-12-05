@@ -111,7 +111,7 @@ export class CaptureLibraryView {
 		if (id === "open") this.openCapture(capture.id);
 		else if (id === "copy" && navigator.clipboard) navigator.clipboard.writeText((this.data.captureFolder || "") + "/" + capture.file);
 		else if (id === "comment") {
-			const text = await promptDialog({ title: "Comment", message: "A note kept with " + capture.file + ".", value: meta.comment || "", confirm: "Save" });
+			const text = await promptDialog({ title: "Comment", message: "A note kept with " + capture.file + ".", value: meta.comment || "", confirm: "Save", draft: "gpu.comment:" + capture.file });
 			if (text !== null && text !== undefined) await this.ied.client.request("gpu.comment", { wsId: this.ctx.wsId, captureId: capture.id, text }).catch((e) => this.ied.report("Cannot save the comment", e));
 		}
 		else if (id === "delete" && await confirmDialog({ title: "Delete capture", message: "Move " + capture.file + " to the trash?", confirm: "Delete", danger: true }))
