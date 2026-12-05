@@ -30,6 +30,56 @@ export function evaluateWhen(text, lookup) {
 	}
 }
 
+// Whether `wide` holds wherever `narrow` holds (a key bound under both reaches both commands wherever `narrow` holds):
+// every value each key they name could have is tried - unset, true, each value a clause compares it with, and one it
+// does not. False when either does not parse, compares by order or pattern, or names too many keys to try.
+export function whenCovers(wide, narrow) {
+	try {
+		const a = compileWhen(wide);
+		const b = compileWhen(narrow);
+		const keys = new Map();
+		for (const text of [wide, narrow]) if (!valuesOfKeys(tokenize((text || "").trim()), keys)) return false;
+		const names = [...keys.keys()];
+		const choices = names.map((name) => [undefined, true, ...keys.get(name), OTHER_VALUE]);
+		if (choices.reduce((n, values) => n * values.length, 1) > MAX_TRIED) return false;
+		const at = names.map(() => 0);
+		const lookup = (key) => {
+			const i = names.indexOf(key);
+			return i < 0 ? undefined : choices[i][at[i]];
+		};
+		for (;;) {
+			if (b(lookup) && !a(lookup)) return false;
+			let i = 0;
+			while (i < at.length && ++at[i] === choices[i].length) at[i++] = 0;
+			if (i === at.length) return true;
+		}
+	}
+	catch (e) {
+		if (e instanceof WhenError) return false;
+		throw e;
+	}
+}
+
+// A value no clause compares a key with.
+const OTHER_VALUE = " another value ";
+const MAX_TRIED = 4096;
+
+// The values each key in `tokens` is compared with (== and !=), gathered into `keys`; false for a comparison by order
+// or pattern, which a few values cannot stand for.
+function valuesOfKeys(tokens, keys) {
+	for (const token of tokens) if (token.kind === "key" && !keys.has(token.value)) keys.set(token.value, new Set());
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i];
+		if (token.kind !== "op" || !COMPARISONS.includes(token.value)) continue;
+		if (token.value !== "==" && token.value !== "!=") return false;
+		const left = tokens[i - 1];
+		const right = tokens[i + 1];
+		if (left && right && left.kind === "key" && right.kind === "value") keys.get(left.value).add(right.value);
+		if (left && right && left.kind === "value" && right.kind === "key") keys.get(right.value).add(left.value);
+	}
+	return true;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Tokens
 

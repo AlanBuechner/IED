@@ -1,7 +1,7 @@
 // when.test.js - when-clauses: operators, precedence, literals, comparisons, regexes, and refused clauses.
 
 import { test, assertEqual, assertTrue, assertThrows } from "./harness.js";
-import { compileWhen, evaluateWhen, WhenError } from "../src/shell/when.js";
+import { compileWhen, evaluateWhen, whenCovers, WhenError } from "../src/shell/when.js";
 
 const context = {
 	workspaceTrusted: true,
@@ -79,4 +79,17 @@ test("when: malformed clauses are refused", () => {
 		assertEqual(evaluateWhen(bad, () => true), false, "evaluateWhen of '" + bad + "'");
 	}
 	assertThrows(() => compileWhen("a =~ /(/"), WhenError, "a regex that does not compile");
+});
+
+test("when: one clause covering another", () => {
+	const editor = "(activeTabKind == 'doc' || embeddedEditorFocus) && !inlineChatFocus";
+	const doc = "activeTabKind == 'doc' && !inlineChatFocus";
+	assertTrue(whenCovers(editor, doc), "an editor's key holds wherever a document's does");
+	assertTrue(!whenCovers(doc, editor), "not the other way: an embedded editor with the focus");
+	assertTrue(whenCovers("a", "a && b"), "a clause and a narrower one");
+	assertTrue(!whenCovers("a", "b"), "two keys");
+	assertTrue(!whenCovers("x == 'one'", "x != 'two'"), "a value neither names");
+	assertTrue(whenCovers("x != 'two'", "x == 'one'"), "one value inside another's");
+	assertTrue(!whenCovers("count > 1", "count > 2"), "an order is not tried");
+	assertTrue(!whenCovers("a", "a &&"), "a clause that does not parse");
 });

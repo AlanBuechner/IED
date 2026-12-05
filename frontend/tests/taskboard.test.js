@@ -8,6 +8,7 @@ import { listSections } from "/plugins/ied.taskboard/ui/tasklist.js";
 import { cardFacts, columnId } from "/plugins/ied.taskboard/ui/boardview.js";
 import { foldersOf, linkOfPath, linkOfTab, linkTitle } from "/plugins/ied.taskboard/ui/links.js";
 import { besideLink, movedOffset, pageProblem } from "/plugins/ied.taskboard/ui/scratch.js";
+import { indentedLines, listEnter, tabIndentsItem } from "/plugins/ied.taskboard/ui/scratchfield.js";
 import { pathLink, pathOfLink } from "/plugins/ied.taskboard/ui/prose.js";
 import { nameOf, partsOf, stillTimes } from "/plugins/ied.taskboard/ui/upload.js";
 
@@ -194,6 +195,22 @@ test("task board: a cursor stays at its text when another device types", () => {
 	const insert = (line, col, text) => [{ range: { start: { line, col }, end: { line, col } }, text }];
 	assertEqual(movedOffset("one\ntwo", insert(0, 0, "ab"), 5), 7, "before it");
 	assertEqual(movedOffset("one\ntwo", insert(1, 3, "ab"), 5), 5, "after it");
+});
+
+test("task board: a list's keys on the scratch pad", () => {
+	const enter = (text, at) => JSON.stringify(listEnter(text, at));
+	assertEqual(enter("- one", 5), JSON.stringify({ from: 5, to: 5, text: "\n- " }), "the next item");
+	assertEqual(enter("\t3. three", 9), JSON.stringify({ from: 9, to: 9, text: "\n\t4. " }), "numbered, indented");
+	assertEqual(enter("- [x] done", 10), JSON.stringify({ from: 10, to: 10, text: "\n- [ ] " }), "a checkbox, not checked");
+	assertEqual(enter("a\n- ", 4), JSON.stringify({ from: 2, to: 4, text: "" }), "an empty item ends the list");
+	assertEqual(listEnter("plain", 5), null, "not a list");
+	assertEqual(tabIndentsItem("x\n- item", 4), true, "right after the marker");
+	assertEqual(tabIndentsItem("x\n- item", 2), true, "at the line's start");
+	assertEqual(tabIndentsItem("x\n- item", 6), false, "in the item's text");
+	assertEqual(tabIndentsItem("x\nplain", 2), false, "not a list");
+	const lines = indentedLines("a\nb\nc", 2, 5, false);
+	assertEqual(JSON.stringify(lines), JSON.stringify({ start: 2, end: 5, text: "\tb\n\tc", first: 1 }), "two lines in");
+	assertEqual(indentedLines("\ta\n    b", 0, 7, true).text, "a\nb", "out: a tab or four spaces");
 });
 
 test("task board: the scratch pad's page names and links", () => {

@@ -197,7 +197,8 @@ button.tk-file-look { cursor: pointer; }
 .tk-modes .btn[aria-pressed="true"] { background: var(--selection-active); color: var(--text-0); }
 .tk-scratch-panes { flex: 1; min-height: 0; display: flex; }
 .tk-scratch-panes[hidden] { display: none; }
-.tk-scratch-field { flex: 1 1 0; min-width: 0; padding: var(--space-5) var(--space-6); border: none; background: var(--bg-2); color: var(--text-0); font-family: var(--font-mono); font-size: var(--font-size-code); line-height: 1.55; resize: none; outline: none; tab-size: 4; }
+.tk-scratch-field { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; position: relative; background: var(--editor-bg); }
+.tk-scratch-text { flex: 1 1 auto; min-width: 0; padding: var(--space-5) var(--space-6); border: none; background: var(--bg-2); color: var(--text-0); font-family: var(--font-mono); font-size: var(--font-size-code); line-height: 1.55; resize: none; outline: none; tab-size: 4; }
 .tk-scratch-read { flex: 1 1 0; overflow: auto; padding: var(--space-5) var(--space-6); }
 .tk-scratch-panes[data-mode="write"] .tk-scratch-read, .tk-scratch-panes[data-mode="read"] .tk-scratch-field { display: none; }
 .tk-scratch-panes[data-mode="both"] .tk-scratch-read { border-left: var(--border-width) solid var(--border-0); }
@@ -368,7 +369,7 @@ button.tk-th:hover { color: var(--text-0); background: var(--veil); }
 	.tk-link-open { min-height: 44px; }
 	.tk-files { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 	.tk-file > .ib { width: 32px; height: 32px; }
-	.tk-scratch-field { padding: var(--space-4); font-size: 16px; }
+	.tk-scratch-text { padding: var(--space-4); font-size: 16px; }
 	.tk-page-pick { flex: 1 1 120px; }
 	.tk-row { min-height: 44px; }
 	.tk-view-menu { flex: 1 1 auto; max-width: none; }

@@ -1,22 +1,26 @@
 // scratch.js - the scratch pad (docs/36 "The scratch pad"): pages of Markdown, each a server document, so what is typed is
-// on every device at once and an AI's edit shows as it is made; saved half a second after typing stops. Lines become
-// tasks, and pictures and videos dropped or pasted in are kept beside the page.
+// on every device at once and an AI's edit shows as it is made; saved half a second after typing stops. A page is written
+// in the Editor's text editor (scratchfield.js), beside its preview or instead of it. Lines become tasks, and pictures and
+// videos dropped or pasted in are kept beside the page.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { promptDialog } from "/ui-kit/dialog.js";
 import { DocumentSync } from "/ui-kit/docsync.js";
-import { applyChanges } from "/ui-kit/textedits.js";
 import { isPhone, showMenu, TaskActions } from "./actions.js";
 import { linkTitle, pickLink } from "./links.js";
-import { changeBetween, coalesced, LINK_KINDS, offsetAt, sentence, storeOf, tasksFromLines } from "./model.js";
+import { coalesced, LINK_KINDS, offsetAt, sentence, storeOf, tasksFromLines } from "./model.js";
 import { fileMarkdown, pathLink, Prose } from "./prose.js";
+import { listEnter, makeField, tabIndentsItem } from "./scratchfield.js";
 import { carriesFiles, filesIn, Uploads } from "./upload.js";
+
+export { movedOffset } from "./scratchfield.js";
 
 export const FIRST_PAGE = "Scratch Pad";
 export const SCRATCH_FOLDER = ".ied/tasks/scratch";
 const SAVE_AFTER_MS = 500;
 const MODE_KEY = "ied.taskboard.scratchMode";
 const MODES = [["write", "Write"], ["both", "Both"], ["read", "Preview"]];
+const PLACEHOLDER = "Plan freely: notes, lists, ideas. Markdown.\n\nPut the cursor on a line (or select several) and Make Tasks turns them into tasks on the board.";
 
 export const pagePath = (name) => SCRATCH_FOLDER + "/" + name + ".md";
 
@@ -29,18 +33,6 @@ export function pageProblem(name, pages, own) {
 
 // A page's own link to a file beside it: relative, so other Markdown viewers follow it too.
 export const besideLink = (path) => (path.startsWith(SCRATCH_FOLDER + "/") ? path.slice(SCRATCH_FOLDER.length + 1) : path);
-
-// Where `offset` is in the text `changes` made of `text` (a cursor, kept where it was).
-export function movedOffset(text, changes, offset) {
-	let moved = offset;
-	for (const change of changes) {
-		const from = offsetAt(text, change.range.start);
-		const to = offsetAt(text, change.range.end);
-		if (to <= offset) moved += change.text.length - (to - from);
-		else if (from < offset) moved += from + change.text.length - offset;
-	}
-	return moved;
-}
 
 // Makes the page (nothing when it is there) and opens it.
 export async function openPage(ied, name) {
@@ -89,6 +81,7 @@ export class ScratchView {
 		this.store = storeOf(ctx.ied, ctx.wsId);
 		this.actions = new TaskActions(ctx.ied, this.store);
 		this.text = "";
+		this.field = null;   // scratchfield.js: the editor, or a text box
 		this.opened = false;
 		this.readOnly = true;
 		this.saveTimer = null;
@@ -101,20 +94,33 @@ export class ScratchView {
 			if (kind === "snap" || kind === "pages") this.renderSoon();
 		});
 		this.sync = new DocumentSync(this.ied.client, this, { onState: (state) => this.state(state) });
-		this.open();
+		this.ready = makeField(this.fieldHost, {
+			ied: this.ied, wsId: ctx.wsId, ref: ctx.ref, path: pagePath(name), text: "", label: name, placeholder: PLACEHOLDER,
+			onEdit: (changes) => this.typed(changes), onKey: (event) => this.key(event), onSave: () => this.save(), menu: () => this.menuRows(),
+		}).then((field) => {
+			this.field = field;
+			this.fieldHost.classList.toggle("editor", !!field.editor);
+			this.setReadOnly(this.readOnly);
+			if (this.disposed) field.dispose();
+		});
+		this.ready.then(() => this.disposed || this.open());
 	}
 
 	dispose() {
+		this.disposed = true;
 		this.stop();
 		this.renderSoon.cancel();
 		clearTimeout(this.saveTimer);
-		const done = () => this.sync.dispose();
+		const done = () => {
+			this.sync.dispose();
+			if (this.field) this.field.dispose();
+		};
 		if (this.opened && this.sync.dirty && this.sync.holdsLease) this.sync.save().then(done, done);
 		else done();
 	}
 
 	focus() {
-		if (!isPhone()) this.field.focus({ preventScroll: true });
+		if (!isPhone() && this.field) this.field.focus();
 	}
 
 	keptMode() {
@@ -143,31 +149,30 @@ export class ScratchView {
 	build() {
 		this.bar = h("div.tk-toolbar");
 		this.note = h("div.tk-notice", { hidden: true });
-		this.field = h("textarea.tk-scratch-field", { "aria-label": this.name, spellcheck: "true", placeholder: "Plan freely: notes, lists, ideas. Markdown.\n\nPut the cursor on a line (or select several) and Make Tasks turns them into tasks on the board.", on: {
-			input: () => this.typed(),
-			keydown: (event) => this.key(event),
-			paste: (event) => this.filesCome(event, event.clipboardData),
-		} });
+		// The editor (or the text box) fills it; files pasted into it are taken before the editor sees the paste.
+		this.fieldHost = h("div.tk-scratch-field", { "aria-readonly": "true" });
+		this.fieldHost.addEventListener("paste", (event) => this.filesCome(event, event.clipboardData), true);
 		this.picker = h("input", { type: "file", multiple: true, hidden: true, on: { change: () => {
 			this.add([...this.picker.files]);
 			this.picker.value = "";
 		} } });
-		this.panes = h("div.tk-scratch-panes", null, this.field, this.prose.el);
-		this.el = h("div.tk-scratch", { on: {
-			dragover: (event) => {
-				if (!carriesFiles(event.dataTransfer) || this.readOnly) return;
-				event.preventDefault();
-				event.dataTransfer.dropEffect = "copy";
-				this.el.classList.add("drop-into");
-			},
-			dragleave: (event) => {
-				if (!this.el.contains(event.relatedTarget)) this.el.classList.remove("drop-into");
-			},
-			drop: (event) => {
-				this.el.classList.remove("drop-into");
-				this.filesCome(event, event.dataTransfer);
-			},
-		} }, this.bar, this.note, this.panes, this.picker);
+		this.panes = h("div.tk-scratch-panes", null, this.fieldHost, this.prose.el);
+		this.el = h("div.tk-scratch", null, this.bar, this.note, this.panes, this.picker);
+		// Files dragged in are the page's, before the editor would take them as text.
+		this.el.addEventListener("dragover", (event) => {
+			if (!carriesFiles(event.dataTransfer) || this.readOnly) return;
+			event.preventDefault();
+			event.stopPropagation();
+			event.dataTransfer.dropEffect = "copy";
+			this.el.classList.add("drop-into");
+		}, true);
+		this.el.addEventListener("dragleave", (event) => {
+			if (!this.el.contains(event.relatedTarget)) this.el.classList.remove("drop-into");
+		});
+		this.el.addEventListener("drop", (event) => {
+			this.el.classList.remove("drop-into");
+			this.filesCome(event, event.dataTransfer);
+		}, true);
 		replace(this.ctx.el, this.el);
 		this.renderBar();
 		this.renderMode();
@@ -202,27 +207,21 @@ export class ScratchView {
 	}
 
 	setText(text) {
-		const { selectionStart, selectionEnd, scrollTop } = this.field;
-		this.text = text;
-		this.field.value = text;
-		if (document.activeElement === this.field) this.field.setSelectionRange(Math.min(selectionStart, text.length), Math.min(selectionEnd, text.length));
-		this.field.scrollTop = scrollTop;
+		this.field.setText(text);
+		this.text = this.field.text();
 		this.preview();
 	}
 
 	applyRemote(changes) {
-		const before = this.text;
-		const { selectionStart, selectionEnd, scrollTop } = this.field;
-		this.text = applyChanges(before, changes);
-		this.field.value = this.text;
-		if (document.activeElement === this.field) this.field.setSelectionRange(movedOffset(before, changes, selectionStart), movedOffset(before, changes, selectionEnd));
-		this.field.scrollTop = scrollTop;
+		this.field.applyRemote(changes);
+		this.text = this.field.text();
 		this.preview();
 	}
 
 	setReadOnly(readOnly) {
 		this.readOnly = readOnly;
-		this.field.readOnly = readOnly;
+		if (this.field) this.field.setReadOnly(readOnly, this.sync.readOnly ? this.sync.readOnlyReason || "This page is read-only." : "This page is being written on another device or in another window: Write Here takes it.");
+		this.fieldHost.setAttribute("aria-readonly", readOnly ? "true" : "false");
 		this.renderState();
 		this.renderBar();
 	}
@@ -240,10 +239,10 @@ export class ScratchView {
 		this.renderState();
 	}
 
-	typed() {
-		const changes = changeBetween(this.text, this.field.value);
+	// What was typed (or put in), in the protocol's form.
+	typed(changes) {
 		if (!changes.length) return;
-		this.text = this.field.value;
+		this.text = this.field.text();
 		this.sync.localEdit(changes);
 		clearTimeout(this.saveTimer);
 		this.saveTimer = setTimeout(() => this.save(), SAVE_AFTER_MS);
@@ -264,9 +263,8 @@ export class ScratchView {
 
 	// The text in the field replaced from `from` to `to`, as if typed.
 	insert(text, from, to) {
-		if (this.readOnly) return;
-		this.field.setRangeText(text, from, to, "end");
-		this.typed();
+		if (this.readOnly || !this.field) return;
+		this.field.replace(from, to, text);
 	}
 
 	// -----------------------------------------------------------------------------------------------------------------
@@ -284,12 +282,13 @@ export class ScratchView {
 		const more = h("button.ib", { title: "More", "aria-label": "More", on: { click: () => this.more(more) } }, icon("ellipsis"));
 		const writing = this.mode !== "read" && !this.readOnly;
 		this.stateEl = h("span.tk-save-state.muted");
+		this.linkButton = h("button.ib", { disabled: !writing, title: "Link a planning board, a file or a task", "aria-label": "Insert a link", on: { click: (event) => this.linkMenu(event.currentTarget) } }, icon("link"));
 		replace(this.bar,
 			icon("notebook"), pick,
 			h("button.ib", { title: "New page", "aria-label": "New page", on: { click: () => newPage(this.ied) } }, icon("add")),
 			h("div.tk-modes", { role: "group", "aria-label": "View" }, MODES.filter(([id]) => id !== "both" || !isPhone()).map(([id, label]) => h("button.btn.flat", { "aria-pressed": this.mode === id ? "true" : "false", on: { click: () => this.setMode(id) } }, label))),
 			h("button.btn", { disabled: !writing, title: "The selected lines, or the line the cursor is on, as tasks in the Backlog", on: { mousedown: (event) => event.preventDefault(), click: () => this.makeTasks() } }, icon("project"), "Make Tasks"),
-			h("button.ib", { disabled: !writing, title: "Link a planning board, a file or a task", "aria-label": "Insert a link", on: { click: (event) => this.linkMenu(event.currentTarget) } }, icon("link")),
+			this.linkButton,
 			h("button.ib", { disabled: !writing, title: "Add pictures, videos or files", "aria-label": "Add files", on: { click: () => this.picker.click() } }, icon("attach")),
 			h("span.grow"), this.stateEl, more);
 		this.renderState();
@@ -318,7 +317,7 @@ export class ScratchView {
 	async take() {
 		try {
 			await this.sync.takeLease();
-			this.field.focus();
+			if (this.field) this.field.focus();
 		}
 		catch (e) {
 			this.ied.toast(sentence(e.message), { level: "error" });
@@ -342,40 +341,46 @@ export class ScratchView {
 	// -----------------------------------------------------------------------------------------------------------------
 	// Doing
 
-	// Tab indents a list, Enter goes on with it.
+	// A key in the field, before the field sees it: true when it is taken here. Enter goes on with a list (an empty item
+	// ends it) and Tab with the caret before an item's text indents the item - with one caret; Ctrl+S saves. Everything
+	// else is the field's own (the editor's keys, or the text box's Tab).
 	key(event) {
-		if (this.readOnly) return;
-		const { selectionStart, selectionEnd, value } = this.field;
-		const from = value.lastIndexOf("\n", selectionStart - 1) + 1;
-		if (event.key === "Tab" && !event.ctrlKey && !event.altKey) {
-			event.preventDefault();
-			const to = value.indexOf("\n", selectionEnd) < 0 ? value.length : value.indexOf("\n", selectionEnd);
-			const lines = value.slice(from, to).split("\n").map((line) => (event.shiftKey ? line.replace(/^(\t| {1,4})/, "") : "\t" + line));
-			const text = lines.join("\n");
-			const first = lines[0].length - value.slice(from, to).split("\n")[0].length;
-			this.field.setRangeText(text, from, to, "end");
-			this.field.setSelectionRange(Math.max(from, selectionStart + first), Math.max(from, selectionEnd + text.length - (to - from)));
-			this.typed();
-		}
-		else if (event.key === "Enter" && !event.ctrlKey && !event.shiftKey && selectionStart === selectionEnd) {
-			const line = value.slice(from, selectionStart);
-			const item = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(line);
-			if (!item) return;
-			event.preventDefault();
-			if (!item[5]) return this.insert("", from, selectionStart);
-			const mark = /\d/.test(item[2]) ? parseInt(item[2], 10) + 1 + item[2].slice(-1) : item[2];
-			this.insert("\n" + item[1] + mark + item[3] + (item[4] ? "[ ] " : ""), selectionStart, selectionEnd);
-		}
-		else if (event.key === "s" && (event.ctrlKey || event.metaKey)) {
-			event.preventDefault();
-			event.stopPropagation();
+		if (event.key === "s" && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
 			this.save();
+			return true;
 		}
+		if (this.readOnly || event.ctrlKey || event.altKey || event.metaKey) return false;
+		const { from, to, carets } = this.field.selection();
+		if (carets !== 1 || from !== to) return false;
+		const text = this.field.text();
+		if (event.key === "Enter" && !event.shiftKey) {
+			const put = listEnter(text, from);
+			if (!put) return false;
+			this.insert(put.text, put.from, put.to);
+			return true;
+		}
+		if (event.key === "Tab" && !event.shiftKey && tabIndentsItem(text, from)) {
+			this.field.indentLines();
+			return true;
+		}
+		return false;
+	}
+
+	// The right-click menu's top: what the toolbar offers for the text.
+	menuRows() {
+		if (this.readOnly || this.mode === "read") return [];
+		return [
+			{ label: "Make Tasks", icon: "$(project)", run: () => this.makeTasks() },
+			{ label: "Insert a Link...", icon: "$(link)", run: () => this.linkMenu(this.linkButton) },
+			{ label: "Add Files...", icon: "$(attach)", run: () => this.picker.click() },
+		];
 	}
 
 	// The selected lines (the cursor's) as tasks, and each line marked with its task.
 	async makeTasks() {
-		const { selectionStart, selectionEnd, value } = this.field;
+		if (!this.field) return;
+		const { from: selectionStart, to: selectionEnd } = this.field.selection();
+		const value = this.field.text();
 		const from = value.lastIndexOf("\n", selectionStart - 1) + 1;
 		const last = selectionEnd > selectionStart && value[selectionEnd - 1] === "\n" ? selectionEnd - 1 : selectionEnd;
 		const to = value.indexOf("\n", last) < 0 ? value.length : value.indexOf("\n", last);
@@ -397,20 +402,22 @@ export class ScratchView {
 
 	// " (T-12)" at the end of the line, unless the line moved meanwhile.
 	mark(task, id) {
-		const at = offsetAt(this.field.value, { line: task.line, col: 0 });
-		const end = this.field.value.indexOf("\n", at) < 0 ? this.field.value.length : this.field.value.indexOf("\n", at);
-		const line = this.field.value.slice(at, end);
+		const value = this.field.text();
+		const at = offsetAt(value, { line: task.line, col: 0 });
+		const end = value.indexOf("\n", at) < 0 ? value.length : value.indexOf("\n", at);
+		const line = value.slice(at, end);
 		if (!line.includes(task.title)) return;
-		const { selectionStart, selectionEnd } = this.field;
+		const { from, to } = this.field.selection();
 		const trimmed = line.replace(/\s+$/, "");
 		const text = " (" + id + ")";
 		this.insert(text, at + trimmed.length, end);
 		const shift = (offset) => (offset > at + trimmed.length ? offset + text.length - (line.length - trimmed.length) : offset);
-		this.field.setSelectionRange(shift(selectionStart), shift(selectionEnd));
+		this.field.select(shift(from), shift(to));
 	}
 
 	linkMenu(at) {
-		const { selectionStart, selectionEnd } = this.field;
+		if (!this.field) return;
+		const { from: selectionStart, to: selectionEnd } = this.field.selection();
 		const rows = ["board", "file", "folder", "task", "url"].map((kind) => ({ label: LINK_KINDS[kind].label + "...", icon: LINK_KINDS[kind].icon, run: () => pickLink(this.ied, this.store, kind, "", (link) => {
 			const text = link.kind === "task" ? link.ref : link.kind === "url" ? link.ref : "[" + linkTitle(link, this.store).replace(/[\[\]]/g, "") + "](/" + pathLink(link.ref) + ")";
 			this.insert(text, selectionStart, selectionEnd);
@@ -423,6 +430,7 @@ export class ScratchView {
 		const files = filesIn(transfer);
 		if (!files.length || this.readOnly) return;
 		event.preventDefault();
+		event.stopPropagation();
 		this.add(files);
 	}
 
@@ -430,9 +438,10 @@ export class ScratchView {
 		const answers = (await this.uploads.add({ scratch: true }, files)).filter(Boolean);
 		if (!answers.length) return;
 		const text = answers.map((answer) => fileMarkdown(answer.path.split("/").pop(), besideLink(answer.path))).join("\n");
-		const at = this.field.selectionEnd;
+		const at = this.field.selection().to;
+		const value = this.field.text();
 		// A paragraph of its own: right under a list it would be read as the last item's text.
-		const before = !at || /\n\s*\n$/.test(this.field.value.slice(0, at)) ? "" : this.field.value[at - 1] === "\n" ? "\n" : "\n\n";
+		const before = !at || /\n\s*\n$/.test(value.slice(0, at)) ? "" : value[at - 1] === "\n" ? "\n" : "\n\n";
 		this.insert(before + text + "\n", at, at);
 	}
 }

@@ -3696,7 +3696,7 @@ def editor_keys_and_keyboard_page(run):
 	page.wait_for_selector(".kb-row[data-command='ied.editor.duplicate'] .kb-key.user[data-chord='ctrl+shift+d']")
 	run.shot("changed")
 	values = run.request("settings.get", {})["values"]["keyboard.bindings"]["value"]
-	check(values == [{"command": "ied.editor.duplicate", "key": "ctrl+d", "remove": True}, {"command": "ied.editor.duplicate", "key": "ctrl+shift+d", "when": "activeTabKind == 'doc' && !inlineChatFocus"}], "keyboard.bindings: %s" % values)
+	check(values == [{"command": "ied.editor.duplicate", "key": "ctrl+d", "remove": True}, {"command": "ied.editor.duplicate", "key": "ctrl+shift+d", "when": "(activeTabKind == 'doc' || embeddedEditorFocus) && !inlineChatFocus"}], "keyboard.bindings: %s" % values)
 	# Settings is over the shell (docs/07): closed, the editor is there again.
 	page.click(".settings-overlay-close")
 	page.wait_for_selector(".settings-overlay", state="detached")
@@ -4873,78 +4873,154 @@ def wait_review(run, titles):
 		time.sleep(0.2)
 
 
+# The scratch pad page's editor (editor.embed): the Monaco editor inside `scope`'s .tk-scratch-field.
+SCRATCH_EDITOR = "(scope) => monaco.editor.getEditors().find((e) => { const host = document.querySelector(scope + ' .tk-scratch-field'); return !!host && host.contains(e.getDomNode()); })"
+SCRATCH_WRITABLE = " .tk-scratch-field[aria-readonly='false'] .monaco-editor"
+
+
+def scratch_eval(page, body, scope="", arg=None):
+	return page.evaluate("([scope, arg]) => { const e = (%s)(scope); %s }" % (SCRATCH_EDITOR, body), [scope, arg])
+
+
+def scratch_text(page, scope=""):
+	return scratch_eval(page, "return e ? e.getValue() : null;", scope)
+
+
+def scratch_put(page, text, scope=""):
+	"""The whole page's text replaced, as if typed."""
+	scratch_eval(page, "e.focus(); e.executeEdits('e2e', [{ range: e.getModel().getFullModelRange(), text: arg }]);", scope, text)
+
+
+def scratch_select(page, start, end, scope=""):
+	scratch_eval(page, "const m = e.getModel(); const a = m.getPositionAt(arg[0]); const b = m.getPositionAt(arg[1]); e.focus(); e.setSelection(new monaco.Range(a.lineNumber, a.column, b.lineNumber, b.column));", scope, [start, end])
+
+
+def scratch_has(page, text, scope=""):
+	page.wait_for_function("([scope, text]) => { const e = (%s)(scope); return !!e && e.getValue().includes(text); }" % SCRATCH_EDITOR, arg=[scope, text])
+
+
 @scenario(viewports=("desktop", "phone"), targets=("real",))
 def scratch_pad(run):
 	"""Notes typed on the scratch pad become tasks, hold pictures and links, and are on every device; pages are made,
-	renamed, deleted and brought back."""
+	renamed, deleted and brought back. A page is written in the Editor's text editor (owner, 2026-12-05: indentation,
+	white space, line numbers, carets on several lines), its lines wrapped, beside the preview or instead of it."""
 	page = open_tasks(run)
+	run.request("settings.set", {"tier": "app", "key": "editor.wordWrap", "value": "off"})
 	page.evaluate("void ied_shell.commands.run('ied.taskboard.scratch')")
-	page.wait_for_selector(".tk-scratch-field:not([readonly])")
-	page.fill(".tk-scratch-field", "")
-	page.click(".tk-scratch-field")
+	page.wait_for_selector(SCRATCH_WRITABLE)
+	scratch_put(page, "")
+	page.click(".tk-scratch-field .view-lines")
 	page.keyboard.type("# Next version\n\n- Sound options\n")
 	page.keyboard.press("Tab")
 	page.keyboard.type("volume")
 	page.keyboard.press("Enter")
 	page.keyboard.press("Shift+Tab")
 	page.keyboard.type("Photo mode")
-	check(page.input_value(".tk-scratch-field") == "# Next version\n\n- Sound options\n\t- volume\n- Photo mode", "Enter and Tab go on with the list: %r" % page.input_value(".tk-scratch-field"))
-	page.evaluate("(() => { const f = document.querySelector('.tk-scratch-field'); f.focus(); f.setSelectionRange(f.value.indexOf('- Sound'), f.value.length); })()")
+	text = scratch_text(page)
+	check(text == "# Next version\n\n- Sound options\n\t- volume\n- Photo mode", "Enter and Tab go on with the list: %r" % text)
+
+	# The editor's: line numbers, white space shown, lines wrapped whatever the setting says, its keys.
+	options = scratch_eval(page, "const o = monaco.editor.EditorOption; return { numbers: e.getOption(o.lineNumbers).renderType, whitespace: e.getOption(o.renderWhitespace), wrap: e.getOption(o.wordWrap), language: e.getModel().getLanguageId() };")
+	check(options == {"numbers": 1, "whitespace": "all", "wrap": "on", "language": "markdown"}, "the editor's options: %r" % options)
+	check(page.locator(".tk-scratch-field .line-numbers").count() >= 5, "line numbers")
+	run.request("settings.set", {"tier": "app", "key": "editor.renderWhitespace", "value": "none"})
+	page.wait_for_function("() => (%s)('').getOption(monaco.editor.EditorOption.renderWhitespace) === 'none'" % SCRATCH_EDITOR)
+	run.request("settings.set", {"tier": "app", "key": "editor.renderWhitespace", "value": "all"})
+	page.wait_for_function("() => (%s)('').getOption(monaco.editor.EditorOption.renderWhitespace) === 'all'" % SCRATCH_EDITOR)
+	# Carets on two lines (the editor's Ctrl+Alt+Down), typed into at once, then undone.
+	scratch_select(page, text.index("- Sound"), text.index("- Sound"))
+	page.keyboard.press("Control+Alt+ArrowDown")
+	check(scratch_eval(page, "return e.getSelections().length;") == 2, "two carets")
+	page.keyboard.type("> ")
+	check(scratch_text(page) == "# Next version\n\n> - Sound options\n> \t- volume\n- Photo mode", "both lines typed into: %r" % scratch_text(page))
+	# The editor's undo goes a word at a time: the space, then the ">".
+	page.keyboard.press("Control+z")
+	page.keyboard.press("Control+z")
+	page.keyboard.press("Escape")
+	check(scratch_text(page) == text, "undone: %r" % scratch_text(page))
+	# Lines indented and back (Tab and Shift+Tab on a selection).
+	scratch_select(page, text.index("- Sound"), len(text))
+	page.keyboard.press("Tab")
+	check(scratch_text(page) == "# Next version\n\n\t- Sound options\n\t\t- volume\n\t- Photo mode", "the lines indented: %r" % scratch_text(page))
+	page.keyboard.press("Shift+Tab")
+	check(scratch_text(page) == text, "and back: %r" % scratch_text(page))
+	if not run.phone:
+		scratch_select(page, text.index("- Sound"), text.index("- Sound"))
+		page.wait_for_selector(".statusbar .st-part:has-text('Ln 3, Col 1')")
+		page.click(".tk-scratch-field .view-lines", button="right")
+		page.wait_for_selector(".menu-item:has-text('Make Tasks')")
+		rows = page.eval_on_selector_all(".menu-item", "els => els.map((e) => e.textContent.trim())")
+		check(any("Copy" in r for r in rows) and not any("Definition" in r or "Breakpoint" in r for r in rows), "the editor's right-click menu, for text: %r" % rows)
+		run.shot("menu")
+		page.keyboard.press("Escape")
+
+	scratch_select(page, text.index("- Sound"), len(text))
 	page.click(".tk-scratch .btn:has-text('Make Tasks')")
 	page.wait_for_selector(".toast:has-text('Made 2 tasks')")
-	text = page.input_value(".tk-scratch-field")
+	text = scratch_text(page)
 	check(text.count("(T-") == 2 and "volume (T-" not in text, "the lines say what they became: %r" % text)
 	wait_column(run, "Backlog", ["Sound options", "Photo mode"])
-	page.evaluate("(() => { const f = document.querySelector('.tk-scratch-field'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); })()")
+	scratch_select(page, len(text), len(text))
 	page.set_input_files(".tk-scratch input[type=file]", [{"name": "idea.png", "mimeType": "image/png", "buffer": base64.b64decode(page.evaluate(TASK_PICTURE))}])
-	page.wait_for_function("document.querySelector('.tk-scratch-field').value.includes('idea')")
+	scratch_has(page, "idea")
+	# A long line wraps.
+	scratch_select(page, len(scratch_text(page)), len(scratch_text(page)))
+	page.keyboard.type("\n" + "A long line that goes on and on about the photo mode and the sound options until it has to wrap at the edge of the page. " * 3)
 	page.wait_for_selector(".tk-scratch .tk-save-state:has-text('Saved')")
+	check(scratch_eval(page, "return e._getViewModel ? e._getViewModel().getLineCount() > e.getModel().getLineCount() : true;"), "the long line wraps")
 	run.shot("write")
 	page.click(".tk-modes .btn:has-text('Preview')" if run.phone else ".tk-modes .btn:has-text('Both')")
 	page.wait_for_function("(document.querySelector('.tk-scratch-read img') || {}).naturalWidth === 320")
 	page.wait_for_selector(".tk-scratch-read a:has-text('T-')")
+	if not run.phone:
+		check(page.is_visible(".tk-scratch-field .monaco-editor") and page.is_visible(".tk-scratch-read"), "the editor beside the preview")
 	run.shot("preview")
 
 	# Another window shows it, live; what was typed is there after the browser is closed.
 	first = page
 	second = run.open(fresh=False)
 	second.evaluate("void ied_shell.commands.run('ied.taskboard.scratch')")
-	second.wait_for_function("(document.querySelector('.tk-scratch-field') || {value: ''}).value.includes('Photo mode')")
+	scratch_has(second, "Photo mode")
 	check(second.is_visible(".tk-notice:has-text('another')"), "it says where it is written")
 	first.bring_to_front()
 	if run.phone:
 		first.click(".tk-modes .btn:has-text('Write')")
-	first.evaluate("(() => { const f = document.querySelector('.tk-scratch-field'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); })()")
+	end = len(scratch_text(first))
+	scratch_select(first, end, end)
 	first.keyboard.type("Typed elsewhere")
-	second.wait_for_function("document.querySelector('.tk-scratch-field').value.includes('Typed elsewhere')")
+	scratch_has(second, "Typed elsewhere")
 	first.wait_for_selector(".tk-scratch .tk-save-state:has-text('Saved')")
 	first.context.close()
-	second.wait_for_selector(".tk-scratch-field:not([readonly]), .tk-notice:not([hidden]) button:has-text('Write Here')")
+	second.wait_for_selector(".tk-scratch-field[aria-readonly='false'], .tk-notice:not([hidden]) button:has-text('Write Here')")
 	run.page = page = second
 	if page.is_visible(".tk-notice button:has-text('Write Here')"):
 		page.click(".tk-notice button:has-text('Write Here')")
-	page.wait_for_selector(".tk-scratch-field:not([readonly])")
+	page.wait_for_selector(".tk-scratch-field[aria-readonly='false']")
 
 	# Pages
 	page.click(".tk-scratch button[aria-label='New page']")
 	page.fill(".dialog input", "Later")
 	page.click(".dialog .btn.primary")
-	page.wait_for_selector(".view[data-ref='scratch:Later'] .tk-scratch-field:not([readonly])")
-	page.fill(".view[data-ref='scratch:Later'] .tk-scratch-field", "Not now.")
-	page.wait_for_selector(".view[data-ref='scratch:Later'] .tk-save-state:has-text('Saved')")
-	page.click(".view[data-ref='scratch:Later'] button[aria-label='More']")
+	later = ".view[data-ref='scratch:Later']"
+	page.wait_for_selector(later + SCRATCH_WRITABLE, state="attached")
+	scratch_put(page, "Not now.", later)
+	page.wait_for_selector(later + " .tk-save-state:has-text('Saved')")
+	page.click(later + " button[aria-label='More']")
 	page.click(".menu-item:has-text('Rename Page...')")
 	page.fill(".dialog input", "Much later")
 	page.click(".dialog .btn.primary")
-	page.wait_for_selector(".view[data-ref='scratch:Much later'] .tk-scratch-field:not([readonly])")
-	check(page.input_value(".view[data-ref='scratch:Much later'] .tk-scratch-field") == "Not now.", "the page kept its text")
-	page.click(".view[data-ref='scratch:Much later'] button[aria-label='More']")
+	much = ".view[data-ref='scratch:Much later']"
+	page.wait_for_selector(much + SCRATCH_WRITABLE, state="attached")
+	scratch_has(page, "Not now.", much)
+	check(scratch_text(page, much) == "Not now.", "the page kept its text")
+	page.click(much + " button[aria-label='More']")
 	page.click(".menu-item:has-text('Delete Page')")
-	page.wait_for_selector(".view[data-ref='scratch:Much later']", state="detached")
+	page.wait_for_selector(much, state="detached")
 	page.click(".toast button:has-text('Undo')")
 	page.wait_for_function("async () => { const m = await import('/plugins/ied.taskboard/ui/model.js'); return m.storeOf(null, ied_shell.wsId).board.pages.includes('Much later'); }")
 	for name in ("Much later", "Scratch Pad"):
 		run.request("fs.delete", {"wsId": page.evaluate("ied_shell.wsId"), "path": ".ied/tasks/scratch/%s.md" % name})
+	run.request("settings.reset", {"tier": "app", "key": "editor.wordWrap"})
 
 
 import profiler_scenarios  # noqa: E402,F401  (the profiler's scenarios register themselves)

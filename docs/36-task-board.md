@@ -146,7 +146,8 @@ The board does this with the chat plugin's bindings `chat.delete`, `chat.archive
 
 Pages of Markdown, `.ied/tasks/scratch/<name>.md`; the first is `Scratch Pad`. A page is a server document (`docs/10` "Document editing protocol"), so it is the same on every device as it is typed, saved half a second after typing stops, and an AI's `fs_edit` shows in it at once. One window writes at a time: another shows the page live and offers **Write Here**.
 
-- **Write**, **Preview**, or **Both** side by side (not on a phone). Enter goes on with a list, Tab indents it.
+- **Write**, **Preview**, or **Both** side by side (not on a phone).
+- Write is the Editor's text editor (owner, 2026-12-05: "the scratchpad should allow for indentation controls and see white space as well as line numbers and multi line editing like in the normal text editor. keep the split views as they are and the text wrapping."), lent by the editor plugin (`editor.embed`, `docs/02` "Client bindings as built"): line numbers, white space shown, indentation guides, Tab / Shift+Tab indenting the selected lines and Enter keeping a line's indentation, carets on several lines (Alt+click, Ctrl+Alt+Up / Down, Shift+Alt+arrows for a box, Shift+Alt+. for the next match), Find, Markdown's colors, and the editor's keys and right-click menu (Make Tasks and Insert a Link at its top). It follows the workspace's editor settings (Settings > Text Editor; View White Space, Ctrl+R, Ctrl+W, too), except that lines always wrap. With one caret, Enter goes on with a list (an empty item ends it) and Tab with the caret before a list item's text indents the item. Without the editor plugin, Write is a plain text box (Tab indents the lines, Enter goes on with a list).
 - **Make Tasks** turns the selected lines (or the line the cursor is on) into tasks in the Backlog - a list item, heading or line each, an indented item under one into its checklist - and marks the line with the task's id, `(T-12)`. A marked line is passed over next time. In the preview `T-12` opens the task.
 - **Insert a link**: a planning board, a file, a folder, a task or a web page.
 - Pictures, videos and files pasted, dropped or picked are kept in `scratch/files/` and shown in the preview.
@@ -173,7 +174,7 @@ The **Tasks** activity (`$(project)`), with:
 
 The activity's badge and the status bar say what runs, what needs the owner and what waits for review. `New Task About This...` in the Solution Explorer's and the tabs' menus makes a task linked to the file, folder, project, planning board or chat.
 
-The browser side (`plugins/taskboard/ui`): `model.js` the store that follows the topic and the pure functions, `views.js` (a view's frame: its toolbar, its view menu, New View), `boardview.js`, `listview.js`, `calendarview.js`, `taskview.js` (a task's page and a draft's), `scratch.js`, `tasklist.js` the views, `newtask.js` (a draft started and opened), `actions.js` what a task's menu does, `links.js`, `prose.js` (Markdown with workspace files), `upload.js`.
+The browser side (`plugins/taskboard/ui`): `model.js` the store that follows the topic and the pure functions, `views.js` (a view's frame: its toolbar, its view menu, New View), `boardview.js`, `listview.js`, `calendarview.js`, `taskview.js` (a task's page and a draft's), `scratch.js` and `scratchfield.js` (where a page is written: the editor plugin's `editor.embed`, else a text box), `tasklist.js` the views, `newtask.js` (a draft started and opened), `actions.js` what a task's menu does, `links.js`, `prose.js` (Markdown with workspace files), `upload.js`.
 
 ## Protocol
 
@@ -233,7 +234,7 @@ A chat running a task cannot move or finish its own task: the queue does that wh
 ## Checked by
 
 - `plugins/taskboard/code/tests` (unit: drafts and views among them), `tools/server-checks/tests/test_taskboard.py` (the files, the protocol, drafts made, created, kept and discarded, views saved with the board, the AI's tools, the queue with a fake model, a restart).
-- `frontend/tests/taskboard.test.js` (drafts, a List's sorts and groups, a Calendar's days), and `tests/e2e/scenarios.py` `task_board` (a column's Add a task and New Task on the task page, pasted lines, a title typed across its saves), `task_page`, `task_queue` (the browser closed while the AI works), `task_views` (New View, a List sorted and grouped and still so after a reload, the Calendar's drag and its day "+", a draft left empty, kept, reopened and discarded, a view renamed and deleted) and `scratch_pad`, each on a desktop and a phone.
+- `frontend/tests/taskboard.test.js` (drafts, a List's sorts and groups, a Calendar's days, a list's keys on the scratch pad), and `tests/e2e/scenarios.py` `task_board` (a column's Add a task and New Task on the task page, pasted lines, a title typed across its saves), `task_page`, `task_queue` (the browser closed while the AI works), `task_views` (New View, a List sorted and grouped and still so after a reload, the Calendar's drag and its day "+", a draft left empty, kept, reopened and discarded, a view renamed and deleted) and `scratch_pad` (the editor's line numbers, white space and wrapping, two carets typed into, lines indented and back, its right-click menu, the editor beside the preview), each on a desktop and a phone.
 
 ## Not yet
 

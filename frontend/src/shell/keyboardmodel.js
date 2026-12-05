@@ -2,6 +2,8 @@
 // keys"): a row per command (and per argument a binding gives it, `View: Solution Explorer`) with its keys - the
 // defaults, the owner's, the defaults the owner took away - and the owner's keyboard.bindings edited as a list.
 
+import { whenCovers } from "./when.js";
+
 // "View: Solution Explorer" for shell.showView {id}, else the command's label with its arguments.
 export function commandLabel(shell, command, args) {
 	const id = args && args.id;
@@ -31,14 +33,24 @@ export function commandRows(commands, bindings, label) {
 	return [...rows.values()].sort((a, b) => a.label.localeCompare(b.label));
 }
 
-// The active bindings (not taken away) of `chord` whose when-clause is `when`, other than `row`'s: the conflicts.
+// The active bindings (not taken away) of `chord` whose when-clause meets `when`, other than `row`'s: the conflicts.
 export function conflicts(rows, chord, when, row) {
 	const out = [];
 	for (const other of rows) {
 		if (other === row) continue;
-		for (const key of other.keys) if (!key.removed && key.chord === chord && (key.when || "") === (when || "")) out.push(other.label);
+		for (const key of other.keys) if (!key.removed && key.chord === chord && whensMeet(key.when, when)) out.push(other.label);
 	}
 	return out;
+}
+
+// The same clause, or two that both say when and one holds wherever the other does (an editor's key, `activeTabKind
+// == 'doc' || embeddedEditorFocus`, and a document's, `activeTabKind == 'doc'`). A clause and none are not counted, as
+// before: a key with no clause would clash with every key that has one.
+function whensMeet(a, b) {
+	const one = (a || "").trim();
+	const other = (b || "").trim();
+	if (one === other) return true;
+	return one !== "" && other !== "" && (whenCovers(one, other) || whenCovers(other, one));
 }
 
 function sameTarget(entry, command, args) {

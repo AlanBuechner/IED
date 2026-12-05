@@ -30,6 +30,11 @@ export function optionsOf(values, env) {
 	};
 }
 
+// An editor's own `overrides` (an embedded editor's wrapping, embedded.js) win over the settings.
+function withOverrides(options, editor) {
+	return editor.overrides ? Object.assign(options, editor.overrides) : options;
+}
+
 // What View White Space sets: none when any white space shows, all when none does.
 export function toggledWhitespace(current) {
 	return current === "none" ? "all" : "none";
@@ -52,7 +57,7 @@ export class EditorSettings {
 		const wsId = editor.ctx.wsId;
 		const workspace = this.follow(wsId);
 		workspace.editors.add(editor);
-		editor.editor.updateOptions(optionsOf(workspace.values, this.env()));
+		editor.editor.updateOptions(withOverrides(optionsOf(workspace.values, this.env()), editor));
 		return () => {
 			workspace.editors.delete(editor);
 			if (workspace.editors.size) return;
@@ -66,7 +71,7 @@ export class EditorSettings {
 		const workspace = { values: null, editors: new Set(), stop: null };
 		const apply = (data) => {
 			workspace.values = data.values;
-			for (const editor of workspace.editors) editor.editor.updateOptions(optionsOf(workspace.values, this.env()));
+			for (const editor of workspace.editors) editor.editor.updateOptions(withOverrides(optionsOf(workspace.values, this.env()), editor));
 		};
 		workspace.stop = this.ied.client.subscribe("settings:" + wsId, { snap: apply, evt: (kind, data) => kind === "settings.changed" && apply(data) });
 		this.workspaces.set(wsId, workspace);

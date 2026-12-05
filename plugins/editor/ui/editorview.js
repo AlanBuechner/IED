@@ -359,8 +359,9 @@ export function editorEnvironment() {
 }
 
 // VS defaults (docs/15, F-EDT-30): tabs, indentation guides; the editor settings' defaults until the workspace's arrive
-// (editorsettings.js); fonts from the theme tokens. The right-click menu is IED's (editormenu.js), not Monaco's.
-function editorOptions(monaco) {
+// (editorsettings.js); fonts from the theme tokens. The right-click menu is IED's (editormenu.js), not Monaco's. An
+// embedded editor starts from them too (embedded.js).
+export function editorOptions(monaco) {
 	const style = getComputedStyle(document.documentElement);
 	return Object.assign({
 		theme: themeName(),

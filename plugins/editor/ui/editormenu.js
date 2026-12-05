@@ -35,7 +35,7 @@ export function attachEditorMenu(ied, editor) {
 		const features = editor.features;
 		const actions = features ? await features.menuActions(editor, WAIT_MS, MOST).catch(() => []) : [];
 		if (mine !== latest || !ed.getModel()) return;
-		const rows = features ? rowsOf(actions, (action) => features.runAction(editor, action)) : [];
+		const rows = (editor.menuRows ? editor.menuRows() : []).concat(features ? rowsOf(actions, (action) => features.runAction(editor, action)) : []);
 		ied.menus.show("editor/context", at || cursorAnchor(ed), undefined, { rows });
 	};
 

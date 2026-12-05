@@ -28,12 +28,14 @@ import { CallStack as CallStackView, Locals as LocalsView, Watch as WatchView, T
 import { DiagnosticTools as DiagnosticToolsView } from "./diagtools.js";
 import { InlineChats } from "./inlinechat.js";
 import { attachEditorMenu } from "./editormenu.js";
+import { Embeds } from "./embedded.js";
 
 const explorers = new Set();
 const outputs = new Set();
 const errorLists = new Set();
 const finders = new Set();
 const editors = new Editors();
+let embeds = null;   // the editor in other plugins' views (editor.embed)
 let diagnostics = null;
 let features = null;
 let tasks = null;
@@ -73,6 +75,17 @@ export function activate(ied) {
 	const inline = new InlineChats(ied, editors);
 	editors.attach((editor) => inline.attach(editor));
 	editors.attach((editor) => attachEditorMenu(ied, editor));
+	// The editor in another plugin's view (docs/02 "Client bindings as built"): the settings and the right-click menu,
+	// as a document tab's; the status bar follows it as it follows them.
+	embeds = new Embeds(ied, (editor) => {
+		const unbind = settings.bind(editor);
+		const unmenu = attachEditorMenu(ied, editor);
+		return () => {
+			unbind();
+			unmenu();
+		};
+	}, () => editors.changed());
+	ied.bindings.provide("editor.embed", async (args) => embeds.make(await loadMonaco(ied), args));
 	ied.commands.handle("ied.editor.inlineChat", () => inline.start(currentEditor(ied)));
 	ied.commands.handle("ied.editor.inlineChatAccept", () => inline.accept());
 	ied.contributions.on(() => relabel(ied));
@@ -113,6 +126,8 @@ export function activate(ied) {
 	ied.commands.handle("ied.output.clear", () => last(outputs) && last(outputs).clear());
 	ied.commands.handle("ied.output.toggleWrap", () => last(outputs) && last(outputs).toggleWrap());
 	ied.commands.handle("ied.editor.save", () => {
+		const embedded = embeds.byRef(ied.context.get("activeTab"));
+		if (embedded) return embedded.save();
 		const editor = editors.byRef(ied.context.get("activeTab")) || editors.last();
 		return editor ? editor.save() : undefined;
 	});
@@ -206,6 +221,12 @@ function currentEditor(ied) {
 	return editors.byRef(ied.context.get("activeTab")) || editors.last();
 }
 
+// The Monaco editor the editor's text commands act on: the one another plugin's active tab shows (editor.embed), else
+// the current document's.
+function activeMonaco(ied) {
+	return (embeds && embeds.byRef(ied.context.get("activeTab"))) || currentEditor(ied);
+}
+
 // A Monaco action on the current editor ({id}): the shell takes Ctrl+K as a chord's first key, so the editor's own
 // Ctrl+K chords come back through here.
 // Visual Studio's editor commands (docs/15 "The editor's keys") as Monaco's actions; their keys are the manifest's.
@@ -268,7 +289,7 @@ const EDITOR_ACTIONS = [
 
 // Cut Line (Ctrl+L): the whole lines the selection touches.
 function cutLine(ied) {
-	const editor = currentEditor(ied);
+	const editor = activeMonaco(ied);
 	if (!editor) return;
 	const ed = editor.editor;
 	const selection = ed.getSelection();
@@ -281,14 +302,14 @@ function cutLine(ied) {
 
 // Toggle All Outlining (Ctrl+M, Ctrl+L): everything folded, or nothing, flipping each time.
 function toggleAllOutlining(ied) {
-	const editor = currentEditor(ied);
+	const editor = activeMonaco(ied);
 	if (!editor) return;
 	editor.allFolded = !editor.allFolded;
 	runEditorAction(ied, { id: editor.allFolded ? "editor.foldAll" : "editor.unfoldAll" });
 }
 
 function runEditorAction(ied, args) {
-	const editor = currentEditor(ied);
+	const editor = activeMonaco(ied);
 	if (!editor || !args || !args.id) return undefined;
 	editor.editor.focus();
 	return editor.editor.getAction(args.id) ? editor.editor.getAction(args.id).run() : editor.editor.trigger("ied", args.id, null);
@@ -468,9 +489,11 @@ export async function TextDocument(ctx) {
 	}
 }
 
-// Ln, Col, indentation, line endings and language of the last focused editor (F-SHL-5).
+// Ln, Col, indentation, line endings and language of the last focused editor, or of the editor the active tab of
+// another plugin shows (editor.embed) (F-SHL-5).
 export function EditorStatus(ctx) {
-	const render = (editor) => {
+	const render = (last) => {
+		const editor = (embeds && embeds.byRef(ctx.ied.context.get("activeTab"))) || last;
 		const facts = editor ? editor.describe() : null;
 		ctx.el.hidden = !facts;
 		if (!facts) return;

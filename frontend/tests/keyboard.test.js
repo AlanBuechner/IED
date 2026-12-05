@@ -46,6 +46,8 @@ test("keyboard: the page's rows and edits", () => {
 	assertEqual([changed(rows[0]), changed(rows[2])], [false, true]);
 	assertEqual(conflicts(rows, "ctrl+d", "doc", rows[2]), ["Edit: Duplicate"], "Ctrl+D with the same when-clause");
 	assertEqual(conflicts(rows, "ctrl+d", "", rows[2]), [], "a different when-clause is no conflict");
+	assertEqual(conflicts(rows, "ctrl+d", "doc || embed", rows[2]), ["Edit: Duplicate"], "a when-clause holding wherever the other does");
+	assertEqual(conflicts(rows, "ctrl+d", "embed", rows[2]), [], "two that need not meet");
 	entries = withoutKey(entries, "edit.find", undefined, rows[1].keys[0]);
 	assertEqual(entries[1], { command: "edit.find", key: "ctrl+f", remove: true }, "a default is taken off");
 	entries = withoutKey(entries, "edit.sort", undefined, rows[2].keys[0]);
