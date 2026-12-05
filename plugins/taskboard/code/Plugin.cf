@@ -34,6 +34,12 @@ namespace TaskBoard
 		context.Listen(Core::StringView("chat.restored"), [service](const IED::Event& event) {
 			if (event.m_Topic.View().StartsWith(Core::StringView("chats:"))) service->ChatBack(WsOfChats(event.m_Topic.View()), event.m_Data.Member("chatId").AsView());
 		});
+		// One model and effort: the chat's new ones are its task's.
+		context.Listen(Core::StringView("chat.modelChanged"), [service](const IED::Event& event) {
+			if (!event.m_Topic.View().StartsWith(Core::StringView("chats:"))) return;
+			const Serialization::DomNode& data = event.m_Data;
+			service->ChatModelChanged(WsOfChats(event.m_Topic.View()), data.Member("chatId").AsView(), data.Member("model").AsView(), data.Member("effort").AsView());
+		});
 		context.OnDeactivate([service]() { service->Stop(); });
 		service->Start();
 	}

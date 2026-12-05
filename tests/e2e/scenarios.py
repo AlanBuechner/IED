@@ -4472,13 +4472,43 @@ def task_queue(run):
 	run.shot("chat")
 
 	# A message in the task's chat works on the task again: In Progress, then Review when the AI says it is done.
-	run.target.queue_model({"description": "e2e", "stopClass": "none", "harness": "-", "responses": [{"chunkDelayMs": 100, "steps": [{"role": "assistant"}, {"text": "Warmer still. ", "chunk": 6}, {"stall": 80}, finish_call("Warmer still.", "f3"), {"finish": "tool_calls"}, {"usage": True}, {"done": True}]}]})
+	# Its model, changed in the chat while the AI works, is the task's, and the AI's next step is on it (owner, 2026-12-05).
+	run.target.queue_model(
+		{"description": "e2e", "stopClass": "none", "harness": "-", "responses": [{"chunkDelayMs": 100, "steps": [{"role": "assistant"}, {"text": "Warmer still. ", "chunk": 6}, {"stall": 160}, {"toolCall": {"name": "fs_read", "arguments": {"path": "README.md"}, "id": "r3"}}, {"finish": "tool_calls"}, {"usage": True}, {"done": True}]}]},
+		model_script(finish_call("Warmer still.", "f3"), {"finish": "tool_calls"}))
 	page.fill(chat + " .chat-input", "A little warmer still, please.")
 	page.press(chat + " .chat-input", "Enter")
 	wait_column(run, "In Progress", ["Write the greeting"])
+	page.click(chat + " .chat-model-dd")
+	page.click(".chat-picker .chat-picker-row:has-text('Other 70B')")
+	run.wait_text(chat + " .chat-model-dd", "Other 70B")
+	run.wait_text(chat, "switched to other")
+	check(tasks_call(run, "read", id=first)["task"]["model"] == "other", "the chat's model is the task's")
+	run.shot("model-switched")
 	wait_review(run, {"Write the greeting", "Write the goodbye"})
 	whole = tasks_call(run, "read", id=first)["task"]
 	check(len(whole["runs"]) == 3 and whole["runs"][2]["chatId"] == whole["runs"][0]["chatId"], "the owner's turn is the task's third run, in its chat: %r" % whole["runs"])
+	check(whole["runs"][2]["model"] == "other", "its last step was on the new model: %r" % whole["runs"][2])
+	# The task's Model button says the same; its pick goes back to the chat.
+	page.evaluate("(id) => void ied_shell.commands.run('ied.taskboard.open', { id })", first)
+	task_page = ".view[data-ref='task:%s']" % first
+	page.wait_for_selector(task_page + " .tk-model", state="attached")
+	if page.is_visible(task_page + " .tk-side-toggle"):   # a phone folds the details under the title
+		page.click(task_page + " .tk-side-toggle")
+	page.wait_for_selector(task_page + " .tk-model:has-text('Other 70B')")
+	page.click(task_page + " .tk-model")
+	# Fake 7B itself, not Default (which names it as what it runs now).
+	page.click(".chat-picker .chat-picker-row:not(.grp):has-text('Fake 7B')")
+	page.wait_for_selector(task_page + " .tk-model:has-text('Fake 7B'):not(:has-text('Default'))")
+	chat_id = whole["runs"][0]["chatId"]
+	ws_id = page.evaluate("ied_shell.wsId")
+	pinned = lambda: next(c for c in run.request("chat.list", {"wsId": ws_id})["chats"] if c["chatId"] == chat_id).get("pinnedModel", "")
+	for _ in range(100):
+		if pinned() == "fake":
+			break
+		time.sleep(0.1)
+	check(pinned() == "fake", "the task's model is its chat's")
+	run.shot("task-model")
 	page.evaluate("void ied_shell.commands.run('ied.taskboard.show')")
 	page.wait_for_selector(".tk-board .tk-column")
 	show_column(run, "Review")

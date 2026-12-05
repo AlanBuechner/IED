@@ -383,7 +383,22 @@ default it is. Default stays only while the models are not known. The model chip
 the model the next turn starts on: both follow `chat.changed`, which carries that model on the chat's topic (`docs/10`
 "Chats"), whoever pinned it - the owner here or on another device, or the AI's `chat_set_model`. The AI has two tools (group `models`, `docs/13`):
 `ai_usage` (the plan's windows with their pace and resets, and for each paced chain which model a turn uses now and why) and
-`chat_set_model` (pin a model for this chat's next turns or another chat's, an Exec call: in Ask mode the owner approves it).
+`chat_set_model` (pin a model for this chat or another, from its next step, an Exec call: in Ask mode the owner approves it).
+
+**A new model mid-turn (2026-12-05).** Owner: "if the model changes then we should wait for the next tool call round before
+to switch it that way i dont need to pause and restart the chat to change the model". Before each step a turn reads its
+chat's model again - the pin, else its use's default (`ChosenModelOf`) - and when that changed it chooses its models again
+as it did at its start (that model first, the chain behind it, privacy, pace) and runs the step on the new first, noting
+`switched to <name>: the chat's model changed` (`routing`). The step under way ends on the model it started on. Effort was
+already taken so ("Effort" above). How each kind of model takes over:
+
+- **Claude to Claude.** Between a step's tool results and its next reply the CLI is mid-query, and `set_model` changes only
+  its next query, so the session is restarted on the new model with `--resume` - as a new effort restarts it - and told to go
+  on; the reply the old CLI had begun is not used. Outside a query `set_model` does it.
+- **To or from another model.** A model of `ai.models` reads the turn from IED's own record and goes on where the last step
+  left off; leaving Claude mid-query stops its CLI. Claude, back in a turn that another model went on with, is first told
+  the steps it did not see, as a chat's earlier turns are (`HistoryText`: calls and results shortened to their first line).
+  So is a turn that fell back to another model and came back to Claude (`NextModel`).
 
 **In the UI.** The status bar's Claude item (`Claude 5h 42% wk 61%`; yellow when a window runs ahead of pace or the CLI warns,
 red when one is used up). Resting the pointer on it shows a bar per window - its name, how much is used, the even line and
@@ -834,6 +849,7 @@ A sub-agent's chat (`agent_run`) that suspends keeps its parent's task running; 
 | `chat.stopTurn` | `{chatId}` | `{state}` |
 | `chat.state` | `{chatId, answer?}` | `{state, running, reason?, stop?, background, queued}`, with `answer: true` the last turn's `model` and `answer` (its `finish` summary, else its last text); `deleted: true` once it is deleted or archived |
 | `chat.delete`, `chat.archive`, `chat.unarchive`, `chat.restore` | `{chatId}` | as the methods of the same names (`docs/10`), with their events on `chats:<wsId>` (`chat.deleted`, `chat.archived`, `chat.restored`); a chat in a turn is refused (`conflict`), as one already so is (`not_found`) |
+| `chat.set` | `{chatId, ...}`, `chat.set`'s | its summary, as the method (`docs/10`); a new model or effort is `chat.modelChanged` on `chats:<wsId>`, and a running turn takes it at its next step ("A new model mid-turn") |
 
 Other plugins open things on a chat's behalf - the Browser plugin's pages an AI drives (`docs/27`), and later terminals and processes. A plugin says so through the chat plugin's server binding `chat.resource` (`{chatId, ref, title?, kind?, close?, open?}`; `open: false` takes it off): `ref` is the tab that shows it (`browser:pg-3`), `close` the UI command that closes the thing for good (`ied.browser.forceClose`). The list is what is open now, kept for the server run only (after a restart a plugin tells it again: the Browser plugin as soon as the chat is loaded); the chat's topic says when it changes (`resources.changed`) and the side panel lists it under "Open by this chat", each row opening its tab, so the owner can watch the AI work in the page. A tab is only a view: closing it leaves the thing to the AI (owner, 2026-10-26: "the tabs is just a view into what the ai is doing"). A row's menu (right click; a finger held on it on a phone) has Open and **Force close**, which runs the row's `close` command with `{ref}` - a plugin-to-plugin call through a command, so the chat plugin knows nothing of pages. The chat plugin's `chat.state` binding answers a deleted chat `{state: "deleted", running: false, deleted: true}`, so a plugin closes what it kept open for it.
 

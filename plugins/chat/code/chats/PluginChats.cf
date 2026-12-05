@@ -127,8 +127,8 @@ namespace Ai
 		return IED::Answer(data.View());
 	}
 
-	// chat.delete, chat.archive, chat.unarchive, chat.restore for another plugin: the method of the same name, its answer
-	// and its events (a task and its chat go together, docs/36 "A task and its chat").
+	// chat.delete, chat.archive, chat.unarchive, chat.restore and chat.set for another plugin: the method of the same name,
+	// its answer and its events (a task and its chat go together, docs/36 "A task and its chat").
 	static void ProvideLifecycle(IED::PluginContext* at, Chats* chats, const char* name, func<Core::String(Chats* chats, const IED::Request& request)> method) {
 		at->Provide(Core::StringView(name), [at, chats, method](const Serialization::DomNode& args) -> IED::Result {
 			if (chats->m_Claude) chats->m_Claude->SyncIfStale();
@@ -155,5 +155,6 @@ namespace Ai
 		ProvideLifecycle(at, chats, "chat.archive", [](Chats* chats, const IED::Request& request) -> Core::String { return chats->ArchiveMethod(request); });
 		ProvideLifecycle(at, chats, "chat.unarchive", [](Chats* chats, const IED::Request& request) -> Core::String { return chats->UnarchiveMethod(request); });
 		ProvideLifecycle(at, chats, "chat.restore", [](Chats* chats, const IED::Request& request) -> Core::String { return chats->RestoreMethod(request); });
+		ProvideLifecycle(at, chats, "chat.set", [](Chats* chats, const IED::Request& request) -> Core::String { return chats->SetMethod(request); });
 	}
 }

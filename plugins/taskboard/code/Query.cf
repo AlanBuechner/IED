@@ -108,6 +108,8 @@ namespace TaskBoard
 			Core::StringView item = i < check.Count() ? check.At(i).AsView() : uncheck.At(i - check.Count()).AsView();
 			if (!ticket->FindItem(item)) Refuse(((ticket->m_Id + " has no checklist entry ") + item).View());
 		}
+		const Core::String model = ticket->m_Model;
+		const Core::String effort = ticket->m_Effort;
 		SetFields(*ticket, args);
 		Tick(ticket, check, true);
 		Tick(ticket, uncheck, false);
@@ -129,6 +131,7 @@ namespace TaskBoard
 			ticket->m_Links.Push(link);
 		}
 		service->Changed(board, ticket);
+		service->ModelChanged(board, *ticket, model.View(), effort.View(), Core::StringView(""));
 		if (to) service->Move(board, ticket, to->m_Id.View(), Core::StringView(""));
 		service->ShowQueue(board);
 		int64 done = 0;

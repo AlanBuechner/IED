@@ -897,28 +897,48 @@ namespace Ai
 		}
 	}
 
-	static Core::String TurnText(const Turn* turn) {
-		Core::StringBuilder out;
-		for (const ModelMessage* message : turn->m_Messages) {
-			if (message->m_Role == "user") {
-				out.Append("\n## User\n");
+	static void WriteMessage(Core::StringBuilder& out, const ModelMessage* message) {
+		if (message->m_Role == "user") {
+			out.Append("\n## User\n");
+			out.Append(message->m_Content.View());
+			out.Append("\n");
+		}
+		else if (message->m_Role == "assistant") {
+			if (!message->m_Content.IsEmpty()) {
+				out.Append("\n## Assistant\n");
 				out.Append(message->m_Content.View());
 				out.Append("\n");
 			}
-			else if (message->m_Role == "assistant") {
-				if (!message->m_Content.IsEmpty()) {
-					out.Append("\n## Assistant\n");
-					out.Append(message->m_Content.View());
-					out.Append("\n");
-				}
-				if (!message->m_ToolCalls.IsEmpty()) WriteCalls(out, message->m_ToolCalls.View());
-			}
-			else {
-				out.Append("[result: ");
-				out.Append(FirstLineOf(message->m_Content.View(), c_HistoryResultBytes));
-				out.Append("]\n");
-			}
+			if (!message->m_ToolCalls.IsEmpty()) WriteCalls(out, message->m_ToolCalls.View());
 		}
+		else {
+			out.Append("[result: ");
+			out.Append(FirstLineOf(message->m_Content.View(), c_HistoryResultBytes));
+			out.Append("]\n");
+		}
+	}
+
+	Core::String StepsText(const Core::Array<ModelMessage*>& messages, int64 from) {
+		Core::Array<Core::String> parts;
+		int64 bytes = 0;
+		for (int64 i = messages.Count() - 1; i >= from; --i) {
+			Core::StringBuilder part;
+			WriteMessage(part, messages[i]);
+			if (bytes + part.ByteLength() > c_HistoryTextBytes && !parts.IsEmpty()) break;
+			bytes += part.ByteLength();
+			parts.Push(part.ToString());
+		}
+		Core::StringBuilder out;
+		out.Append("Earlier in this turn another model went on with it (tool calls and results shortened to their first line):\n");
+		if (parts.Count() < messages.Count() - from) out.Append("[its earlier steps left out]\n");
+		for (int64 i = parts.Count() - 1; i >= 0; --i) out.Append(parts[i].View());
+		out.Append("\n[end of the steps you did not see; go on with the turn from here]");
+		return out.ToString();
+	}
+
+	static Core::String TurnText(const Turn* turn) {
+		Core::StringBuilder out;
+		for (const ModelMessage* message : turn->m_Messages) WriteMessage(out, message);
 		return out.ToString();
 	}
 

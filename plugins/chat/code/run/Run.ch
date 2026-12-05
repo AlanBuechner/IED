@@ -52,6 +52,14 @@ namespace Ai
 
 		// --- Run.cf: the loop ---
 		private bool Prepare();
+		// The models the turn tries in order for the chat's model as it is now (m_Chosen: its own, else its use's): that one,
+		// the default chain behind it, privacy and pace (docs/04 "Which model a turn uses"), `models` ai.models'. False when
+		// privacy leaves none of those it wanted (`wanted`). The lock is held.
+		private bool ChooseModels(Core::Array<ModelProfile*>& models, Core::Array<ModelProfile*>& wanted);
+		// Before a step: when the chat's model changed since the turn chose its models (chat.set, the AI's chat_set_model, a
+		// task's Model), they are chosen again and the step runs on the new first; one the chat cannot run on leaves them as
+		// they were, saying so (docs/04 "A new model mid-turn"). The lock is held.
+		private void FollowModel();
 		private void ResolveMessage();
 		// What a message's mentions name, read now, and its attachments, as words added to it (Mentions.ch); its images in
 		// `images`. The lock is not held.
@@ -243,6 +251,12 @@ namespace Ai
 		private Core::String m_ClaudeBlockedStop;                      // why, as a reason: usage_limit, not_subscription, no_claude_cli
 		private int64 m_ClaudeFreesMs;                                 // when a usage limit Claude named frees; 0 when it named none
 		private bool m_ClaudeCompacted;                                // the CLI compacted the conversation since the last step
+		// Steps ran on another model since Claude last saw the turn (a new model, a fallback): from the turn's message
+		// m_OffClaudeFrom on, Claude is told them before it goes on (docs/04 "A new model mid-turn").
+		private bool m_OffClaude;
+		private int64 m_OffClaudeFrom;
+		// Why the session was started again mid-query, for the note that tells Claude to go on; empty when it was not.
+		private Core::String m_ClaudeRestarted;
 		// After the CLI compacted the conversation - its summary may leave the task list out - the tasks told again while
 		// any is open (tasks_after_compaction). The lock is held.
 		private void TellTasksAfterCompaction();

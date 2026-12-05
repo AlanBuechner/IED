@@ -599,11 +599,25 @@ namespace Ai
 	Core::String Chats::SetMethod(const IED::Request& request) {
 		const IED::Params& params = request.m_Params;
 		Chat* chat = Get(params.Str("chatId").View());
+		const Core::String model = chat->m_PinnedModel;
+		const Core::String effort = chat->m_Effort;
 		ReadUse(m_Context, WorkspaceOf(chat), chat, params);
 		ReadPinnedModel(m_Context, WorkspaceOf(chat), chat, params);
 		ReadSettings(chat, params);
 		Changed(chat);
+		ModelChanged(chat, model.View(), effort.View());
 		return chat->SummaryJson();
+	}
+
+	void Chats::ModelChanged(Chat* chat, Core::StringView model, Core::StringView effort) {
+		if (chat->m_PinnedModel.View() == model && chat->m_Effort.View() == effort) return;
+		IED::JsonWriter data;
+		data.BeginObject();
+		data.Field("chatId", chat->m_ChatId.View());
+		data.Field("model", chat->m_PinnedModel.View());
+		data.Field("effort", chat->m_Effort.View());
+		data.EndObject();
+		m_Context->Publish(ChatsTopic(chat->m_WsId.View()).View(), "chat.modelChanged", data.View());
 	}
 
 	// chat.draft {chatId | wsId, text?, mentions?} (docs/04 "Unsent messages"): with text, the owner's unsent message in

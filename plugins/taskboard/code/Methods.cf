@@ -60,9 +60,12 @@ namespace TaskBoard
 		// A draft's column is where Create puts it; a task on the board moves with `move`.
 		Core::StringView column = params.Field("set").Member("column").AsView();
 		if (ticket->m_Draft && !column.IsEmpty() && !board->FindColumn(column)) throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String("no column ") + column).View());
+		const Core::String model = ticket->m_Model;
+		const Core::String effort = ticket->m_Effort;
 		SetFields(*ticket, params.Field("set"));
 		if (ticket->m_Draft && !column.IsEmpty()) ticket->m_Column = Core::String(column);
 		service->Changed(board, ticket);
+		service->ModelChanged(board, *ticket, model.View(), effort.View(), Core::StringView(""));
 		service->ShowQueue(board);   // `after` says what waits
 		service->Poke();
 		return WholeAnswer(board, *ticket);

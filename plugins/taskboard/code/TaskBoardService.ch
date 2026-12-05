@@ -86,6 +86,11 @@ namespace TaskBoard
 		public void ChatSetAside(Core::StringView wsId, Core::StringView chatId, bool archived);
 		// It came back (restored or unarchived): so does its task.
 		public void ChatBack(Core::StringView wsId, Core::StringView chatId);
+		// Its model or effort changed (chat.modelChanged): its task's are these, and its task's other chats are told.
+		public void ChatModelChanged(Core::StringView wsId, Core::StringView chatId, Core::StringView model, Core::StringView effort);
+		// The task's model or effort changed from `model` / `effort`: each of its chats but `except` gets them (chat.set).
+		// Inside the host lock.
+		public void ModelChanged(TicketBoard* board, const Ticket& ticket, Core::StringView model, Core::StringView effort, Core::StringView except);
 		// Each chat of `ticket` but `except` gets `binding` ({chatId}) once out of every lock. Inside the host lock.
 		public void TellChats(TicketBoard* board, const Ticket& ticket, const char* binding, Core::StringView except);
 		// `binding` with `args` once out of every lock. Inside the host lock.
@@ -136,6 +141,8 @@ namespace TaskBoard
 	void RunQueue(TaskBoardService* service);
 	// {chatId}, as a chat binding takes it.
 	Core::String ChatIdArgs(Core::StringView chatId);
+	// chat.set's for chat `chatId` to run on `ticket`'s model and effort ("" its default).
+	Core::String ModelArgs(const Ticket& ticket, Core::StringView chatId);
 	// chat.message's arguments for the changes `entry` holds for `ticket`: its words and its comment's files.
 	Core::String ChangesArgs(const Ticket& ticket, const QueueEntry& entry, Core::StringView chatId);
 }

@@ -524,3 +524,65 @@ class TaskChatTests(TaskBoardCase):
 		await self.until("the task is back with its chat", back, WAIT)
 		self.assertEqual("review", await self.column(task))
 		await self.chat_is(chat_id, "chats")
+
+	async def chat_runs_on(self, chat_id, model, effort):
+		async def check():
+			chat = await self.summary(chat_id)
+			return (chat.get("pinnedModel", ""), chat.get("effort", "")) == (model, effort)
+		await self.until("chat %s on %r, effort %r" % (chat_id, model, effort), check, WAIT)
+
+	async def task_runs_on(self, task_id, model, effort):
+		async def check():
+			task = (await self.read(task_id))["task"]
+			return (task.get("model", ""), task.get("effort", "")) == (model, effort)
+		await self.until("%s on %r, effort %r" % (task_id, model, effort), check, WAIT)
+
+	async def test_a_running_task_takes_a_new_model_at_its_next_step(self):
+		"""Owner, 2026-12-05: a model changed while the task runs needs no pause and no restart. The step under way ends on
+		the model it began on, the next is the new one's, and the chat says so (docs/04 "A new model mid-turn")."""
+		task = await self.task("Port the ring", model="fake", effort="high")
+		self.model.queue(stalled(call_step("fs_read", {"path": "src/main.c"}, "r1"), 4))
+		self.other_model.queue(finish("Ported on the other model"))
+		await self.call("move", id=task, column="ready")
+		chat_id = (await self.run_state(task, "running"))["chatId"]
+		await self.chat_runs_on(chat_id, "fake", "high")
+		await self.call("update", id=task, set={"model": "other", "effort": "low"})
+		await self.chat_runs_on(chat_id, "other", "low")
+		done = await self.in_column(task, "review")
+		self.assertEqual(("finished", "Ported on the other model", "other"), tuple(done["runs"][0][k] for k in ("result", "summary", "model")))
+		self.assertEqual(1, len(self.model.requests()), "the step under way, on the model it began on")
+		self.assertEqual(1, len(self.other_model.requests()), "the next, on the new one")
+		self.assertIn("src/main.c", json.dumps(self.other_model.requests()[0]["body"]["messages"]), "it goes on from the first step's call")
+		turn = await self.last_turn(chat_id)
+		self.assertEqual("other", turn["model"])
+		self.assertIn("switched to other: the chat's model changed", [s["text"] for s in turn["segments"] if s["type"] == "harness" and s.get("kind") == "routing"])
+
+	async def test_the_task_and_its_chat_keep_one_model_and_effort(self):
+		task, chat_id = await self.reviewed("Blue button")
+		# The task's Model button: its chat follows.
+		await self.call("update", id=task, set={"model": "other", "effort": "high"})
+		await self.chat_runs_on(chat_id, "other", "high")
+		# The chat's Model menu (or the AI's chat_set_model): the task follows, and nothing goes back and forth.
+		await self.client.request("chat.set", {"chatId": chat_id, "model": "", "effort": "max"})
+		await self.task_runs_on(task, "", "max")
+		await asyncio.sleep(1.0)
+		self.assertEqual(("", "max"), ((await self.summary(chat_id)).get("pinnedModel", ""), (await self.summary(chat_id)).get("effort", "")))
+		# A chat that disagrees with its task (the task's file changed on disk) agrees again when the task starts in it again.
+		path = self.file(".ied/tasks/%s.json" % task)
+		with open(path, encoding="utf-8") as file:
+			fields = json.load(file)
+		fields.update(model="other", effort="low")
+		with open(path, "w", encoding="utf-8", newline="\n") as file:
+			json.dump(fields, file, indent="\t")
+		await self.task_runs_on(task, "other", "low")
+		self.assertEqual("", (await self.summary(chat_id)).get("pinnedModel", ""), "a file read again tells no chat")
+		self.other_model.queue(finish("Navy, on the other model", "f2"))
+		await self.call("changes", id=task, text="Darker, please")
+
+		async def again():
+			read = await self.read(task)
+			return read["column"] == "review" and len(read["task"]["runs"]) == 2 and read["task"]
+		runs = (await self.until("the changes ran", again))["runs"]
+		self.assertEqual([(chat_id, "Done it"), (chat_id, "Navy, on the other model")], [(r["chatId"], r["summary"]) for r in runs])
+		self.assertEqual("other", runs[-1]["model"])
+		await self.chat_runs_on(chat_id, "other", "low")

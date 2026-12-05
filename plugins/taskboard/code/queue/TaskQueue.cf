@@ -173,6 +173,7 @@ namespace TaskBoard
 		public Core::String m_Id;
 		public Core::String m_ChatId;        // its chat goes on; "" for a new one
 		public Core::String m_MessageArgs;   // chat.message's, for that
+		public Core::String m_SetArgs;       // chat.set's before it: the task's model and effort (docs/36 "A task and its chat")
 		public Core::String m_Args;          // chat.start's
 	}
 
@@ -262,7 +263,10 @@ namespace TaskBoard
 		Start* start = new Start();
 		start->m_Id = ticket->m_Id;
 		start->m_ChatId = entry->m_ChatId;
-		if (!entry->m_ChatId.IsEmpty()) start->m_MessageArgs = ChangesArgs(*ticket, *entry, entry->m_ChatId.View());
+		if (!entry->m_ChatId.IsEmpty()) {
+			start->m_SetArgs = ModelArgs(*ticket, entry->m_ChatId.View());
+			start->m_MessageArgs = ChangesArgs(*ticket, *entry, entry->m_ChatId.View());
+		}
 		start->m_Args = StartArgs(*board, *ticket);
 		service->QueueChanged(board);
 		return start;
@@ -274,6 +278,9 @@ namespace TaskBoard
 		if (!start.m_ChatId.IsEmpty()) {
 			// Its chat may be gone (deleted before a task and its chat went together): the task starts in a new one then, with
 			// the changes among its comments.
+			// The same chat runs on the task's model and effort, as a new one would.
+			IED::Result set = IED::CallBinding(Core::StringView("chat.set"), start.m_SetArgs.View());
+			if (!set.Ok() && !set.m_Error.View().StartsWith(Core::StringView("no chat"))) service->m_Context->Log((((Core::String("chat.set ") + start.m_ChatId.View()) + " for " + start.m_Id.View()) + ": " + set.m_Error.View()).View());
 			IED::Result sent = IED::CallBinding(Core::StringView("chat.message"), start.m_MessageArgs.View());
 			if (sent.Ok()) chatId = start.m_ChatId;
 		}

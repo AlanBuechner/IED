@@ -166,4 +166,7 @@ namespace Ai
 	// The chat's turns before a new session, written out for its first message: the owner's messages, the answers and the
 	// tool calls with a line of each result, the newest kept when they pass kHistoryTextBytes. Empty when there are none.
 	Core::String HistoryText(const Core::Array<Turn*>& turns);
+	// The running turn's messages from `from` on, written out as HistoryText writes a turn, for Claude taking the turn back
+	// from another model (docs/04 "A new model mid-turn"); the newest kept when they pass kHistoryTextBytes.
+	Core::String StepsText(const Core::Array<ModelMessage*>& messages, int64 from);
 }

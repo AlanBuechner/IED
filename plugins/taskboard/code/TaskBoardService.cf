@@ -670,6 +670,46 @@ namespace TaskBoard
 			if (chatId.View() != except) Chore(board, binding, ChatIdArgs(chatId.View()).View());
 	}
 
+	Core::String ModelArgs(const Ticket& ticket, Core::StringView chatId) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("chatId", chatId);
+		json.Field("model", ticket.m_Model.View());
+		json.Field("effort", ticket.m_Effort.View());
+		json.EndObject();
+		return json.ToString();
+	}
+
+	void TaskBoardService::ModelChanged(TicketBoard* board, const Ticket& ticket, Core::StringView model, Core::StringView effort, Core::StringView except) {
+		if (ticket.m_Model.View() == model && ticket.m_Effort.View() == effort) return;
+		Core::Array<Core::String> chats = ticket.Chats();
+		// The chat working on it now takes the new model at its next step.
+		ActiveRun* run = board->RunOf(ticket.m_Id.View());
+		if (run && !run->m_ChatId.IsEmpty() && !ticket.HasChat(run->m_ChatId.View())) chats.Push(run->m_ChatId);
+		for (const Core::String& chatId : chats)
+			if (chatId.View() != except) Chore(board, "chat.set", ModelArgs(ticket, chatId.View()).View());
+	}
+
+	void TaskBoardService::ChatModelChanged(Core::StringView wsId, Core::StringView chatId, Core::StringView model, Core::StringView effort) {
+		TicketBoard* board = nullptr;
+		{
+			IED::HostLock guard(*m_Context);
+			TicketBoard** found = m_Boards.Find(Core::String(wsId));
+			if (!found) return;
+			board = *found;
+			Ticket* ticket = board->OfChat(chatId);
+			// The echo of the task's own change ends here.
+			if (!ticket || (ticket->m_Model.View() == model && ticket->m_Effort.View() == effort)) return;
+			const Core::String wasModel = ticket->m_Model;
+			const Core::String wasEffort = ticket->m_Effort;
+			ticket->m_Model = Core::String(model);
+			ticket->m_Effort = Core::String(effort);
+			Changed(board, ticket);
+			ModelChanged(board, *ticket, wasModel.View(), wasEffort.View(), chatId);
+		}
+		Save(board);
+	}
+
 	void TaskBoardService::TurnStarted(Core::StringView chatId) {
 		TicketBoard* changed = nullptr;
 		{

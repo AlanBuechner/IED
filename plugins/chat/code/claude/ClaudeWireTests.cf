@@ -377,4 +377,25 @@ class ClaudeWireTests {
 		assert_true(text.View().Contains(Text("## User\nFix the build.")) && text.View().Contains(Text("## Assistant\nBuilding.")), text.CStr());
 		assert_true(text.View().Contains(Text("[called build_run {}]")) && text.View().Contains(Text("[result: exit 0]")), text.CStr());
 	}
+
+	// docs/04 "A new model mid-turn": Claude, back in a turn another model went on with, is told those steps only.
+	[test("steps_another_model_took")]
+	public static void TestSteps() {
+		Core::Array<Ai::ModelMessage*> messages;
+		const char*[4] roles = { "user", "assistant", "tool", "assistant" };
+		const char*[4] contents = { "Fix the build.", "Building.", "exit 0\nall green", "Green now." };
+		for (int64 i = 0; i < 4; ++i) {
+			Ai::ModelMessage* message = new Ai::ModelMessage();
+			message->m_Role = Core::String(roles[i]);
+			message->m_Content = Core::String(contents[i]);
+			if (i == 1) message->m_ToolCalls = Core::String("[{\"id\": \"c1\", \"type\": \"function\", \"function\": {\"name\": \"build_run\", \"arguments\": \"{}\"}}]");
+			messages.Push(message);
+		}
+		Core::String text = Ai::StepsText(messages, 1);
+		assert_true(text.View().StartsWith(Text("Earlier in this turn another model went on with it")), text.CStr());
+		assert_true(!text.View().Contains(Text("Fix the build.")), "the steps Claude saw are not told again");
+		assert_true(text.View().Contains(Text("[called build_run {}]")) && text.View().Contains(Text("[result: exit 0]")) && text.View().Contains(Text("## Assistant\nGreen now.")), text.CStr());
+		assert_true(!text.View().Contains(Text("left out")), "all of them fit");
+		assert_true(Ai::StepsText(messages, 0).View().Contains(Text("## User\nFix the build.")), "from the turn's start, the owner's words too");
+	}
 }

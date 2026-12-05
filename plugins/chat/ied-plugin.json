@@ -87,6 +87,12 @@
 					"description": "Brings a deleted chat back as chat.restore does: {chatId} -> its summary."
 				},
 				{
+					"name": "chat.set",
+					"version": "1.0.0",
+					"kind": "function",
+					"description": "Changes a chat's settings as chat.set does: {chatId, model?, effort?, ...} -> its summary; a new model or effort is chat.modelChanged on chats:<wsId>, and a running turn takes it at its next step (docs/04 \"A new model mid-turn\")."
+				},
+				{
 					"name": "chat.modelMenu",
 					"version": "1",
 					"kind": "function",

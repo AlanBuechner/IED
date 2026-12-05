@@ -69,7 +69,13 @@ namespace Ai
 			m_Turn->m_Effort = effort;
 		}
 		const uint64 hash = m_System.View().Hash();
-		if (m_Claude->Running() && (m_Claude->m_SystemHash != hash || m_Claude->m_Effort != effort)) m_Claude->Stop();
+		// Mid-query the CLI takes set_model for its next query only, so a new model, as a new effort, starts the session
+		// again (docs/04 "A new model mid-turn").
+		const bool newModel = m_Claude->m_Querying && m_Claude->m_Model != model;
+		if (m_Claude->Running() && (m_Claude->m_SystemHash != hash || m_Claude->m_Effort != effort || newModel)) {
+			if (m_Claude->m_Querying) m_ClaudeRestarted = newModel ? (Core::String("the chat's model changed to ") + model.View()) : (Core::String("the chat's effort changed to ") + (effort.IsEmpty() ? Core::StringView("its default") : effort.View()));
+			m_Claude->Stop();
+		}
 		SetClaudeTools();
 		if (!m_Claude->Running()) {
 			FS::Path file = ChatFolder(LocalStateOf(m_Ws), m_Chat->m_ChatId.View()) / "claude-system.md";
@@ -166,6 +172,22 @@ namespace Ai
 					if (each != m_Turn && !m_Claude->m_Turns.Contains(each->m_TurnId)) missing.Push(each);
 				history = HistoryText(missing);
 			}
+			// Back from another model: what it did in this turn, the owner's words among it, before Claude goes on.
+			if (m_OffClaude) {
+				m_OffClaude = false;
+				const int64 count = m_Turn->m_Messages.Count();
+				const int64 from = m_OffClaudeFrom < count ? m_OffClaudeFrom : count;
+				if (from < count) {
+					ModelMessage* steps = new ModelMessage();
+					steps->m_Role = Core::String("user");
+					steps->m_Content = StepsText(m_Turn->m_Messages, from);
+					for (int64 i = from; i < count; ++i)
+						if (m_Turn->m_Messages[i]->m_Role == "user")
+							for (const IED::ToolImage& image : m_Turn->m_Messages[i]->m_Images) steps->m_Images.Push(image);
+					pending.Push(steps);
+				}
+				m_ClaudeSent = count;
+			}
 			for (int64 i = m_ClaudeSent; i < m_Turn->m_Messages.Count(); ++i)
 				if (m_Turn->m_Messages[i]->m_Role == "user") pending.Push(m_Turn->m_Messages[i]);
 			m_ClaudeSent = m_Turn->m_Messages.Count();
@@ -222,9 +244,11 @@ namespace Ai
 		SendToClaude();
 		if (!m_Claude->m_Querying) {
 			Core::Array<ClaudeImage> none;
-			process->Send(UserMessageLine(Core::StringView(c_ClaudeGoOnNote), none).View());
+			Core::String goOn = m_ClaudeRestarted.IsEmpty() ? Core::String(c_ClaudeGoOnNote) : (Core::String("Your session started again because ") + m_ClaudeRestarted.View()) + "; the request you were making did not finish. Go on where you left off.";
+			process->Send(UserMessageLine(goOn.View(), none).View());
 			m_Claude->m_Querying = true;
 		}
+		m_ClaudeRestarted = Core::String();
 		ModelProfile* profile = m_Candidates[m_Candidate];
 		ClaudeResponse* response = new ClaudeResponse();
 		int64 lastMs = started;

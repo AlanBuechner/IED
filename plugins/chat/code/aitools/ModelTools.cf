@@ -160,7 +160,7 @@ namespace Ai
 		else out.Append("the default chain");
 		Core::String effort = DefaultEffortOf(call.m_Context, WsId(call.m_Ws), call.m_Chat, Core::StringView(""));
 		if (call.m_Chat->m_Effort.IsEmpty() && !effort.IsEmpty()) out.Append(((Core::String(", effort ") + effort.View()) + " by its use's default").View());
-		out.Append(" (chat_set_model changes it for the next turns)\n");
+		out.Append(" (chat_set_model changes it from the next step)\n");
 		return ToolResult(out.View(), Core::StringView("Claude usage"));
 	}
 
@@ -191,18 +191,19 @@ namespace Ai
 		if (!chat) return ToolError((Core::String("chat_set_model: ") + problem.View()).View());
 		Core::String refusal = ModelRefusal(models, name, PrivacyOf(call.m_Context, chat));
 		if (!refusal.IsEmpty()) return ToolError((Core::String("chat_set_model: ") + refusal.View()).View());
-		chat->m_PinnedModel = Core::String(name);
 		Core::StringView effort = call.m_Args.Member("effort").AsView();
-		if (!effort.IsEmpty()) {
-			if (effort != "default" && !IsEffort(effort)) return ToolError(Core::StringView("chat_set_model: effort is low, medium, high, xhigh, max or default (the model's own)"));
-			chat->m_Effort = effort == "default" ? Core::String() : Core::String(effort);
-		}
+		if (!effort.IsEmpty() && effort != "default" && !IsEffort(effort)) return ToolError(Core::StringView("chat_set_model: effort is low, medium, high, xhigh, max or default (the model's own)"));
+		const Core::String wasModel = chat->m_PinnedModel;
+		const Core::String wasEffort = chat->m_Effort;
+		chat->m_PinnedModel = Core::String(name);
+		if (!effort.IsEmpty()) chat->m_Effort = effort == "default" ? Core::String() : Core::String(effort);
 		chats->Changed(chat);
+		chats->ModelChanged(chat, wasModel.View(), wasEffort.View());
 		Core::StringBuilder said;
-		said.Append(chat == self ? "This chat's" : "That chat's");
-		said.Append(" next turns use ");
-		said.Append(name.IsEmpty() ? Core::StringView("the default chain again") : name);
-		said.Append(chat == self ? "; this turn goes on with the model it started on." : ".");
+		said.Append(chat == self ? "This chat" : "That chat");
+		said.Append(" runs on ");
+		said.Append(name.IsEmpty() ? Core::StringView("the default chain") : name);
+		said.Append(chat == self ? " from your next step." : " from its next step.");
 		return ToolResult(said.View(), (Core::String("Model: ") + (name.IsEmpty() ? Core::StringView("the default") : name)).View());
 	}
 
@@ -230,7 +231,7 @@ namespace Ai
 		};
 		usage->m_Run = [chats](const ToolInvocation& call) -> ToolOutcome { return UsageRun(chats, call); };
 		registry.Add(usage);
-		ToolSpec* pin = ModelTool("chat_set_model", "Pin a model of ai.models for a chat's next turns (this chat's, or another chat's by id), over the default chain; \"\" goes back to the default chain. `effort` sets its effort too (default: the model's own). Choose for the work, one step stronger than you think it needs; ahead of the plan's pace keep routine work off the strongest model. Example: chat_set_model({\"model\": \"claude-sonnet\", \"effort\": \"high\", \"chat\": \"c18f2a\"})",
+		ToolSpec* pin = ModelTool("chat_set_model", "Pin a model of ai.models for a chat (this chat, or another by id) from its next step, over the default chain; \"\" goes back to the default chain. `effort` sets its effort too (default: the model's own). Choose for the work, one step stronger than you think it needs; ahead of the plan's pace keep routine work off the strongest model. Example: chat_set_model({\"model\": \"claude-sonnet\", \"effort\": \"high\", \"chat\": \"c18f2a\"})",
 			"{\"type\": \"object\", \"properties\": {\"model\": {\"type\": \"string\"}, \"effort\": {\"enum\": [\"low\", \"medium\", \"high\", \"xhigh\", \"max\", \"default\"]}, \"chat\": {\"type\": \"string\"}}, \"required\": [\"model\"], \"additionalProperties\": false}", ToolClass::Exec);
 		pin->m_Plan = [](const ToolInvocation& call) -> ToolPlan {
 			ToolPlan plan;

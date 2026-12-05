@@ -129,10 +129,9 @@ namespace Ai
 		return out.ToString();
 	}
 
-	bool TurnRun::Prepare() {
-		IED::HostLock guard(*m_Context);
+	bool TurnRun::ChooseModels(Core::Array<ModelProfile*>& models, Core::Array<ModelProfile*>& wanted) {
 		Core::Array<Core::String> problems;
-		Core::Array<ModelProfile*> models = ReadModels(m_Context->Setting(Core::StringView("ai.models"), WsId(m_Ws)).View(), problems);
+		models = ReadModels(m_Context->Setting(Core::StringView("ai.models"), WsId(m_Ws)).View(), problems);
 		for (const Core::String& problem : problems) m_Context->Log(problem.View());
 		// The default chain behind the chat's own model (DefaultChain.ch): model groups are gone.
 		Core::String groups = DefaultGroupsJson(m_Context, WsId(m_Ws));
@@ -141,16 +140,50 @@ namespace Ai
 		m_Candidates = TurnCandidates(models, groups.View(), m_Turn->m_Group.View(), m_Chat->m_Agent.View(), Core::StringView(ChatModeName(m_Turn->m_Mode)), m_Chosen.View(), m_Role);
 		// Privacy always wins (docs/04 "Three settings, each its own"): a chat with no cloud models passes its cloud ones
 		// over, its own model too, and stops rather than run on one.
-		Core::Array<ModelProfile*> wanted = m_Candidates;
+		wanted = m_Candidates;
 		m_Candidates = AllowedModels(m_Candidates, PrivacyOf(m_Context, m_Chat));
-		const bool privacyLeftNone = m_Candidates.IsEmpty() && !wanted.IsEmpty();
 		m_Role.m_Effort = DefaultEffortOf(m_Context, WsId(m_Ws), m_Chat, m_Chat->RunsAlone() ? Core::StringView("") : m_Role.m_Effort.View());
+		ChooseClaude();
+		return !(m_Candidates.IsEmpty() && !wanted.IsEmpty());
+	}
+
+	void TurnRun::FollowModel() {
+		if (ChosenModelOf(m_Context, WsId(m_Ws), m_Chat) == m_Chosen) return;
+		const Core::String was = m_Candidates[m_Candidate]->m_Name;
+		const Core::Array<ModelProfile*> keptCandidates = m_Candidates;
+		const int64 keptCandidate = m_Candidate;
+		const RoleModel keptRole = m_Role;
+		Core::Array<ModelProfile*> models;
+		Core::Array<ModelProfile*> wanted;
+		if (!ChooseModels(models, wanted) || m_Candidates.IsEmpty()) {
+			// Asked again only when the chat's model changes again: m_Chosen is the new one.
+			m_Candidates = keptCandidates;
+			m_Candidate = keptCandidate;
+			m_Role = keptRole;
+			Core::StringBuilder note;
+			note.Append("the chat's model changed to ");
+			note.Append(m_Chosen.IsEmpty() ? Core::StringView("its default") : m_Chosen.View());
+			note.Append(wanted.IsEmpty() ? ", which is not set up" : ", a cloud model, and this chat's privacy says no cloud models");
+			note.Append(": the turn goes on with ");
+			note.Append(was.View());
+			UiNote(Core::StringView("routing"), note.View());
+			return;
+		}
+		m_Candidate = 0;
+		m_Turn->m_Model = m_Candidates[0]->m_Name;
+		if (m_Turn->m_Model != was) UiNote(Core::StringView("routing"), ((Core::String("switched to ") + m_Turn->m_Model.View()) + ": the chat's model changed").View());
+	}
+
+	bool TurnRun::Prepare() {
+		IED::HostLock guard(*m_Context);
+		Core::Array<ModelProfile*> models;
+		Core::Array<ModelProfile*> wanted;
+		const bool privacyLeftNone = !ChooseModels(models, wanted);
 		m_Rules = ReadPermissionRules(m_Context->Setting(Core::StringView("ai.permissions"), WsId(m_Ws)).View());
 		m_Rules.m_Hidden = m_Chats->HiddenFolderRules(m_Chat);
 		Serialization::DomDoc* doc = new Serialization::DomDoc();
 		m_MaxSteps = Serialization::ReadJson(m_Context->Setting(Core::StringView("ai.maxSteps"), WsId(m_Ws)).View(), *doc).root.AsInt();
 		if (m_MaxSteps < 0) m_MaxSteps = 0;
-		ChooseClaude();
 		if (!m_Candidates.IsEmpty()) m_Turn->m_Model = m_Candidates[0]->m_Name;
 		if (privacyLeftNone) {
 			UiNote(Core::StringView("no_model"), NoAllowedModelNote(wanted).View());
@@ -332,7 +365,20 @@ namespace Ai
 		}
 		if (waitMs > 0) WaitToRecover(waitMs);
 		Discover();
-		const bool onClaude = m_Candidates[m_Candidate]->IsClaude();
+		bool onClaude = false;
+		{
+			IED::HostLock guard(*m_Context);
+			FollowModel();
+			onClaude = m_Candidates[m_Candidate]->IsClaude();
+			// A stretch on another model: Claude is told it when it takes the turn again (SendToClaude). The steps it saw end
+			// here; none, when it has not seen this turn.
+			if (!onClaude && !m_OffClaude) {
+				m_OffClaude = true;
+				m_OffClaudeFrom = m_Claude && m_Claude->m_Turns.Contains(m_Turn->m_TurnId) ? m_Turn->m_Messages.Count() : 0;
+			}
+		}
+		// Off Claude mid-query (a new model, a fallback after a cut step), its CLI would go on with a reply no step reads.
+		if (!onClaude && m_Claude && m_Claude->m_Querying) m_Claude->Stop();
 		{
 			IED::HostLock guard(*m_Context);
 			if (m_Run->m_Cancelled) {

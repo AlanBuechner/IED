@@ -148,6 +148,12 @@ namespace Ai
 		public Core::String RestoreMethod(const IED::Request& request);
 		public Core::String ArchiveMethod(const IED::Request& request);
 		public Core::String UnarchiveMethod(const IED::Request& request);
+		// chat.set: the chat's settings; the binding of the same name calls it too. Inside the host lock.
+		public Core::String SetMethod(const IED::Request& request);
+		// The chat's pinned model or its effort changed from `model` / `effort` (chat.set, chat_set_model): chat.modelChanged
+		// on its workspace's topic, so what the chat belongs to follows (a task, docs/36 "A task and its chat"). Inside the
+		// host lock.
+		public void ModelChanged(Chat* chat, Core::StringView model, Core::StringView effort);
 
 		public IED::PluginContext* m_Context;
 		public ClaudeAccount* m_Claude;                              // the plan's usage (docs/04 "Usage")
@@ -177,7 +183,6 @@ namespace Ai
 
 		private Core::String ListMethod(const IED::Request& request);
 		private Core::String CreateMethod(const IED::Request& request);
-		private Core::String SetMethod(const IED::Request& request);
 		private Core::String SendMethod(const IED::Request& request);
 		private Core::String DraftMethod(const IED::Request& request);
 		private Core::String UnqueueMethod(const IED::Request& request);

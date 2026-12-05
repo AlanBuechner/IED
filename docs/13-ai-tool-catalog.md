@@ -271,7 +271,7 @@ under pace and give routine work a cheaper one (`docs/04` "Pacing", "Switching m
 | Tool | Class | Notes |
 |---|---|---|
 | `ai_usage(refresh?)` | read | Claude Code's version and whether it is on the Claude subscription, the plan; each window (the 5-hour session, the week, the per-model weeks): percent used, when it resets, how far through it is, its pace (over its work days when ai.claude.paceDays is workweek); that a window used up keeps no turn from asking Claude; each `ai.models` profile; each group role whose chain has a Claude model, with every place's pace and state (in use or over its pace) and the model a turn of it uses now (a chat's mode picks the role); this chat's pinned model. `refresh` asks the CLI first. Subject `ai.usage(*)` |
-| `chat_set_model(model, effort?, chat?)` | exec | pins a model of `ai.models` (or a version Claude Code offers) for a chat's next turns (this chat's, or another's by id), `""` back to the default chain, and with `effort` its effort (`default`: the model's own); the current turn keeps its model. An unknown name fails listing the names. Subject `chat.model(<name>)` |
+| `chat_set_model(model, effort?, chat?)` | exec | pins a model of `ai.models` (or a version Claude Code offers) for a chat (this chat, or another by id), `""` back to the default chain, and with `effort` its effort (`default`: the model's own); a turn under way takes it at its next step (`docs/04` "A new model mid-turn"), and a task's chat gives it to its task (`docs/36`). An unknown name fails listing the names. Subject `chat.model(<name>)` |
 
 ### `clipboard` (built, 2026-10-21; deferred)
 

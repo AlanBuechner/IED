@@ -187,6 +187,54 @@ class ClaudeTurnTests(ClaudeCase):
 		self.assertIn("--resume", argv, "the same conversation")
 		self.assertEqual("max", (await self.last_turn(chat_id)).get("effort"))
 
+	async def test_a_new_model_mid_query_starts_the_session_again_on_it(self):
+		"""docs/04 "A new model mid-turn": mid-query the CLI takes set_model for its next query only, so the session starts
+		again on the new model with --resume and goes on; the turn says so."""
+		await self.use_claude(models={"claude-sonnet": {"provider": "claude-code", "model": "sonnet"}})
+		# The old CLI may take the second reply before it is stopped, or the new one does: both say the same.
+		self.script({"blocks": [{"text": "Writing it."}, {"tool": "fs_write", "input": {"path": "notes.txt", "content": "hi\n"}, "id": "toolu_w"}]},
+			{"blocks": [{"text": "Done."}]}, {"blocks": [{"text": "Done."}]})
+		chat_id, topic = await self.chat()
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Write notes"})
+		approval = (await self.client.wait_for(topic, lambda f: f.get("kind") == "approval.request", timeout=30))[-1]["data"]
+		await self.client.request("chat.set", {"chatId": chat_id, "model": "claude-sonnet"})
+		await self.client.request("chat.approve", {"chatId": chat_id, "approvalId": approval["approvalId"], "decision": "allow"})
+		end = (await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=30))[-1]["data"]
+		self.assertEqual("finished", end["stop"], end)
+		self.assertIn("toolu_w", self.tool_results(), "the call ran and the old CLI had its result")
+		argv = self.sessions_started()
+		self.assertEqual(2, len(argv), "the session started again")
+		self.assertEqual(("opus", "sonnet"), (argv[0][argv[0].index("--model") + 1], argv[1][argv[1].index("--model") + 1]))
+		self.assertIn("--resume", argv[1], "the same conversation")
+		went_on = json.dumps(self.received("user")[-1])
+		self.assertIn("Your session started again because the chat's model changed to sonnet", went_on)
+		turn = await self.last_turn(chat_id)
+		self.assertEqual("claude-sonnet", turn["model"])
+		self.assertIn("switched to claude-sonnet: the chat's model changed", self.notes(turn))
+
+	async def test_claude_back_in_a_turn_is_told_the_steps_another_model_took(self):
+		"""docs/04 "A new model mid-turn": a turn that went on with another model and then on Claude tells Claude the steps
+		it did not see - the owner's words, the calls with their results - before it goes on."""
+		await self.use_claude()
+		self.model.queue(call_step("fs_write", {"path": "notes.txt", "content": "hi\n"}, "w1"))
+		self.script({"blocks": [{"text": "The notes are written."}]})
+		chat_id, topic = await self.chat()
+		await self.client.request("chat.set", {"chatId": chat_id, "model": "fake"})
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Write notes"})
+		approval = (await self.client.wait_for(topic, lambda f: f.get("kind") == "approval.request", timeout=30))[-1]["data"]
+		await self.client.request("chat.set", {"chatId": chat_id, "model": "claude-opus"})
+		await self.client.request("chat.approve", {"chatId": chat_id, "approvalId": approval["approvalId"], "decision": "allow"})
+		end = (await self.client.wait_for(topic, lambda f: f.get("kind") == "turn.end", timeout=30))[-1]["data"]
+		self.assertEqual("finished", end["stop"], end)
+		queries = [json.dumps(entry["query"]) for entry in self.log() if "query" in entry]
+		self.assertEqual(1, len(queries), queries)
+		for part in ("Earlier in this turn another model went on with it", "Write notes", "[called fs_write", "[result: "):
+			self.assertIn(part, queries[0])
+		turn = await self.last_turn(chat_id)
+		self.assertEqual("claude-opus", turn["model"])
+		self.assertIn("switched to claude-opus: the chat's model changed", self.notes(turn))
+		self.assertEqual(1, len(self.model.requests()), "one step on the other model")
+
 	async def test_a_shown_chat_without_claudes_count_asks_its_resumed_session(self):
 		"""docs/04 "Context management": a Claude chat whose meter is not the CLI's own (its last turn ran on an older
 		server) has its session resumed when it is shown, and the meter becomes the CLI's get_context_usage - no query."""
@@ -810,7 +858,7 @@ class ClaudeToolTests(ClaudeCase):
 		self.assertIn("on the Claude subscription; plan max", results["c1"])
 		self.assertIn("- claude-opus: Claude opus - Opus 5.5: Best for everyday, complex tasks; effort low/medium/high/xhigh/max, its own medium", results["c1"], "what the AI chooses by: what each model is for, its efforts and its own")
 		self.assertIn("claude-haiku-4-5-20251001 (a version the CLI offers) - Haiku 4.5: Fastest for quick answers; no effort levels (effort default)", results["c1"])
-		self.assertIn("next turns use claude-opus", results["c2"])
+		self.assertIn("runs on claude-opus from its next step", results["c2"])
 		self.assertEqual("claude-opus", (await self.summary(helper))["pinnedModel"])
 		self.model.queue(call_step("chat_set_model", {"model": "gpt-nothing"}, "c3"), text_step("Done."))
 		await self.turn(lead, "again")
