@@ -5003,6 +5003,10 @@ def scratch_pad(run):
 	page.click(".dialog .btn.primary")
 	later = ".view[data-ref='scratch:Later']"
 	page.wait_for_selector(later + SCRATCH_WRITABLE, state="attached")
+	# An empty page's hint is all there, wrapped where the page is narrow (Monaco keeps a placeholder to one line).
+	page.wait_for_selector(later + " .editorPlaceholder:visible")
+	hint = page.eval_on_selector(later + " .editorPlaceholder", "e => ({ text: e.textContent, whole: e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1, lines: Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)) })")
+	check("Make Tasks" in hint["text"] and hint["whole"] and (hint["lines"] > 1 or not run.phone), "the empty page's hint, whole: %r" % hint)
 	scratch_put(page, "Not now.", later)
 	page.wait_for_selector(later + " .tk-save-state:has-text('Saved')")
 	page.click(later + " button[aria-label='More']")

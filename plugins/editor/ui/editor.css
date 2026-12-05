@@ -7,6 +7,8 @@
 .monaco-editor .tc-unsaved, .monaco-editor .tc-saved { width: 3px !important; margin-left: 2px; }
 .monaco-editor .tc-unsaved { background: var(--marker-unsaved); }
 .monaco-editor .tc-saved { background: var(--marker-saved); }
+/* An embedded editor's placeholder (editor.embed; the scratch pad's hint) wraps, as a text box's does; Monaco keeps it to one line. */
+.embedded-editor .monaco-editor .editorPlaceholder { text-wrap: wrap; white-space: normal; }
 
 .ed-tools {
 	display: flex;

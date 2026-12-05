@@ -60,6 +60,8 @@ export class EmbeddedEditor {
 		this.applying = false;
 		this.disposed = false;
 		this.detach = null;
+		// editor.css: what an embedded editor shows unlike a document's (its placeholder wraps).
+		args.el.classList.add("embedded-editor");
 		// No completions pop up as words are typed: with no language server they would only offer the text's own words.
 		this.editor = monaco.editor.create(args.el, Object.assign(editorOptions(monaco), this.overrides, {
 			placeholder: args.placeholder || undefined,
@@ -205,6 +207,7 @@ export class EmbeddedEditor {
 		this.embeds.closed(this);
 		this.editor.dispose();
 		this.model.dispose();
+		this.args.el.classList.remove("embedded-editor");
 	}
 }
 
