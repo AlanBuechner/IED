@@ -41,6 +41,8 @@ namespace Ied
 		// "/w/<wsId>/files/<path>[?download=1]": a workspace's file for its viewer, a byte range of it, or to save
 		// (docs/10, WorkspaceFiles.ch).
 		private void WorkspaceFile(Core::StringView wsId, Core::StringView path, const Http::Request& request, Http::Response& response);
+		// "/w/<wsId>/drafts/<id>", "/drafts/<id>" on the master: a file a draft keeps (docs/10 "Drafts").
+		private void DraftFile(Core::StringView wsId, Core::StringView id, const Http::Request& request, Http::Response& response);
 		private void Codicon(Core::StringView file, Http::Response& response);
 		private void VendorFile(Core::StringView path, Http::Response& response);
 		private void SendFile(const FS::Path& file, Http::Response& response);

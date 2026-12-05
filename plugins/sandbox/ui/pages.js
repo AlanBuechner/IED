@@ -5,7 +5,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { confirmDialog, promptDialog } from "/ui-kit/dialog.js";
-import { keepDraft } from "/ui-kit/drafts.js";
+import { keepDraft, keepState } from "/ui-kit/drafts.js";
 import { duration, runOf, runResult, sandboxState, shortPlatform, suggestName, validName, validationSummary } from "./model.js";
 import { Console, TONE, resultTone, runHeader, runRow } from "./parts.js";
 
@@ -161,12 +161,32 @@ export class ValidationView {
 
 // --- New Sandbox -----------------------------------------------------------------------------------------------------
 
+// The New Sandbox form's choices (what its text boxes do not hold).
+function pickChoices(form) {
+	return { os: form.os, version: form.version, platform: form.platform, presets: form.presets, network: form.network, desktop: form.desktop };
+}
+
+// Kept choices, as a form's fields ({} for none or a text that is not one).
+function choicesOf(text) {
+	try {
+		const kept = text ? JSON.parse(text) : {};
+		if (!kept || typeof kept !== "object" || Array.isArray(kept)) return {};
+		return Object.fromEntries(Object.entries(pickChoices(kept)).filter(([, value]) => value !== undefined));
+	}
+	catch {
+		return {};
+	}
+}
+
 export class NewPage {
 	constructor(ctx, store, actions) {
 		this.ctx = ctx;
 		this.store = store;
 		this.actions = actions;
 		this.form = null;
+		// The choices made and not created yet - system, version, platform, presets, network, desktop - kept as one state
+		// (docs/15 "Never lose input"); the text boxes keep their own.
+		this.choices = keepState("sandbox.newChoices", { put: (text) => this.choicesArrived(text) });
 		this.root = h("div.sbx.sbx-newpage");
 		this.details = h("div.sbx-details");
 		this.root.append(this.details);
@@ -188,13 +208,32 @@ export class NewPage {
 		return { os: os ? os.id : "", version: version ? version.version : "", platform: catalog.native, presets: ["build"], packages: "", validate: "", network: "none", desktop: false, name: "", nameEdited: false };
 	}
 
+	// The kept choices over the form's ("" none: the defaults).
+	choicesArrived(text) {
+		this.keptChoices = text;
+		if (!this.store.catalog) return;
+		this.form = Object.assign(this.form || this.defaultForm(this.store.catalog), this.defaultChoices(), choicesOf(text));
+		if (!(this.root.contains(document.activeElement) && document.activeElement.tagName === "INPUT")) this.draw();
+	}
+
+	defaultChoices() {
+		return pickChoices(this.defaultForm(this.store.catalog));
+	}
+
+	// The form's choices kept while they are not the defaults.
+	keepChoices() {
+		const now = JSON.stringify(pickChoices(this.form));
+		const text = now === JSON.stringify(this.defaultChoices()) ? "" : now;
+		if (text !== this.choices.text) this.choices.set(text);
+	}
+
 	render() {
 		const catalog = this.store.catalog;
 		if (!catalog) {
 			replace(this.details, h("div.sbx-empty.muted", null, icon("loading", "spin"), " Reading the catalog..."));
 			return;
 		}
-		if (!this.form) this.form = this.defaultForm(catalog);
+		if (!this.form) this.form = Object.assign(this.defaultForm(catalog), choicesOf(this.keptChoices));
 		if (this.root.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;   // never under the cursor
 		this.draw();
 	}
@@ -251,11 +290,12 @@ export class NewPage {
 				field("Presets", h("div.sbx-presets", null, presetBoxes)),
 				field("Packages", packages),
 				field("Validate", validate, "The command Validate All runs here. Build into build/$IED_SANDBOX: sandboxes share the workspace and run at once."),
-				field("Network", select(form.network, [["none", "Off while running (safer)"], ["full", "On"]], (value) => { form.network = value; }), "Installing packages always has the network."),
+				field("Network", select(form.network, [["none", "Off while running (safer)"], ["full", "On"]], (value) => { form.network = value; this.keepChoices(); }), "Installing packages always has the network."),
 				field("Desktop", h("label.sbx-preset" + (form.desktop ? ".on" : ""), null, h("input", { type: "checkbox", checked: form.desktop, on: { change: (event) => { form.desktop = event.target.checked; this.draw(); } } }), "A desktop"),
 					"A screen (1280x800) the AI and you can see and drive, for windowed programs - games, editors, GUI tests. Adds the desktop preset."),
 				field("Name", name, nameOk ? null : "Lowercase letters, digits and '-', not taken."),
 				this.buttons));
+		this.keepChoices();
 	}
 
 	async installEmulators() {
@@ -271,6 +311,7 @@ export class NewPage {
 		});
 		if (!answer) return;
 		for (const draft of this.drafts || []) draft.clear();
+		this.choices.clear();
 		if (answer.notes) this.store.ied.toast(answer.notes, { level: "warn" });
 		this.form = null;
 		this.actions.openBox(answer.name, false);

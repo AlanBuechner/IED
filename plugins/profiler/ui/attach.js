@@ -49,9 +49,10 @@ export function showAttach(ied, wsId, attached) {
 	let chosen = null;
 	let looking = false;   // prof.processes is on its way: the list says so until it answers
 	const filter = h("input.input-field.prof-attach-filter", { type: "search", placeholder: "Filter by name or pid", "aria-label": "Filter processes", spellcheck: "false", on: { input: () => draw() } });
-	// The filter stays for the next time, as VS's does.
+	// The filter and the tick stay for the next time, as VS's do.
 	keepDraft(filter, "profiler.attachFilter");
 	const children = h("input", { type: "checkbox", checked: true, "aria-label": "Include child processes" });
+	keepDraft(children, "profiler.attachChildren");
 	const list = h("div.prof-attach-list", { role: "tree", "aria-label": "Processes" });
 	const problem = h("div.dialog-problem.c-error", { hidden: true });
 	const attachButton = h("button.btn.primary", { disabled: true, on: { click: () => attach() } }, "Attach");

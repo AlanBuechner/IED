@@ -5,6 +5,7 @@
 // the other, or their difference.
 
 import { h, icon, replace } from "/ui-kit/dom.js";
+import { keepDraft } from "/ui-kit/drafts.js";
 import { TextureViewer } from "./texview.js";
 import { DOT, captureTime, count, gpuMs } from "./format.js";
 
@@ -31,6 +32,7 @@ export class CompareView {
 		this.picker = h("select.input-field.gpu-cmp-pick", { title: "The capture to compare with", on: { change: () => this.choose(this.picker.value) } });
 		this.counts = h("span.gpu-cmp-counts.gpu-wide");
 		this.onlyChanges = h("input", { type: "checkbox", on: { change: () => this.renderRows() } });
+		keepDraft(this.onlyChanges, "gpu.compareOnlyChanges");
 		this.timingButton = h("button.btn.flat", { title: "Replay both frames with timestamps: each pass's GPU time in both", disabled: true, on: { click: () => this.collectTiming() } }, icon("watch"), h("span.gpu-cmp-time", null, "Compare Timing"));
 		this.bar = h("div.gpu-bar", null, h("span.gpu-cmp-label.gpu-wide", null, "Compare with"), this.picker, this.counts,
 			h("label.gpu-cmp-only.gpu-wide", null, this.onlyChanges, "Differences only"), h("span.grow"), this.timingButton);

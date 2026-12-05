@@ -17,6 +17,7 @@ export class KeyboardPage {
 		this.search = h("input.input-field.kb-search", { type: "search", placeholder: "Search commands and keys", "aria-label": "Search commands and keys", on: { input: () => this.render() } });
 		keepDraft(this.search, "keyboard.search");
 		this.onlyChanged = h("input", { type: "checkbox", "aria-label": "Only what I changed", on: { change: () => this.render() } });
+		keepDraft(this.onlyChanged, "keyboard.onlyChanged");
 		this.list = h("div.kb-list", { role: "table", "aria-label": "Keyboard shortcuts" });
 		ctx.el.append(h("div.kb-page", null,
 			h("div.set-crumbs", null, "Environment \u203a Keyboard"),

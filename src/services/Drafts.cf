@@ -8,33 +8,109 @@ namespace Ied
 	FS::Path DraftsFile(const Workspace* ws) { return ws->m_LocalState / "drafts.json"; }
 
 	Core::String DraftsSnapshot(const DraftSet* set) {
-		return (Core::String("{\"drafts\":") + set->Json().View()) + "}";
+		return (((Core::String("{\"drafts\":") + set->Json().View()) + ",\"files\":") + set->FilesJson().View()) + "}";
+	}
+
+	void WriteDraftFiles(JsonWriter& json, const Core::Array<DraftFile>& files) {
+		json.BeginArray();
+		for (const DraftFile& file : files) {
+			json.BeginObject();
+			json.Field("id", file.m_Id.View());
+			json.Field("name", file.m_Name.View());
+			json.Field("mime", file.m_Mime.View());
+			json.IntField("bytes", file.m_Bytes);
+			json.EndObject();
+		}
+		json.EndArray();
+	}
+
+	// The last `c` in `text`, -1 when there is none.
+	static int64 LastOf(Core::StringView text, char c) {
+		for (int64 i = text.ByteLength() - 1; i >= 0; --i)
+			if (text.ByteAt(i) == c) return i;
+		return -1;
+	}
+
+	static bool IsHexDigit(int32 c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
+	static bool IsExtensionChar(int32 c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); }
+
+	bool IsDraftFileId(Core::StringView id) {
+		if (id.ByteLength() < 17 || id.ByteAt(0) != 'f') return false;
+		for (int64 i = 1; i < 17; ++i)
+			if (!IsHexDigit(id.ByteAt(i))) return false;
+		if (id.ByteLength() == 17) return true;
+		const int64 extension = id.ByteLength() - 18;
+		if (id.ByteAt(17) != '.' || extension < 1 || extension > 10) return false;
+		for (int64 i = 18; i < id.ByteLength(); ++i)
+			if (!IsExtensionChar(id.ByteAt(i))) return false;
+		return true;
+	}
+
+	Core::String NewDraftFileId(Core::StringView name) {
+		uint8[8] random;
+		Platform::RandomBytes((void*)&random[0], 8);
+		Core::StringBuilder id;
+		id.AppendByte('f');
+		for (int32 i = 0; i < 8; ++i) id.AppendUIntBase((uint64)random[i], 16, 2);
+		const int64 dot = LastOf(name, '.');
+		if (dot < 0) return id.ToString();
+		Core::StringBuilder extension;
+		for (int64 i = dot + 1; i < name.ByteLength(); ++i) {
+			int32 c = name.ByteAt(i);
+			if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+			if (!IsExtensionChar(c)) return id.ToString();
+			extension.AppendByte(c);
+		}
+		if (extension.IsEmpty() || extension.ByteLength() > 10) return id.ToString();
+		id.AppendByte('.');
+		id.Append(extension.View());
+		return id.ToString();
 	}
 
 	// --- DraftSet ----------------------------------------------------------------------------------------------------
 
+	FS::Path DraftSet::Folder() const { return FS::Path(m_File.View()).Parent() / "draft-files"; }
+
 	void DraftSet::Load(Core::StringView file, Core::String& error) {
 		this.m_File = Core::String(file);
 		m_Items.Clear();
-		if (!FS::FileExists(this.m_File.CStr())) return;
-		FS::File opened = FS::File(this.m_File.CStr(), "rb");
-		Core::String text = opened.ReadText();
-		Serialization::DomDoc* doc = new Serialization::DomDoc();
-		Serialization::ReadResult read = Serialization::ReadJson(text.View(), *doc);
-		Serialization::DomNode drafts = read.Ok() ? read.root.Member("drafts") : Serialization::DomNode();
-		if (drafts.Kind() != Serialization::DomKind::Array) {
-			error = Core::String("ignoring ") + file + ": not a drafts file";
-			return;
+		m_Uploads.Clear();
+		FS::Path folder = Folder();
+		if (FS::FileExists(this.m_File.CStr())) {
+			FS::File opened = FS::File(this.m_File.CStr(), "rb");
+			Core::String text = opened.ReadText();
+			Serialization::DomDoc* doc = new Serialization::DomDoc();
+			Serialization::ReadResult read = Serialization::ReadJson(text.View(), *doc);
+			Serialization::DomNode drafts = read.Ok() ? read.root.Member("drafts") : Serialization::DomNode();
+			if (drafts.Kind() != Serialization::DomKind::Array) error = Core::String("ignoring ") + file + ": not a drafts file";
+			else {
+				for (int64 i = 0; i < drafts.Count(); ++i) {
+					Serialization::DomNode node = drafts.At(i);
+					StoredDraft draft;
+					draft.m_Key = Core::String(node.Member("key").AsView());
+					draft.m_Text = Core::String(node.Member("text").AsView());
+					draft.m_Ms = node.Member("ms").AsInt();
+					Serialization::DomNode files = node.Member("files");
+					for (int64 f = 0; files.Kind() == Serialization::DomKind::Array && f < files.Count(); ++f) {
+						DraftFile kept;
+						kept.m_Id = Core::String(files.At(f).Member("id").AsView());
+						kept.m_Name = Core::String(files.At(f).Member("name").AsView());
+						kept.m_Mime = Core::String(files.At(f).Member("mime").AsView());
+						kept.m_Bytes = FS::FileSize((folder / kept.m_Id.View()).CStr());
+						// A file that is not there any more (removed by hand) is not shown.
+						if (IsDraftFileId(kept.m_Id.View()) && kept.m_Bytes >= 0 && draft.m_Files.Count() < c_DraftFilesEach) draft.m_Files.Push(kept);
+					}
+					if (draft.m_Key.IsEmpty() || (draft.m_Text.IsEmpty() && draft.m_Files.IsEmpty()) || IndexOf(draft.m_Key.View()) >= 0) continue;
+					m_Items.Push(draft);
+				}
+			}
 		}
-		for (int64 i = 0; i < drafts.Count(); ++i) {
-			Serialization::DomNode node = drafts.At(i);
-			StoredDraft draft;
-			draft.m_Key = Core::String(node.Member("key").AsView());
-			draft.m_Text = Core::String(node.Member("text").AsView());
-			draft.m_Ms = node.Member("ms").AsInt();
-			if (draft.m_Key.IsEmpty() || draft.m_Text.IsEmpty() || IndexOf(draft.m_Key.View()) >= 0) continue;
-			m_Items.Push(draft);
-		}
+		// What no draft names: a file whose upload stopped, a draft forgotten while IED was not running.
+		if (!FS::IsDirectory(folder.CStr())) return;
+		Core::Array<Core::String> stray;
+		for (FS::DirectoryEntry& entry : FS::Directory(folder.CStr()))
+			if (FileOf(Core::StringView(""), entry.name.View()).IsEmpty()) stray.Push(entry.name);
+		for (const Core::String& name : stray) FS::RemoveAll((folder / name.View()).CStr());
 	}
 
 	int64 DraftSet::IndexOf(Core::StringView key) const {
@@ -48,34 +124,203 @@ namespace Ied
 		return at < 0 ? Core::String() : m_Items[at].m_Text;
 	}
 
+	Core::Array<DraftFile> DraftSet::Files(Core::StringView key) const {
+		const int64 at = IndexOf(key);
+		return at < 0 ? Core::Array<DraftFile>() : m_Items[at].m_Files;
+	}
+
+	DraftFile DraftSet::FileInfo(Core::StringView key, Core::StringView id) const {
+		for (const StoredDraft& draft : m_Items) {
+			if (!key.IsEmpty() && draft.m_Key.View() != key) continue;
+			for (const DraftFile& file : draft.m_Files)
+				if (file.m_Id.View() == id) return file;
+		}
+		return DraftFile();
+	}
+
+	FS::Path DraftSet::FileOf(Core::StringView key, Core::StringView id) const {
+		if (!IsDraftFileId(id) || FileInfo(key, id).m_Id.IsEmpty()) return FS::Path();
+		return Folder() / id;
+	}
+
+	void DraftSet::RemoveFiles(const StoredDraft& draft) const {
+		for (const DraftFile& file : draft.m_Files) FS::RemoveFile((Folder() / file.m_Id.View()).CStr());
+	}
+
 	bool DraftSet::Set(Core::StringView key, Core::StringView text, int64 now) {
 		const int64 at = IndexOf(key);
-		if (at >= 0) m_Items.RemoveAt(at);
-		else if (text.IsEmpty()) return true;
-		if (!text.IsEmpty()) {
-			StoredDraft draft;
-			draft.m_Key = Core::String(key);
-			draft.m_Text = Core::String(text);
-			draft.m_Ms = now;
-			m_Items.Insert(0, draft);
+		if (at < 0 && text.IsEmpty()) return true;
+		StoredDraft draft;
+		if (at >= 0) {
+			draft = m_Items[at];
+			m_Items.RemoveAt(at);
 		}
+		draft.m_Key = Core::String(key);
+		draft.m_Text = Core::String(text);
+		draft.m_Ms = now;
+		if (!draft.m_Text.IsEmpty() || !draft.m_Files.IsEmpty()) m_Items.Insert(0, draft);
+		Trim();
+		return Save();
+	}
+
+	bool DraftSet::Forget(Core::StringView key) {
+		const int64 at = IndexOf(key);
+		for (int64 i = m_Uploads.Count() - 1; i >= 0; --i) {
+			if (m_Uploads[i].m_Key.View() != key) continue;
+			FS::RemoveFile((Folder() / m_Uploads[i].m_Id.View()).CStr());
+			m_Uploads.RemoveAt(i);
+		}
+		if (at < 0) return true;
+		RemoveFiles(m_Items[at]);
+		m_Items.RemoveAt(at);
+		return Save();
+	}
+
+	bool DraftSet::Drop(Core::StringView key, const Core::Array<Core::String>& ids) {
+		const int64 at = IndexOf(key);
+		if (at < 0) return true;
+		StoredDraft& draft = m_Items[at];
+		bool dropped = false;
+		for (int64 i = draft.m_Files.Count() - 1; i >= 0; --i) {
+			bool named = false;
+			for (const Core::String& id : ids) named = named || id.View() == draft.m_Files[i].m_Id.View();
+			if (!named) continue;
+			FS::RemoveFile((Folder() / draft.m_Files[i].m_Id.View()).CStr());
+			draft.m_Files.RemoveAt(i);
+			dropped = true;
+		}
+		if (!dropped) return true;
+		if (draft.m_Text.IsEmpty() && draft.m_Files.IsEmpty()) m_Items.RemoveAt(at);
+		return Save();
+	}
+
+	// `file` (in Folder() already) joins `key`'s draft, which goes first.
+	void DraftSet::Join(Core::StringView key, const DraftFile& file, int64 now) {
+		const int64 at = IndexOf(key);
+		StoredDraft draft;
+		if (at >= 0) {
+			draft = m_Items[at];
+			m_Items.RemoveAt(at);
+		}
+		draft.m_Key = Core::String(key);
+		draft.m_Ms = now;
+		draft.m_Files.Push(file);
+		m_Items.Insert(0, draft);
+		Trim();
+	}
+
+	static int64 FilesBytes(const StoredDraft& draft) {
 		int64 bytes = 0;
+		for (const DraftFile& file : draft.m_Files) bytes += file.m_Bytes;
+		return bytes;
+	}
+
+	// Past c_DraftsKept, c_DraftsMostBytes or c_DraftFilesMostBytes the oldest drafts go, their files too; the newest
+	// always stays.
+	void DraftSet::Trim() {
+		int64 bytes = 0;
+		int64 fileBytes = 0;
 		for (int64 i = 0; i < m_Items.Count(); ++i) {
 			bytes += m_Items[i].m_Key.ByteLength() + m_Items[i].m_Text.ByteLength();
-			if (i > 0 && (i >= c_DraftsKept || bytes > c_DraftsMostBytes)) {
-				while (m_Items.Count() > i) m_Items.RemoveAt(m_Items.Count() - 1);
+			fileBytes += FilesBytes(m_Items[i]);
+			if (i > 0 && (i >= c_DraftsKept || bytes > c_DraftsMostBytes || fileBytes > c_DraftFilesMostBytes)) {
+				while (m_Items.Count() > i) {
+					RemoveFiles(m_Items[m_Items.Count() - 1]);
+					m_Items.RemoveAt(m_Items.Count() - 1);
+				}
 				break;
 			}
 		}
-		return Save();
+	}
+
+	Core::String DraftSet::Receive(Core::StringView key, Core::StringView id, Core::StringView name, Core::StringView mime, int64 offset, const Core::Array<uint8>& bytes, bool done, int64 now, DraftFile& kept) {
+		int64 upload = -1;
+		if (offset == 0 && id.IsEmpty()) {
+			DraftUpload started;
+			started.m_Id = NewDraftFileId(name);
+			started.m_Key = Core::String(key);
+			started.m_Name = Core::String(name.IsEmpty() ? Core::StringView("file") : name);
+			started.m_Mime = Core::String(mime.IsEmpty() ? Core::StringView("application/octet-stream") : mime);
+			started.m_Bytes = 0;
+			m_Uploads.Push(started);
+			upload = m_Uploads.Count() - 1;
+			FS::MakeDirectories(Folder().CStr());
+			FS::RemoveFile((Folder() / started.m_Id.View()).CStr());
+		}
+		else {
+			for (int64 i = 0; i < m_Uploads.Count(); ++i)
+				if (m_Uploads[i].m_Id.View() == id && m_Uploads[i].m_Key.View() == key) upload = i;
+			if (upload < 0 || m_Uploads[upload].m_Bytes != offset) throw RpcError(ErrorCode::Conflict, "that upload is not on its way here: start it again");
+		}
+		Core::String uploadId = m_Uploads[upload].m_Id;
+		FS::Path path = Folder() / uploadId.View();
+		const int64 total = offset + bytes.Count();
+		if (total > c_DraftFilesMostBytes) {
+			FS::RemoveFile(path.CStr());
+			m_Uploads.RemoveAt(upload);
+			throw RpcError(ErrorCode::BadRequest, "the file is too large to keep with a draft (2 GiB at most)");
+		}
+		{
+			FS::File file = FS::File(path.CStr(), "ab");
+			if (!file.IsOpen() || (bytes.Count() > 0 && file.Write((const void*)bytes.Data(), bytes.Count()) != bytes.Count())) {
+				m_Uploads.RemoveAt(upload);
+				FS::RemoveFile(path.CStr());
+				throw RpcError(ErrorCode::Unavailable, "the file could not be kept: is the disk full?");
+			}
+		}
+		m_Uploads[upload].m_Bytes = total;
+		if (!done) return uploadId;
+		DraftUpload finished = m_Uploads[upload];
+		m_Uploads.RemoveAt(upload);
+		if (Files(key).Count() >= c_DraftFilesEach) {
+			FS::RemoveFile(path.CStr());
+			throw RpcError(ErrorCode::BadRequest, "a draft keeps at most 32 files");
+		}
+		kept.m_Id = uploadId;
+		kept.m_Name = finished.m_Name;
+		kept.m_Mime = finished.m_Mime;
+		kept.m_Bytes = total;
+		Join(key, kept, now);
+		if (!Save()) throw RpcError(ErrorCode::Unavailable, "the draft could not be kept");
+		return uploadId;
+	}
+
+	DraftFile DraftSet::Copy(Core::StringView key, const FS::Path& source, Core::StringView name, Core::StringView mime, int64 now) {
+		const int64 size = FS::FileSize(source.CStr());
+		if (size < 0 || FS::IsDirectory(source.CStr())) throw RpcError(ErrorCode::NotFound, "no such file");
+		if (size > c_DraftFilesMostBytes) throw RpcError(ErrorCode::BadRequest, "the file is too large to keep with a draft (2 GiB at most)");
+		if (Files(key).Count() >= c_DraftFilesEach) throw RpcError(ErrorCode::BadRequest, "a draft keeps at most 32 files");
+		DraftFile kept;
+		kept.m_Id = NewDraftFileId(name);
+		kept.m_Name = Core::String(name);
+		kept.m_Mime = Core::String(mime.IsEmpty() ? Core::StringView("application/octet-stream") : mime);
+		kept.m_Bytes = size;
+		FS::MakeDirectories(Folder().CStr());
+		if (!FS::CopyFile(source.CStr(), (Folder() / kept.m_Id.View()).CStr(), true)) throw RpcError(ErrorCode::Unavailable, "the file could not be kept: is the disk full?");
+		Join(key, kept, now);
+		if (!Save()) throw RpcError(ErrorCode::Unavailable, "the draft could not be kept");
+		return kept;
 	}
 
 	Core::String DraftSet::Json() const {
 		JsonWriter json;
 		json.BeginObject();
 		for (const StoredDraft& draft : m_Items) {
+			if (draft.m_Text.IsEmpty()) continue;
 			json.Key(draft.m_Key.View());
 			json.String(draft.m_Text.View());
+		}
+		json.EndObject();
+		return json.ToString();
+	}
+
+	Core::String DraftSet::FilesJson() const {
+		JsonWriter json;
+		json.BeginObject();
+		for (const StoredDraft& draft : m_Items) {
+			if (draft.m_Files.IsEmpty()) continue;
+			json.Key(draft.m_Key.View());
+			WriteDraftFiles(json, draft.m_Files);
 		}
 		json.EndObject();
 		return json.ToString();
@@ -96,6 +341,10 @@ namespace Ied
 			json.Field("key", draft.m_Key.View());
 			json.Field("text", draft.m_Text.View());
 			json.IntField("ms", draft.m_Ms);
+			if (!draft.m_Files.IsEmpty()) {
+				json.Key(Core::StringView("files"));
+				WriteDraftFiles(json, draft.m_Files);
+			}
 			json.EndObject();
 		}
 		json.EndArray();
@@ -122,6 +371,8 @@ namespace Ied
 		this.m_App = nullptr;
 		Drafts* self = this;
 		server->m_Rpc.Register("draft.set", [self](Call& call, const Params& params) -> Core::String { return self->SetMethod(call, params); });
+		server->m_Rpc.Register("draft.file", [self](Call& call, const Params& params) -> Core::String { return self->FileMethod(call, params); });
+		server->m_Rpc.Register("draft.blob", [self](Call& call, const Params& params) -> Core::String { return self->BlobMethod(params); });
 		if (!server->IsMaster()) return;
 		DraftSet* app = new DraftSet();
 		Core::String error;
@@ -141,14 +392,23 @@ namespace Ied
 		m_Server->m_Hub.Add(DraftsTopic(ws).View(), [kept]() -> Core::String { return DraftsSnapshot(&kept->m_Set); }, DraftLimits());
 	}
 
-	// The set `params` name - a workspace's by its wsId, else (on the master) the app's - and its topic.
-	DraftSet* Drafts::SetOf(const Params& params, Core::String& topic) {
+	FS::Path Drafts::FileOf(Core::StringView wsId, Core::StringView id) const {
+		if (wsId.IsEmpty()) return m_App ? m_App->FileOf(Core::StringView(""), id) : FS::Path();
+		for (WorkspaceDrafts* kept : m_Workspaces)
+			if (kept->m_Ws->m_WsId.View() == wsId) return kept->m_Set.FileOf(Core::StringView(""), id);
+		return FS::Path();
+	}
+
+	// The set `params` name - a workspace's by its wsId, else (on the master) the app's - its topic and its workspace
+	// (null for the app's).
+	DraftSet* Drafts::SetOf(const Params& params, Core::String& topic, Workspace*& ws) const {
+		ws = nullptr;
 		if (!params.Has("wsId") || params.Str("wsId").IsEmpty()) {
 			if (!m_App) throw RpcError(ErrorCode::BadRequest, "missing field 'wsId'");
 			topic = Core::String("drafts");
 			return m_App;
 		}
-		Workspace* ws = m_Server->m_Workspaces->Get(params.Str("wsId").View());
+		ws = m_Server->m_Workspaces->Get(params.Str("wsId").View());
 		for (WorkspaceDrafts* kept : m_Workspaces) {
 			if (kept->m_Ws != ws) continue;
 			topic = DraftsTopic(ws);
@@ -157,23 +417,145 @@ namespace Ied
 		throw RpcError(ErrorCode::NotFound, "that workspace keeps no drafts here");
 	}
 
-	Core::String Drafts::SetMethod(Call& call, const Params& params) {
-		Core::String topic;
-		DraftSet* set = SetOf(params, topic);
+	static Core::String KeyOf(const Params& params) {
 		Core::String key = params.Str("key");
 		if (key.IsEmpty() || key.ByteLength() > c_DraftKeyMostBytes) throw RpcError(ErrorCode::BadRequest, "a draft's key is 1 to 256 bytes");
-		if (!params.Has("text")) throw RpcError(ErrorCode::BadRequest, "missing field 'text'");
-		Core::String text = params.Str("text");
-		if (text.ByteLength() > c_DraftMostBytes) throw RpcError(ErrorCode::BadRequest, "a draft is at most 256 KiB");
-		if (set->Text(key.View()).View() == text.View()) return Core::String("{}");
-		if (!set->Set(key.View(), text.View(), Platform::UnixTimeNs() / 1000000)) throw RpcError(ErrorCode::Unavailable, "the draft could not be kept");
+		return key;
+	}
+
+	// draft.changed: the draft as it is now, to the topic's other viewers.
+	void Drafts::Changed(Call& call, Core::StringView topic, const DraftSet* set, Core::StringView key) {
 		JsonWriter changed;
 		changed.BeginObject();
-		changed.Field("key", key.View());
-		changed.Field("text", text.View());
+		changed.Field("key", key);
+		changed.Field("text", set->Text(key).View());
+		changed.Key(Core::StringView("files"));
+		WriteDraftFiles(changed, set->Files(key));
 		changed.Field("by", call.ClientId());
 		changed.EndObject();
-		m_Server->m_Hub.Publish(topic.View(), "draft.changed", changed.View());
+		m_Server->m_Hub.Publish(topic, "draft.changed", changed.View());
+	}
+
+	// {key, text?, drop?: [id], forget?}: the text from now on (empty: none), files dropped, or the draft forgotten whole.
+	Core::String Drafts::SetMethod(Call& call, const Params& params) {
+		Core::String topic;
+		Workspace* ws = nullptr;
+		DraftSet* set = SetOf(params, topic, ws);
+		Core::String key = KeyOf(params);
+		const bool forget = params.Bool("forget", false);
+		if (!forget && !params.Has("text") && !params.Has("drop")) throw RpcError(ErrorCode::BadRequest, "missing field 'text'");
+		const int64 now = Platform::UnixTimeNs() / 1000000;
+		if (forget) {
+			if (set->Text(key.View()).IsEmpty() && set->Files(key.View()).IsEmpty()) {
+				set->Forget(key.View());
+				return Core::String("{}");
+			}
+			if (!set->Forget(key.View())) throw RpcError(ErrorCode::Unavailable, "the draft could not be forgotten");
+			Changed(call, topic.View(), set, key.View());
+			return Core::String("{}");
+		}
+		bool changed = false;
+		if (params.Has("drop")) {
+			Serialization::DomNode list = params.List("drop");
+			Core::Array<Core::String> ids;
+			for (int64 i = 0; i < list.Count(); ++i) ids.Push(Core::String(list.At(i).AsView()));
+			const int64 had = set->Files(key.View()).Count();
+			if (!set->Drop(key.View(), ids)) throw RpcError(ErrorCode::Unavailable, "the draft could not be kept");
+			changed = set->Files(key.View()).Count() != had;
+		}
+		if (params.Has("text")) {
+			Core::String text = params.Str("text");
+			if (text.ByteLength() > c_DraftMostBytes) throw RpcError(ErrorCode::BadRequest, "a draft is at most 256 KiB");
+			if (set->Text(key.View()).View() != text.View()) {
+				if (!set->Set(key.View(), text.View(), now)) throw RpcError(ErrorCode::Unavailable, "the draft could not be kept");
+				changed = true;
+			}
+		}
+		if (changed) Changed(call, topic.View(), set, key.View());
 		return Core::String("{}");
+	}
+
+	// {key, blobId, name, mime, offset, done, upload?}: a part of a file (an upload's blob) at `offset` of the upload
+	// `upload` names (none at offset 0: a new one); or {key, path, name?, mime?}: a workspace file copied. Answers
+	// {upload, bytes} and, once the file is whole, {file}.
+	Core::String Drafts::FileMethod(Call& call, const Params& params) {
+		Core::String topic;
+		Workspace* ws = nullptr;
+		DraftSet* set = SetOf(params, topic, ws);
+		Core::String key = KeyOf(params);
+		const int64 now = Platform::UnixTimeNs() / 1000000;
+		DraftFile kept;
+		Core::String upload;
+		int64 total = 0;
+		if (params.Has("path")) {
+			if (!ws) throw RpcError(ErrorCode::BadRequest, "only a workspace's draft takes a workspace file");
+			Core::String path = NormalizePath(params.Str("path").View());
+			if (path.IsEmpty()) throw RpcError(ErrorCode::BadRequest, "missing field 'path'");
+			FS::Path source = ws->At(path.View());
+			const int64 slash = LastOf(path.View(), '/');
+			Core::String name = params.Str("name", path.View().Substring(slash + 1, path.ByteLength() - slash - 1));
+			kept = set->Copy(key.View(), source, name.View(), params.Str("mime", Core::StringView("")).View(), now);
+			upload = kept.m_Id;
+			total = kept.m_Bytes;
+		}
+		else {
+			Blob* blob = m_Server->m_Blobs->Get(params.Str("blobId").View());
+			if (!blob) throw RpcError(ErrorCode::NotFound, "no such blob: send the part again");
+			const int64 offset = params.Int("offset", 0);
+			upload = set->Receive(key.View(), params.Str("upload", Core::StringView("")).View(), params.Str("name", Core::StringView("file")).View(),
+				params.Str("mime", blob->m_ContentType.View()).View(), offset, blob->m_Bytes, params.Bool("done", true), now, kept);
+			total = offset + blob->m_Bytes.Count();
+		}
+		JsonWriter json;
+		json.BeginObject();
+		json.Field("upload", upload.View());
+		json.IntField("bytes", total);
+		if (!kept.m_Id.IsEmpty()) {
+			json.Key(Core::StringView("file"));
+			json.BeginObject();
+			json.Field("id", kept.m_Id.View());
+			json.Field("name", kept.m_Name.View());
+			json.Field("mime", kept.m_Mime.View());
+			json.IntField("bytes", kept.m_Bytes);
+			json.EndObject();
+		}
+		json.EndObject();
+		if (!kept.m_Id.IsEmpty()) Changed(call, topic.View(), set, key.View());
+		return json.ToString();
+	}
+
+	// {key, id, offset?, bytes?}: those bytes of a draft's file (all of it, at most 64 MiB) as a blob, for a method that
+	// takes uploads: {blobId, size, bytes} (`bytes` the whole file's).
+	Core::String Drafts::BlobMethod(const Params& params) {
+		Core::String topic;
+		Workspace* ws = nullptr;
+		DraftSet* set = SetOf(params, topic, ws);
+		Core::String key = KeyOf(params);
+		Core::String id = params.Str("id");
+		DraftFile file = set->FileInfo(key.View(), id.View());
+		FS::Path path = set->FileOf(key.View(), id.View());
+		if (path.IsEmpty()) throw RpcError(ErrorCode::NotFound, "the draft keeps no such file");
+		const int64 size = FS::FileSize(path.CStr());
+		const int64 offset = params.Int("offset", 0);
+		if (size < 0) throw RpcError(ErrorCode::NotFound, "the draft keeps no such file");
+		if (offset < 0 || offset > size) throw RpcError(ErrorCode::BadRequest, "offset is past the file's end");
+		const int64 asked = params.Int("bytes", size - offset);
+		const int64 count = asked < size - offset ? asked : size - offset;
+		if (count < 0 || count > c_DraftBlobMostBytes) throw RpcError(ErrorCode::BadRequest, "a blob of a draft's file is at most 64 MiB: ask for it in parts");
+		Core::Array<uint8> bytes;
+		{
+			FS::File opened = FS::File(path.CStr(), "rb");
+			bytes.ResizeUninitialized(count);
+			if (!opened.IsOpen() || opened.Seek(offset) != offset || (count > 0 && opened.ReadAll((void*)bytes.Data(), count) != count))
+				throw RpcError(ErrorCode::Unavailable, "the draft's file could not be read");
+		}
+		Core::String blobId = m_Server->m_Blobs->Put(file.m_Mime.View(), bytes);
+		JsonWriter json;
+		json.BeginObject();
+		json.Field("blobId", blobId.View());
+		json.IntField("size", count);
+		json.IntField("bytes", size);
+		json.EndObject();
+		return json.ToString();
 	}
 }

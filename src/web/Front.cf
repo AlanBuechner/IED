@@ -152,6 +152,7 @@ namespace Ied
 		else if (request.method.View() != "GET") Answer(response, 405, Core::StringView("method not allowed"));
 		else if (WorkspacePath(path, Core::StringView("plugins"), wsId, rest)) PluginFile(wsId, rest, response);
 		else if (WorkspacePath(path, Core::StringView("files"), wsId, rest)) WorkspaceFile(wsId, rest, request, response);
+		else if (WorkspacePath(path, Core::StringView("drafts"), wsId, rest)) DraftFile(wsId, rest, request, response);
 		else Answer(response, 404, Core::StringView("not found"));
 	}
 
@@ -206,6 +207,7 @@ namespace Ied
 		else if (path.StartsWith(Core::StringView("/plugins/"))) PluginFile(Core::StringView(), path.Substring(9, path.ByteLength()), response);
 		else if (WorkspacePath(path, Core::StringView("plugins"), wsId, pluginPath)) PluginFile(wsId, pluginPath, response);
 		else if (WorkspacePath(path, Core::StringView("files"), wsId, pluginPath)) WorkspaceFile(wsId, pluginPath, request, response);
+		else if (path.StartsWith(Core::StringView("/drafts/"))) DraftFile(Core::StringView(""), path.Substring(8, path.ByteLength() - 8), request, response);
 		else if (path.StartsWith(Core::StringView("/ui-kit/"))) FolderFile(FS::Path(m_Server->m_Config.m_HomeDir.View()) / "shared" / "ui-kit", path.Substring(7, path.ByteLength()), response);
 		else if (path.StartsWith(Core::StringView("/codicons/"))) Codicon(path.Substring(10, path.ByteLength()), response);
 		else if (path.StartsWith(Core::StringView("/vendor/"))) VendorFile(path.Substring(7, path.ByteLength()), response);
@@ -341,6 +343,18 @@ namespace Ied
 			if (ws && !relative.IsEmpty()) file = ws->At(relative.View());
 		}
 		if (file.IsEmpty()) Answer(response, 404, Core::StringView("not found"));
+		else ServeWorkspaceFile(file, request, QueryValue(request.query.View(), Core::StringView("download")) == "1", response);
+	}
+
+	// /w/<wsId>/drafts/<id> (a workspace server's) or /drafts/<id> (the master's own): a file a draft keeps (docs/10
+	// "Drafts"), as a workspace file is served - its type by its extension, a range when one is asked for.
+	void Front::DraftFile(Core::StringView wsId, Core::StringView id, const Http::Request& request, Http::Response& response) {
+		FS::Path file;
+		if (IsDraftFileId(id)) {
+			Threading::LockGuard guard(m_Server->m_Lock);
+			file = m_Server->m_Drafts->FileOf(wsId, id);
+		}
+		if (file.IsEmpty() || !FS::FileExists(file.CStr())) Answer(response, 404, Core::StringView("not found"));
 		else ServeWorkspaceFile(file, request, QueryValue(request.query.View(), Core::StringView("download")) == "1", response);
 	}
 

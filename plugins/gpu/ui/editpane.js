@@ -71,8 +71,8 @@ export class EditPane {
 		this.text.placeholder = "The edited " + (LANGUAGES[this.language.value] || "shader") + ". A compiled shader keeps no source: paste it, or name the workspace file it comes from above.";
 		// What was typed for this shader and not applied comes back over what the server says.
 		const about = this.captureId + ":" + source.key;
-		this.drafts = [keepDraft(this.path, "gpu.editPath:" + about), keepDraft(this.entry, "gpu.editEntry:" + about), keepDraft(this.profile, "gpu.editProfile:" + about),
-			keepDraft(this.text, "gpu.editText:" + about)];
+		this.drafts = [keepDraft(this.language, "gpu.editLanguage:" + about), keepDraft(this.path, "gpu.editPath:" + about), keepDraft(this.entry, "gpu.editEntry:" + about),
+			keepDraft(this.profile, "gpu.editProfile:" + about), keepDraft(this.text, "gpu.editText:" + about)];
 		this.revertButton.hidden = !source.edited;
 		this.status.textContent = source.edited ? "Edited in this replay." : "";
 		replace(this.problems);

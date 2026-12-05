@@ -19,6 +19,7 @@ CODICON_MAPPING = REPO / "third_party" / "codicons" / "src" / "template" / "mapp
 CODICON_FILE = re.compile(r"^[a-z0-9-]+\.svg$")
 WORKSPACE_PLUGIN = re.compile(r"^/w/([^/]+)/plugins/(.*)$")
 WORKSPACE_FILE = re.compile(r"^/w/([^/]+)/files/(.*)$")
+DRAFT_FILE = re.compile(r"^(?:/w/([^/]+))?/drafts/([^/]+)$")
 WORKSPACE_OWN = re.compile(r"^/w/[^/]+(/ws|/api/.*)$")
 # The image types a workspace file is served as (src/web/Front.cf IsServedImage): none that is markup.
 SERVED_IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".ico": "image/x-icon"}
@@ -161,6 +162,9 @@ class Front:
 		match = WORKSPACE_FILE.match(path)
 		if match:
 			return self._workspace_image(match.group(1), urllib.parse.unquote(match.group(2)))
+		match = DRAFT_FILE.match(path)
+		if match:
+			return self._draft_file(match.group(1), urllib.parse.unquote(match.group(2)))
 		if path.startswith("/ui-kit/"):
 			return _file(UI_KIT_DIR, path[len("/ui-kit"):])
 		if path.startswith("/codicons/"):
@@ -188,6 +192,12 @@ class Front:
 		if data is None:
 			raise HttpError(404, "not found")
 		return Response(200, data, content_type, {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+	def _draft_file(self, ws_id, file_id):
+		found = self.server.drafts.file_of(ws_id, file_id)
+		if found is None or found[0] is None:
+			raise HttpError(404, "not found")
+		return Response(200, found[0], found[1], {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
 
 	def _codicon(self, name):
 		target = CODICONS_DIR / name

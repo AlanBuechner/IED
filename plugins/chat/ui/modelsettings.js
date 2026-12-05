@@ -184,6 +184,8 @@ export class ModelsPage {
 		const privacy = h("select.input-field", { "aria-label": "Privacy" }, ...PRIVACY.map((p) => h("option", Object.assign({ value: p }, (profile.privacy || "local") === p ? { selected: true } : {}), p)));
 		const visionNow = profile.vision === undefined ? "" : String(profile.vision);
 		const vision = h("select.input-field", { "aria-label": "Images" }, ...IMAGES.map(([value, label]) => h("option", Object.assign({ value }, value === visionNow ? { selected: true } : {}), label)));
+		// A choice made and not saved is kept as a box's text is.
+		kept.push(keepDraft(privacy, "chat.model:" + (name || "new") + ":privacy"), keepDraft(vision, "chat.model:" + (name || "new") + ":vision"));
 		const message = h("div.set-message", { hidden: true });
 		const result = h("div.set-probe", { hidden: true });
 		const read = () => profileFrom({

@@ -280,6 +280,7 @@ export class McpPage {
 		preload.addEventListener("change", () => {
 			if (this.draft) this.draft.preload = preload.checked;
 		});
+		kept.push(keepDraft(preload, (name ? "mcp.edit." : "mcp.add.") + "preload" + (name ? ":" + name : "")));
 		const message = h("div.set-message", { hidden: true });
 		const read = () => {
 			const fields = {};

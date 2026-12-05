@@ -105,6 +105,7 @@ export class ChangesPane {
 			legacy.taken();
 		} });
 		this.amend = h("input", { type: "checkbox", "aria-label": "Amend the last commit", on: { change: () => this.toggleAmend() } });
+		this.amendDraft = keepDraft(this.amend, "git.amend");
 		this.commitButton = h("button.btn.primary", { on: { click: () => this.commit() } }, icon("check"), "Commit");
 		this.summaryLength = h("span.muted.git-count");
 		this.el = h("div.git-meta-pane.git-local", null, this.lists,
@@ -185,6 +186,7 @@ export class ChangesPane {
 			this.message.value = "";
 			this.amend.checked = false;
 			this.draft.clear();
+			this.amendDraft.clear();
 		}
 		this.renderComposer();
 	}

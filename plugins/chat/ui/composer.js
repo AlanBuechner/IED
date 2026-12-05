@@ -28,6 +28,7 @@ export class Composer {
 		this.mentions = [];
 		this.solutionPrivacy = {};   // what the chat's solution turns on for every chat (ai.privacy.*), from its settings
 		this.editing = null;   // the owner's message being edited: {turnId, atMs}
+		this.filesKey = null;  // the draft the box's files are kept with (bindFiles)
 		this.queuedEl = h("div.chat-queued-list");
 		this.editingEl = h("div.chat-editing", { hidden: true });
 		this.input = h("textarea.chat-input", { rows: 1, "aria-label": "Message", spellcheck: "true" });
@@ -91,6 +92,13 @@ export class Composer {
 		this.textChanged();
 	}
 
+	// The draft the box's files are kept with from now on (the chat's, docs/15 "Never lose input"): its files shown. A
+	// message being edited keeps none; the box's own come back when the edit ends.
+	bindFiles(key) {
+		this.filesKey = key;
+		if (!this.editing) this.attached.bind(key);
+	}
+
 	// The owner changed what the box holds (typed, pasted, dropped, a mention picked): kept as the chat's unsent message.
 	typed() {
 		if (this.actions.typed) this.actions.typed();
@@ -126,6 +134,7 @@ export class Composer {
 		if (!text) return;
 		const mentions = keptMentions(text, this.mentions);
 		const editing = this.editing;
+		const filesKey = editing ? null : this.attached.key;
 		this.setText("");
 		this.list.close();
 		const attachments = await this.attached.sent();
@@ -137,7 +146,8 @@ export class Composer {
 		}
 		this.mentions = [];
 		this.marks.update(this.mentions);
-		this.attached.clear();
+		if (editing) this.attached.clear();
+		else this.attached.used(filesKey);
 		if (editing === this.editing) this.stopEditing(false);
 	}
 
@@ -179,7 +189,7 @@ export class Composer {
 	edit(turnId, atMs, message) {
 		this.editing = { turnId, atMs };
 		this.mentions = (message.mentions || []).slice();
-		this.attached.clear();
+		this.attached.bind(null);
 		this.attached.keep(message.attachments || []);
 		this.setText(message.text || "");
 		this.renderEditing();
@@ -193,9 +203,9 @@ export class Composer {
 		this.renderEditing();
 		if (clear) {
 			this.mentions = [];
-			this.attached.clear();
 			this.setText("");
 		}
+		this.attached.bind(this.filesKey);
 		if (this.actions.editEnded) this.actions.editEnded();
 	}
 
@@ -250,6 +260,8 @@ export class Composer {
 		this.mentions = (message.mentions || []).slice();
 		this.attached.keep(message.attachments || []);
 		this.setText(message.text);
+		// It is the box's message now: kept as its unsent one, its files with the draft.
+		this.typed();
 		this.focus();
 	}
 

@@ -46,22 +46,24 @@ async function sendPart(wsId, blob, type, signal) {
 }
 
 // Sends `file` to `target` ({id} of a task, or {scratch: true}; {frameOf} for a video's still): {path, fileId?, local}.
-// `progress(share)` as it goes.
+// `progress(share)` as it goes. A file a draft keeps (KeptFile, /ui-kit/drafts.js) goes from the server's copy: its
+// parts are blobs there already.
 export async function sendFile(store, target, file, { progress = () => {}, signal } = {}) {
 	const upload = uploadName();
 	const type = file.type || "application/octet-stream";
 	let answer = null;
 	for (const part of partsOf(file.size)) {
-		const blobId = await sendPart(store.wsId, file.slice(part.offset, part.end, type), type, signal);
+		const blobId = file.kept ? await file.blobOf(part.offset, part.end) : await sendPart(store.wsId, file.slice(part.offset, part.end, type), type, signal);
 		answer = await store.call("attach", Object.assign({}, target, { upload, name: file.attachAs || nameOf(file), mime: type, blobId, offset: part.offset, done: part.done }));
 		progress(file.size ? part.end / file.size : 1);
 	}
 	return answer;
 }
 
-// Stills of a video file, as JPEG blobs; none when this browser cannot play it.
+// Stills of a video file, as JPEG blobs; none when this browser cannot play it. A file a draft keeps is played from
+// the server.
 export async function stillsOf(file) {
-	const url = URL.createObjectURL(file);
+	const url = file.kept ? file.url : URL.createObjectURL(file);
 	const video = document.createElement("video");
 	video.muted = true;
 	video.preload = "auto";
@@ -101,7 +103,7 @@ export async function stillsOf(file) {
 	finally {
 		video.removeAttribute("src");
 		video.load();
-		URL.revokeObjectURL(url);
+		if (!file.kept) URL.revokeObjectURL(url);
 	}
 	return stills;
 }

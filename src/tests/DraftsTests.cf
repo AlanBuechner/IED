@@ -10,6 +10,25 @@ static Core::String DraftKey(int64 n) {
 	return key.ToString();
 }
 
+static Core::Array<uint8> PartBytes(const char* text) {
+	Core::Array<uint8> bytes;
+	Core::StringView view = Core::StringView(text);
+	for (int64 i = 0; i < view.ByteLength(); ++i) bytes.Push((uint8)view.ByteAt(i));
+	return bytes;
+}
+
+// Whether a part of upload `id` at `offset` is taken (the last part: the file joins the draft).
+static bool Receives(Ied::DraftSet& drafts, Core::StringView key, Core::StringView id, int64 offset, const Core::Array<uint8>& bytes) {
+	Ied::DraftFile kept;
+	try {
+		drafts.Receive(key, id, Core::StringView("Shot 1.PNG"), Core::StringView("image/png"), offset, bytes, true, 150, kept);
+	}
+	catch (Ied::RpcError& error) {
+		return false;
+	}
+	return true;
+}
+
 [test("server.drafts")]
 class DraftsTests {
 	[test("kept_and_forgotten")]
@@ -79,5 +98,78 @@ class DraftsTests {
 		assert_true(none.IsEmpty() && read.All().Count() == 1, "only drafts with a key and a text, each key once");
 		assert_se("one", read.Text(Core::StringView("a")).CStr(), "the first of a key");
 		FS::RemoveAll(folder.CStr());
+	}
+
+	[test("files")]
+	public static void TestFiles() {
+		FS::Path folder = FS::TempDirectory() / "ied-drafts-files";
+		FS::RemoveAll(folder.CStr());
+		FS::Path file = folder / "drafts.json";
+		Ied::DraftSet drafts;
+		Core::String error;
+		drafts.Load(file.View(), error);
+		Core::StringView key = Core::StringView("taskboard.changes:T-1");
+		Core::Array<uint8> first = PartBytes("hello ");
+		Core::Array<uint8> second = PartBytes("world");
+		Ied::DraftFile kept;
+		Core::String id = drafts.Receive(key, Core::StringView(""), Core::StringView("Shot 1.PNG"), Core::StringView("image/png"), 0, first, false, 100, kept);
+		assert_true(Ied::IsDraftFileId(id.View()) && id.View().EndsWith(Core::StringView(".png")), "an id with the name's extension, lowercase");
+		assert_true(kept.m_Id.IsEmpty() && drafts.Files(key).IsEmpty(), "not the draft's until it is whole");
+		assert_true(!Receives(drafts, key, id.View(), 3, second), "a part not where the upload is: refused");
+		assert_true(Receives(drafts, key, id.View(), 6, second), "the next part");
+		assert_eq(1, drafts.Files(key).Count(), "the file is the draft's");
+		Ied::DraftFile got = drafts.Files(key)[0];
+		assert_true(got.m_Name.View() == "Shot 1.PNG" && got.m_Mime.View() == "image/png" && got.m_Bytes == 11, "its name, type and size");
+		FS::Path on = drafts.FileOf(key, got.m_Id.View());
+		assert_true(!on.IsEmpty(), "on disk");
+		FS::File opened = FS::File(on.CStr(), "rb");
+		assert_se("hello world", opened.ReadText().CStr(), "its bytes, part after part");
+		opened.Close();
+		assert_true(drafts.FileOf(Core::StringView("other"), got.m_Id.View()).IsEmpty(), "another draft does not have it");
+		assert_true(drafts.FileOf(Core::StringView(""), Core::StringView("../drafts.json")).IsEmpty(), "only a draft file's id");
+		assert_true(drafts.Text(key).IsEmpty() && drafts.All().Count() == 1, "a draft of files alone is kept");
+		assert_true(drafts.Json().View() == "{}", "no text to give");
+		assert_true(drafts.FilesJson().View().Contains(Core::StringView("\"name\":\"Shot 1.PNG\"")), "the files the snapshot gives");
+		assert_true(drafts.Set(key, Core::StringView("Make it blue"), 200) && drafts.Files(key).Count() == 1, "a text keeps the files");
+		assert_true(drafts.Set(key, Core::StringView(""), 300) && drafts.Files(key).Count() == 1 && drafts.All().Count() == 1, "an empty text too");
+		// Read back; a file no draft names (an upload that stopped) is removed.
+		Core::Array<uint8> stray = PartBytes("half");
+		Ied::DraftFile none;
+		Core::String strayId = drafts.Receive(key, Core::StringView(""), Core::StringView("big.mp4"), Core::StringView("video/mp4"), 0, stray, false, 400, none);
+		assert_true(FS::FileExists((drafts.Folder() / strayId.View()).CStr()), "the stopped upload's part");
+		Ied::DraftSet again;
+		again.Load(file.View(), error);
+		assert_true(error.IsEmpty() && again.Files(key).Count() == 1 && again.Files(key)[0].m_Bytes == 11, "the file read back");
+		assert_true(!FS::FileExists((drafts.Folder() / strayId.View()).CStr()), "the stray part removed");
+		// Copied from a file; dropped; forgotten.
+		FS::Path source = folder / "notes.txt";
+		const char* notes = "notes";
+		FS::WriteFileAtomically(source.CStr(), (const void*)notes, 5);
+		Ied::DraftFile copied = again.Copy(key, source, Core::StringView("notes.txt"), Core::StringView("text/plain"), 500);
+		assert_true(again.Files(key).Count() == 2 && copied.m_Bytes == 5 && FS::FileExists(again.FileOf(key, copied.m_Id.View()).CStr()), "a copy kept");
+		Core::Array<Core::String> drop;
+		drop.Push(got.m_Id);
+		FS::Path dropped = again.FileOf(key, got.m_Id.View());
+		assert_true(again.Drop(key, drop) && again.Files(key).Count() == 1 && !FS::FileExists(dropped.CStr()), "dropped, its bytes too");
+		FS::Path last = again.FileOf(key, copied.m_Id.View());
+		assert_true(again.Forget(key) && again.All().IsEmpty() && !FS::FileExists(last.CStr()) && !FS::FileExists(file.CStr()), "forgotten whole");
+		// A draft of files alone is forgotten with its last file.
+		Ied::DraftFile only;
+		again.Receive(Core::StringView("chat.files:new"), Core::StringView(""), Core::StringView("a.txt"), Core::StringView("text/plain"), 0, first, true, 600, only);
+		Core::Array<Core::String> its;
+		its.Push(only.m_Id);
+		assert_true(again.Drop(Core::StringView("chat.files:new"), its) && again.All().IsEmpty(), "no text, no files: gone");
+		FS::RemoveAll(folder.CStr());
+	}
+
+	[test("file_ids")]
+	public static void TestFileIds() {
+		Core::String plain = Ied::NewDraftFileId(Core::StringView("README"));
+		assert_true(Ied::IsDraftFileId(plain.View()) && plain.ByteLength() == 17, "no extension");
+		assert_true(Ied::NewDraftFileId(Core::StringView("a.tar.GZ")).View().EndsWith(Core::StringView(".gz")), "the last extension, lowercase");
+		assert_eq(17, Ied::NewDraftFileId(Core::StringView("x.not an ext")).ByteLength(), "no extension of other characters");
+		assert_eq(17, Ied::NewDraftFileId(Core::StringView("x.abcdefghijk")).ByteLength(), "nor a long one");
+		assert_true(!Ied::IsDraftFileId(Core::StringView("f0123456789abcdeg")) && !Ied::IsDraftFileId(Core::StringView("f0123456789abcdef.")) && !Ied::IsDraftFileId(Core::StringView("x0123456789abcdef")), "not ids");
+		assert_true(Ied::IsDraftFileId(Core::StringView("f0123456789abcdef.mp4")), "an id");
 	}
 }

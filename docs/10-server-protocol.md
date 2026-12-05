@@ -87,7 +87,7 @@ A topic is a stream of state changes for one server object. Naming: `<kind>:<id>
 | `settings:app`, `settings:<wsId>` | `settings.changed` | tier files (revision, problems) and every setting's effective value with its source (`docs/07`) |
 | `plugins` | `plugins.changed` (also when a built-in or app plugin's code changes state) | every plugin's summary and state, with its code's (`docs/02`) |
 | `layout:<wsId>:<deviceClass>` | `layout.changed {revision, layout, by}` | `{revision, layout}`: the layout document the client last stored for the workspace and device class (`docs/15`), verbatim; revision 0 with `layout: null` until one is. `layout.set {wsId, deviceClass, layout, expectedRevision}` stores one (an object up to 256 KB, or null to forget it) and answers `{revision}`; an old `expectedRevision` gets `conflict {revision}`. Kept in `.ied/local/layout/<deviceClass>.json` of a solution, and for a folder or a file in `<app data>/workspaces/<key>/layout/`, `key` the first 16 hex digits of the SHA-256 of the workspace folder's canonical path |
-| `drafts:<wsId>`, `drafts` (the master's) | `draft.changed {key, text, by}` (`text` empty: forgotten) | `{drafts: {<key>: <text>}}`: what is typed in the web client's boxes and not used yet ("Drafts" below) |
+| `drafts:<wsId>`, `drafts` (the master's) | `draft.changed {key, text, files, by}` (`text` empty and no files: forgotten) | `{drafts: {<key>: <text>}, files: {<key>: [file]}}`: what is put in the web client's boxes and not used yet ("Drafts" below) |
 | `doc:<docId>` | `doc.edit`, `doc.saved`, `doc.lease`, `doc.diskChanged`, `doc.renamed`, `doc.language`, `doc.readOnly {docId, readOnly, reason}` | text + version + lease holder + dirty + `readOnly` (and `readOnlyReason`) |
 | `diag:<wsId>` | `diag.set {path, source, items}` (LSP diagnostics, UTF-16 ranges; `docs/24`) | all current diagnostics, `{files: {<path>: {<source>: [diagnostic]}}}` |
 | `chat:<chatId>` | `turn.start`, `turn.progress`, `segment.start`, `segment.delta`, `segment.end`, `tool.state`, `approval.request`, `tasks.changed`, `scratch.changed`, `turn.end`, `context.changed` | chat header + its last page of turns (others via `chat.history`) |
@@ -166,25 +166,39 @@ A launch URL's `#open=<wsId>/<path>[:<line>[:<col>]]` (the control channel's `op
 
 ## Drafts
 
-What is typed in a box of the web client and not used yet - a question's answer, Request Changes, a commit message, a
-search - is the server's, by key (`docs/15` "Never lose input"): it comes back after the box closed, on a reload, on
-another device and after a restart.
+What the owner put in a box of the web client and has not used yet - a question's answer, Request Changes and the files
+attached to it, a chat message's files, a commit message and its Amend tick, a search, a choice in a form - is the
+server's, by key (`docs/15` "Never lose input"): it comes back after the box closed, on a reload, on another device and
+after a restart. A draft is a text (a box's text, a choice's value, a view's own state as JSON) and files.
 
 | Method | Result |
 |---|---|
-| `draft.set {wsId?, key, text}` | `{}`; `draft.changed {key, text, by}` on the topic when the text changed. An empty `text` forgets the key. `bad_request` for a key that is not 1 to 256 bytes, no `text`, or a text past 256 KiB |
+| `draft.set {wsId?, key, text?, drop?, forget?}` | `{}`. `text`: the draft's text from now on (empty: none; its files stay); `drop: [id]`: those files taken off; `forget: true`: the text and every file gone (the box's input was used). A draft with neither text nor files is forgotten. `draft.changed {key, text, files, by}` on the topic when it changed. `bad_request` for a key that is not 1 to 256 bytes, none of the three, or a text past 256 KiB |
+| `draft.file {wsId?, key, blobId, name, mime, offset, done, upload?}` | A part of a file for the draft: the blob (`PUT /api/upload`) appended at `offset` of the upload `upload` names (none at offset 0: a new one, `name` and `mime` from this first part). `{upload, bytes}`, and with `done` `{file: {id, name, mime, bytes}}` once it joined the draft (`draft.changed`). `conflict` for a part not where its upload is, `not_found` for a blob not there, `bad_request` past 32 files a draft or 2 GiB |
+| `draft.file {wsId, key, path, name?, mime?}` | A workspace file copied into the draft (a chat's attachment put back in the box): `{upload, bytes, file}`. `bad_request` for a path out of the workspace or no `wsId` |
+| `draft.blob {wsId?, key, id, offset?, bytes?}` | `{blobId, size, bytes}`: those bytes of the draft's file (all of it by default, at most 64 MiB) as a blob, for a method that takes uploads (`chat.send`, `taskboard.attach`); `bytes` the whole file's size. `not_found` when `key`'s draft has no such file |
+| `GET /w/<wsId>/drafts/<id>` (`/drafts/<id>` on the master) | The file, as a workspace file is served (`GET /w/<wsId>/files/...`): its type by its extension, a byte range when one is asked for, sandboxed. 404 for an id no draft of the set has |
 
 - **Where.** A workspace's drafts (`drafts:<wsId>`, `wsId` given) are its workspace server's, in `drafts.json` of its
-  local state (a solution's `.ied/local/`, a folder's `<app data>/workspaces/<key>/`); with no workspace shown the
-  client sends no `wsId` and they are the master's (`drafts`, in its data folder's `drafts.json`). A workspace server
-  refuses a request without `wsId` (`bad_request`). The file is `{"v": 1, "drafts": [{key, text, ms}]}`, newest
-  first, and is removed when none is left; one that does not read is logged and ignored (the next change writes it anew).
-- **Limits.** 500 drafts and 4 MiB per set; past either the oldest are forgotten.
-- **Keys** name the box and what it is about (`taskboard.changes:T-3`, `chat.answer:q1:c4`, `git.commit`); the
-  client's keys are listed in `docs/15`. The server does not read them.
-- **The client** (`shared/ui-kit/drafts.js`) sends a box's text half a second after typing stops, and at once when
-  the box loses the focus or the page is hidden; it subscribes to the shown workspace's topic and puts a kept text in
-  a box made again, never over a box in use (focused, or holding text not sent yet).
+  local state (a solution's `.ied/local/`, a folder's `<app data>/workspaces/<key>/`), their files beside it in
+  `draft-files/`; with no workspace shown the client sends no `wsId` and they are the master's (`drafts`, in its data
+  folder's `drafts.json` and `draft-files/`). A workspace server refuses a request without `wsId` (`bad_request`). The
+  file is `{"v": 1, "drafts": [{key, text, ms, files?: [{id, name, mime, bytes}]}]}`, newest first, and is removed when
+  none is left; one that does not read is logged and ignored (the next change writes it anew). A file's id is `f`, 16
+  hex digits and its name's extension (lowercase, 1 to 10 letters and digits), its name in `draft-files/`; a file
+  there that no draft names (an upload that stopped, a draft forgotten while IED was not running) is removed when the
+  set is read.
+- **The snapshot** is `{drafts: {key: text}, files: {key: [file]}}`, the drafts with a text and those with files.
+- **Limits.** 500 drafts, 4 MiB of text and 2 GiB of files per set; past any the oldest drafts are forgotten, their
+  files too. 32 files a draft.
+- **Keys** name the box and what it is about (`taskboard.changes:T-3`, `chat.answer:q1:c4`, `chat.files:c4`,
+  `git.commit`); the client's keys are listed in `docs/15`. The server does not read them.
+- **The client** (`shared/ui-kit/drafts.js`) sends a box's text half a second after typing stops (a checkbox's or a
+  select's choice when it changes), and at once when the box loses the focus or the page is hidden; it subscribes to
+  the shown workspace's topic and puts a kept value in a box made again, never over a box in use (focused, or holding
+  text not sent yet). A file goes to the draft as it is attached, in 32 MiB parts; a kept file is a `KeptFile` (a
+  File's name, type and size, its URL, its parts as blobs), so a box sends it from the server's copy without the
+  browser sending it again.
 
 ## Files
 

@@ -5,7 +5,7 @@
 
 import { h, icon, replace } from "/ui-kit/dom.js";
 import { confirmDialog, choiceDialog } from "/ui-kit/dialog.js";
-import { keepDraft } from "/ui-kit/drafts.js";
+import { keepDraft, keepState } from "/ui-kit/drafts.js";
 import {
 	browseRows, checkoutOf, descriptionOf, filtered, installedRows, packageName, requirementFor, requirementMeaning, requirementOf,
 	rowBringing, sameRepository, sourceOf, addWords, treeLink, updateOf, updateRows,
@@ -25,13 +25,24 @@ export class PackagesView {
 		this.selected = {};          // tab -> the selected row's key
 		this.wanted = wanted;        // a package path to select once the status has it
 		this.browseSource = null;
-		this.versions = new Map();   // row key -> the version picked
+		this.versions = new Map();   // row key -> the version picked, kept until it changes (docs/15 "Never lose input")
+		this.keptVersions = keepState("nuke.packageVersions", { put: (text) => {
+			this.versions = new Map(Object.entries(parsedObject(text)));
+			if (this.list) this.render();
+		} });
 		this.problem = "";
 		this.outputOpen = false;
 		this.showingDetails = false; // a phone shows the details instead of the list
 		this.lastRun = 0;
 		this.build();
 		this.stopTopic = this.ied.client.subscribe("packages:" + this.wsId, { snap: (data) => this.received(data, true), evt: (kind, data) => kind === "changed" && this.received(data, false) });
+	}
+
+	// A version picked for a package's row, kept with the workspace's drafts.
+	pickVersion(key, version) {
+		this.versions.set(key, version);
+		this.keptVersions.set(this.versions.size ? JSON.stringify(Object.fromEntries(this.versions)) : "");
+		this.render();
 	}
 
 	// --- Building ---------------------------------------------------------------------------------------------------
@@ -306,7 +317,7 @@ export class PackagesView {
 		if (!versions.length) return null;
 		const chosen = this.versions.get(row.key) || (updateOf(item) || { version: item.version }).version;
 		const wanted = requirementFor(versions, versions.includes(chosen) ? chosen : versions[0]);
-		const select = h("select.input-field", { "aria-label": "Version", on: { change: (event) => { this.versions.set(row.key, event.target.value); this.render(); } } },
+		const select = h("select.input-field", { "aria-label": "Version", on: { change: (event) => this.pickVersion(row.key, event.target.value) } },
 			versions.map((v) => h("option", { value: v, selected: v === chosen }, v + (v === item.version ? " (installed)" : ""))));
 		const words = addWords(requirement ? requirement.source : sourceOf(item), wanted, requirement && requirement.project);
 		const same = requirement && requirement.requirement === wanted;
@@ -359,7 +370,7 @@ export class PackagesView {
 		const install = () => this.run(wanted ? addWords(source, wanted) : ["add", source, "--rev", result.commit]);
 		const picker = versions.length
 			? h("div.pm-picker", null, h("span.muted", null, "Version"),
-				h("select.input-field", { "aria-label": "Version", on: { change: (event) => { this.versions.set(row.key, event.target.value); this.render(); } } }, versions.map((v) => h("option", { value: v, selected: v === chosen }, v))),
+				h("select.input-field", { "aria-label": "Version", on: { change: (event) => this.pickVersion(row.key, event.target.value) } }, versions.map((v) => h("option", { value: v, selected: v === chosen }, v))),
 				h("button.btn.primary", { title: "nuke package " + addWords(source, wanted).join(" "), on: { click: install } }, item.requirement ? "Change requirement" : "Install"),
 				h("div.pm-meaning.muted", null, wanted + ": " + requirementMeaning(wanted)))
 			: h("div.pm-picker", null, h("span.muted", null, "No release yet."), h("button.btn", { on: { click: install } }, "Install at " + result.commit.slice(0, 8)));
@@ -436,5 +447,16 @@ export class PackagesView {
 	dispose() {
 		if (this.stopTopic) this.stopTopic();
 		this.disposed();
+	}
+}
+
+// A kept JSON object ({} for none or a text that is not one).
+function parsedObject(text) {
+	try {
+		const value = text ? JSON.parse(text) : {};
+		return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+	}
+	catch {
+		return {};
 	}
 }

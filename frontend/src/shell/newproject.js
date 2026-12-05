@@ -6,7 +6,7 @@
 
 import { h, icon, iconFrom, replace } from "/ui-kit/dom.js";
 import { projectIconSpec } from "/ui-kit/fileglyphs.js";
-import { forgetDraft, keepDraft } from "/ui-kit/drafts.js";
+import { forgetDraft, keepDraft, keepState } from "/ui-kit/drafts.js";
 
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 const LOCATION_KEY = "ied.newProject.location";
@@ -88,9 +88,14 @@ class NewProjectDialog {
 		this.veil = h("div.dialog-veil", { on: { mousedown: (event) => event.target === this.veil && !this.creating && this.close() } }, this.box);
 	}
 
+	// It opens where it was left (docs/15 "Never lose input"): a template chosen and not made yet is configured again.
 	open() {
 		document.body.append(this.veil);
 		this.pickPage();
+		this.kept = keepState("newProject.template", { put: (key) => {
+			const template = key && !this.chosen && !this.creating ? this.templates.find((t) => t.key === key) : null;
+			if (template) this.configurePage(template);
+		} });
 	}
 
 	close() {
@@ -119,12 +124,14 @@ class NewProjectDialog {
 	// Choosing a template
 
 	pickPage() {
+		if (this.chosen && this.kept) this.kept.set("");
 		this.chosen = null;
 		const languages = templateLanguages(this.templates);
 		this.search = h("input.input-field.np-search", { type: "search", placeholder: "Search for templates", "aria-label": "Search for templates", spellcheck: "false", on: { input: () => this.drawList(), keydown: (event) => this.listKey(event) } });
 		keepDraft(this.search, "newProject.search");
 		this.language = h("select.input-field.np-language", { "aria-label": "Language", on: { change: () => this.drawList() } },
 			h("option", { value: "" }, "All languages"), ...languages.map((l) => h("option", { value: l.id }, l.name)));
+		keepDraft(this.language, "newProject.language");
 		this.list = h("div.np-list", { role: "listbox", "aria-label": "Project templates" });
 		this.next = h("button.btn.primary", { on: { click: () => this.choose() } }, "Next");
 		replace(this.box,
@@ -191,6 +198,7 @@ class NewProjectDialog {
 
 	configurePage(template) {
 		this.chosen = template;
+		if (this.kept && this.kept.text !== template.key) this.kept.set(template.key);
 		const ws = this.workspace();
 		const canAdd = Boolean(ws && template.canAdd);
 		this.name = h("input.input-field", { type: "text", value: this.suggestedName(template), "aria-label": "Project name", spellcheck: "false", autocomplete: "off", on: { input: () => this.check(), keydown: (event) => event.key === "Enter" && this.create() } });
@@ -201,6 +209,7 @@ class NewProjectDialog {
 		this.solution = h("select.input-field", { "aria-label": "Solution", on: { change: () => this.check() } },
 			h("option", { value: "new" }, "Create new solution"),
 			canAdd ? h("option", { value: "add", selected: this.addTo ? "" : null }, "Add to solution '" + ws.name + "'") : null);
+		keepDraft(this.solution, "newProject.solution");
 		this.where = h("div.np-where.muted.mono");
 		this.problem = h("div.dialog-problem.c-error.np-problem");
 		this.back = h("button.btn", { on: { click: () => !this.creating && this.pickPage() } }, "Back");
@@ -267,7 +276,7 @@ class NewProjectDialog {
 			return;
 		}
 		if (!adding) remember(params.location);
-		for (const key of ["newProject.search", "newProject.name:" + this.chosen.key, "newProject.location"]) forgetDraft(key);
+		for (const key of ["newProject.search", "newProject.language", "newProject.template", "newProject.name:" + this.chosen.key, "newProject.solution", "newProject.location"]) forgetDraft(key);
 		this.close();
 		if (adding) this.shell.toasts.show("Added the project " + params.name + " to the solution: " + made.path, "info");
 		else {

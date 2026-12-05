@@ -6,7 +6,7 @@
 import { h, icon } from "/ui-kit/dom.js";
 import { confirmDialog } from "/ui-kit/dialog.js";
 import { openAddress } from "/ui-kit/linkclicks.js";
-import { keepDraft } from "/ui-kit/drafts.js";
+import { keepDraft, keepState } from "/ui-kit/drafts.js";
 import { ChatModel, solutionPrivacy } from "./chatmodel.js";
 import { TranscriptView } from "./transcript.js";
 import { CodeColors } from "./codecolors.js";
@@ -84,6 +84,9 @@ export class ChatPane {
 		this.stopChat = null;
 		this.draft = newDraft();
 		this.model.summary = draftSummary(this.draft);
+		// What the New chat runs on - its group or model, mode, permission, effort - chosen before its first message, kept
+		// until that message makes the chat (docs/15 "Never lose input").
+		this.draftSettings = keepState("chat.newSettings", { put: (text) => this.settingsArrived(text) });
 		this.draftTimer = 0;      // the box changed and is not kept yet
 		this.draftLoaded = false; // the server's unsent message for the chat shown has come (until then nothing is kept)
 		this.draftKept = null;    // what the server has, as [text, mentions] JSON
@@ -296,6 +299,7 @@ export class ChatPane {
 		this.draftLoaded = false;
 		this.draftKept = null;
 		this.chatId = chatId;
+		this.composer.bindFiles("chat.files:" + (chatId || "new"));
 		if (!chatId) this.ied.client.request("chat.draft", { wsId: this.wsId }).then((draft) => { if (!this.chatId) this.restoreDraft(draft); }, () => { this.draftLoaded = true; });
 		this.model = new ChatModel();
 		this.transcript.model = this.model;
@@ -487,15 +491,32 @@ export class ChatPane {
 		if (this.chatId) return this.request("chat.set", Object.assign({ chatId: this.chatId }, change));
 		if (change.mode && !change.permission) change.permission = change.mode === "plan" ? "plan" : "auto";
 		Object.assign(this.draft, change);
+		this.draftSettings.set(JSON.stringify(this.draft));
 		this.model.summary = draftSummary(this.draft);
 		this.composer.update(this.model);
 		return null;
+	}
+
+	// The New chat's settings as kept ("" none: its defaults), shown while it is the chat here.
+	settingsArrived(text) {
+		let kept = {};
+		try {
+			kept = text ? JSON.parse(text) : {};
+		}
+		catch {
+			kept = {};
+		}
+		this.draft = Object.assign(newDraft(), kept && typeof kept === "object" ? kept : {});
+		if (this.chatId) return;
+		this.model.summary = draftSummary(this.draft);
+		this.composer.update(this.model);
 	}
 
 	async createChat() {
 		const created = await this.request("chat.create", Object.assign({ wsId: this.wsId }, this.draft, this.draft.group ? {} : { group: undefined }));
 		if (!created) return false;
 		this.draft = newDraft();
+		this.draftSettings.clear();
 		this.host.created(created);
 		// The New chat draft became this chat's first message.
 		this.ied.client.request("chat.draft", { wsId: this.wsId, text: "" }).catch(() => null);

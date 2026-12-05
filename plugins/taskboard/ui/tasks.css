@@ -308,6 +308,7 @@ button.tk-th:hover { color: var(--text-0); background: var(--veil); }
 .tk-followup-bar { display: flex; align-items: center; margin-top: var(--space-2); }
 .tk-followup-files, .tk-comment-files { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .tk-followup-file, .tk-comment-file { display: inline-flex; align-items: center; gap: var(--space-2); max-width: 260px; min-width: 0; height: 28px; padding: 0 var(--space-1) 0 var(--space-2); background: var(--bg-3); border: var(--border-width) solid var(--border-0); border-radius: var(--radius-2); color: var(--text-0); font-size: var(--font-size-xs); }
+.tk-followup-file.keeping { border-style: dashed; color: var(--text-2); }
 .tk-followup-file > img { width: 22px; height: 22px; object-fit: cover; border-radius: var(--radius-2); flex: none; }
 .tk-followup-file > .ci { width: 14px; height: 14px; flex: none; }
 .tk-followup-file > .muted, .tk-comment-file > .muted { flex: none; }

@@ -90,7 +90,7 @@ export class TaskActions {
 		return this.store.attempt("run", { id });
 	}
 
-	// What is typed in these dialogs is kept until it is sent (docs/15 "Never lose input"); the files are not.
+	// What is typed in these dialogs and the files added are kept until they are sent (docs/15 "Never lose input").
 	goOn(id, ask) {
 		if (!ask) return this.store.attempt("continue", { id, text: "" });
 		return followUpDialog({ title: "Continue " + id, message: "Sent to its chat, with any files. Leave it empty to just go on.", placeholder: "What the AI should know or do", confirm: "Continue", optional: true, sheet: isPhone(),

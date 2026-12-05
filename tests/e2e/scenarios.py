@@ -4582,6 +4582,7 @@ def close_tab(run, ref):
 
 DRAFTS_SENT = "async () => { const d = (await import('/ui-kit/drafts.js')).drafts; return d.loaded && d.pending.size === 0 && !d.timer; }"
 KEPT_DRAFTS = "async () => Object.fromEntries((await import('/ui-kit/drafts.js')).drafts.texts)"
+KEPT_FILES = "async () => Object.fromEntries([...(await import('/ui-kit/drafts.js')).drafts.fileLists].map(([key, list]) => [key, list.map((f) => f.name)]))"
 
 
 def drafts_sent(run):
@@ -4597,11 +4598,23 @@ def wait_value(run, selector, text):
 	run.page.wait_for_function("([sel, text]) => { const e = document.querySelector(sel); return Boolean(e) && e.value === text; }", arg=[selector, text], timeout=10000)
 
 
+def files_kept(run, key, names):
+	"""`key`'s draft keeps files of these names (none: it keeps none)."""
+	deadline = time.monotonic() + 10
+	while run.page.evaluate(KEPT_FILES).get(key, []) != names:
+		check(time.monotonic() < deadline, "the draft %s keeps %r, not %r" % (key, run.page.evaluate(KEPT_FILES).get(key), names))
+		time.sleep(0.1)
+
+
+def picture_shown(run, selector, width):
+	run.page.wait_for_function("([sel, width]) => { const i = document.querySelector(sel); return Boolean(i) && i.complete && i.naturalWidth === width; }", arg=[selector, width], timeout=10000)
+
+
 @scenario(viewports=("desktop", "phone"), targets=("real",))
 def drafts_kept(run):
-	"""The answer to a chat's question and the task board's Request Changes come back after the box closed and after
-	the page was closed, and are forgotten once used; the git commit message survives a reload. A restart of the server
-	is a server check (test_drafts)."""
+	"""The answer to a chat's question, a file attached to a chat's message, and the task board's Request Changes with
+	its file come back after the box closed and after the page was closed, and are forgotten once used; the git commit
+	message and its Amend tick survive a reload. A restart of the server is a server check (test_drafts)."""
 	page = open_chat(run)
 	run.target.queue_model(
 		model_script({"toolCall": {"name": "ask_user", "arguments": {"question": "Which greeting should it print?"}}}, {"finish": "tool_calls"}),
@@ -4623,6 +4636,27 @@ def drafts_kept(run):
 	drafts_sent(run)
 	check(not [key for key in page.evaluate(KEPT_DRAFTS) if key.startswith("chat.answer:")], "the answer sent is forgotten: %r" % page.evaluate(KEPT_DRAFTS))
 
+	# A file attached to a message and not sent: back after the page was closed, forgotten once sent.
+	attached = chat + " .chat-attached .chat-attach"
+	page.set_input_files(chat + " .chat-composer input[type=file]", files=[{"name": "shot.png", "mimeType": "image/png", "buffer": PIXEL_PNG}])
+	page.wait_for_selector(attached + ":not(.uploading) img", timeout=10000)
+	files_kept(run, "chat.files:" + run.chat_id, ["shot.png"])
+	page.context.close()
+	page = run.open(fresh=False)
+	show_chat(run)
+	page.wait_for_selector(attached + ":has-text('shot.png')", timeout=10000)
+	picture_shown(run, attached + " img", 16)
+	run.shot("attachment-kept")
+	turns = page.evaluate("(sel) => document.querySelectorAll(sel).length", chat + " .chat-turn")
+	run.target.queue_model(model_script({"text": "I looked at the picture.", "chunk": 6}, {"finish": "stop"}))
+	page.fill(chat + " .chat-input", "and this picture")
+	page.press(chat + " .chat-input", "Enter")
+	page.wait_for_function("([sel, n]) => document.querySelectorAll(sel).length > n", arg=[chat + " .chat-turn", turns], timeout=20000)
+	page.wait_for_selector(chat + " .chat-turn:last-child .chat-foot:has-text('Finished')", timeout=30000)
+	page.wait_for_selector(chat + " .chat-turn:last-child .chat-chip.image:has-text('shot.png')")
+	check(page.is_hidden(chat + " .chat-attached"), "the composer's chips are gone once sent")
+	files_kept(run, "chat.files:" + run.chat_id, [])
+
 	# Request Changes: closed with Escape and asked again, then the page closed; sending it forgets it.
 	page = open_tasks(run)
 	task = make_task(run, "Write the greeting", description="Say hello.")
@@ -4637,10 +4671,14 @@ def drafts_kept(run):
 	text = "Make it warmer." + chr(10) + "And name the player."
 	page.click(changes)
 	page.fill(".tk-dialog-text", text)
+	page.set_input_files(".tk-followup input[type=file]", [{"name": "warm.png", "mimeType": "image/png", "buffer": base64.b64decode(page.evaluate(TASK_PICTURE))}])
+	page.wait_for_selector(".tk-followup-file:not(.keeping):has-text('warm.png') img")
+	files_kept(run, "taskboard.changes:" + task, ["warm.png"])
 	page.keyboard.press("Escape")
 	page.wait_for_selector(".tk-dialog-text", state="detached")
 	page.click(changes)
 	wait_value(run, ".tk-dialog-text", text)
+	picture_shown(run, ".tk-followup-file img", 320)
 	run.shot("changes-asked-again")
 	page.keyboard.press("Escape")
 	drafts_sent(run)
@@ -4651,14 +4689,22 @@ def drafts_kept(run):
 	page.click(".tk-card:has-text('Write the greeting')")
 	page.click(changes)
 	wait_value(run, ".tk-dialog-text", text)
+	picture_shown(run, ".tk-followup-file img", 320)
+	check(len(page.query_selector_all(".tk-followup-file")) == 1, "the file once")
 	run.shot("changes-kept")
 	run.target.queue_model(model_script(finish_call("The greeting is warmer now.", "f2"), {"finish": "tool_calls"}))
 	page.click(".dialog .btn.primary")
 	page.wait_for_function("document.querySelectorAll('.tk-entry.run').length === 2", timeout=30000)
+	page.wait_for_selector(".tk-comment-files .tk-comment-file:has-text('warm.png') img")
+	whole = tasks_call(run, "read", id=task)["task"]
+	sent = [f["name"] for f in whole["comments"][0].get("files", [])] if whole.get("comments") else []
+	check(sent == ["warm.png"], "the kept file went with the changes: %r" % whole.get("comments"))
 	drafts_sent(run)
 	check("taskboard.changes:" + task not in page.evaluate(KEPT_DRAFTS), "the changes sent are forgotten")
+	files_kept(run, "taskboard.changes:" + task, [])
 	page.click(changes)
 	wait_value(run, ".tk-dialog-text", "")
+	check(not page.query_selector_all(".tk-followup-file"), "no files left in it")
 	page.keyboard.press("Escape")
 	tasks_call(run, "queue", paused=True)
 	if run.phone:
@@ -4674,16 +4720,20 @@ def drafts_kept(run):
 		page.click(".git-row.local")
 		message = "Say hello" + chr(10) + chr(10) + "The greeting is warmer."
 		page.fill(".git-message", message)
+		page.check(".git-amend input")
 		drafts_sent(run)
 		page.reload()
 		page.wait_for_function("document.documentElement.dataset.ready === '1' && window.ied_shell && ied_shell.client.state === 'live'", timeout=20000)
 		page.wait_for_selector(".git-row.local", timeout=20000)
 		page.click(".git-row.local")
 		wait_value(run, ".git-message", message)
+		page.wait_for_function("document.querySelector('.git-amend input').checked", timeout=10000)
 		run.shot("commit-message-kept")
 		page.fill(".git-message", "")
+		page.uncheck(".git-amend input")
 		drafts_sent(run)
-		check("git.commit" not in page.evaluate(KEPT_DRAFTS), "an emptied message is forgotten")
+		kept = page.evaluate(KEPT_DRAFTS)
+		check("git.commit" not in kept and "git.amend" not in kept, "an emptied message and an untouched tick are forgotten: %r" % kept)
 	finally:
 		os.remove(notes)
 
