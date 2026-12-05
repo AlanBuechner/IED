@@ -274,6 +274,37 @@ namespace TaskBoard
 		m_Ending.Push(ending);
 	}
 
+	Ticket* TicketBoard::OfChat(Core::StringView chatId) const {
+		if (chatId.IsEmpty()) return nullptr;
+		for (ActiveRun* run : m_Runs)
+			if (run->m_ChatId.View() == chatId) return Find(run->m_Id.View());
+		for (Ticket* ticket : m_Tickets)
+			if (!ticket->m_Draft && ticket->HasChat(chatId)) return ticket;
+		return nullptr;
+	}
+
+	DeletedTogether* TicketBoard::DeletedWithChat(Core::StringView chatId) const {
+		for (int64 i = m_Deleted.Count() - 1; i >= 0; --i)
+			for (const Core::String& each : m_Deleted[i]->m_Chats)
+				if (each.View() == chatId) return m_Deleted[i];
+		return nullptr;
+	}
+
+	DeletedTogether* TicketBoard::DeletedWithTask(Core::StringView id) const {
+		for (int64 i = m_Deleted.Count() - 1; i >= 0; --i)
+			if (m_Deleted[i]->m_Id.View() == id) return m_Deleted[i];
+		return nullptr;
+	}
+
+	bool TicketBoard::Forget(DeletedTogether* record) {
+		for (int64 i = m_Deleted.Count() - 1; i >= 0; --i)
+			if (m_Deleted[i] == record) {
+				m_Deleted.RemoveAt(i);
+				return true;
+			}
+		return false;
+	}
+
 	// --- Columns ---------------------------------------------------------------------------------------------------------
 
 	Core::Array<Column*> ColumnsFrom(const Serialization::DomNode& list) {
@@ -364,6 +395,7 @@ namespace TaskBoard
 			json.Field("id", entry->m_Id.View());
 			if (!entry->m_ChatId.IsEmpty()) json.Field("chatId", entry->m_ChatId.View());
 			if (!entry->m_Text.IsEmpty()) json.Field("text", entry->m_Text.View());
+			if (!entry->m_CommentId.IsEmpty()) json.Field("commentId", entry->m_CommentId.View());
 			if (entry->m_Now) json.BoolField("now", true);
 			json.EndObject();
 		}
@@ -378,8 +410,33 @@ namespace TaskBoard
 			json.EndObject();
 		}
 		json.EndArray();
+		if (!board.m_Deleted.IsEmpty()) {
+			json.Key(Core::StringView("deleted"));
+			json.BeginArray();
+			for (DeletedTogether* record : board.m_Deleted) {
+				json.BeginObject();
+				json.Field("id", record->m_Id.View());
+				json.Key(Core::StringView("chats"));
+				json.BeginArray();
+				for (const Core::String& chatId : record->m_Chats) json.String(chatId.View());
+				json.EndArray();
+				json.Key(Core::StringView("trash"));
+				json.BeginArray();
+				for (const Core::String& entry : record->m_Trash) json.String(entry.View());
+				json.EndArray();
+				json.EndObject();
+			}
+			json.EndArray();
+		}
 		json.EndObject();
 		return json.ToString();
+	}
+
+	static Core::Array<Core::String> StringList(const Serialization::DomNode& list) {
+		Core::Array<Core::String> values;
+		for (int64 i = 0; i < list.Count(); ++i)
+			if (!list.At(i).AsView().IsEmpty()) values.Push(Core::String(list.At(i).AsView()));
+		return values;
 	}
 
 	void ReadState(Core::StringView text, TicketBoard& board) {
@@ -393,6 +450,7 @@ namespace TaskBoard
 			entry->m_Id = Core::String(list.At(i).Member("id").AsView());
 			entry->m_ChatId = Core::String(list.At(i).Member("chatId").AsView());
 			entry->m_Text = Core::String(list.At(i).Member("text").AsView());
+			entry->m_CommentId = Core::String(list.At(i).Member("commentId").AsView());
 			entry->m_Now = list.At(i).Member("now").AsBool();
 			if (board.Find(entry->m_Id.View()) && board.QueueIndex(entry->m_Id.View()) < 0) board.m_Queue.Push(entry);
 		}
@@ -416,6 +474,15 @@ namespace TaskBoard
 			run->m_State = Core::String("running");
 			run->m_Loaded = true;
 			board.m_Runs.Push(run);
+		}
+		list = parsed.root.Member("deleted");
+		board.m_Deleted.Clear();
+		for (int64 i = 0; i < list.Count(); ++i) {
+			DeletedTogether* record = new DeletedTogether();
+			record->m_Id = Core::String(list.At(i).Member("id").AsView());
+			record->m_Chats = StringList(list.At(i).Member("chats"));
+			record->m_Trash = StringList(list.At(i).Member("trash"));
+			if (!record->m_Id.IsEmpty() && !record->m_Chats.IsEmpty()) board.m_Deleted.Push(record);
 		}
 	}
 

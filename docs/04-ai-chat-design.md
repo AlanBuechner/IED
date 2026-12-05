@@ -825,7 +825,7 @@ A sub-agent's chat (`agent_run`) that suspends keeps its parent's task running; 
 
 ## What a chat has open (built, 2026-10-21)
 
-**Chats another plugin runs** (`plugins/chat/code/chats/PluginChats`; the task board's queue, `docs/36`): server bindings that start a chat, write in one, stop its turn and follow it.
+**Chats another plugin runs** (`plugins/chat/code/chats/PluginChats`; the task board's queue, `docs/36`): server bindings that start a chat, write in one, stop its turn, follow it, and delete, archive or bring it back with what it belongs to (a task and its chat go together, `docs/36` "A task and its chat").
 
 | Binding | Arguments | Answer |
 |---|---|---|
@@ -833,6 +833,7 @@ A sub-agent's chat (`agent_run`) that suspends keeps its parent's task running; 
 | `chat.message` | `{chatId, text, files?}` | `{started}`: it began a turn, or reaches the running one at its next step |
 | `chat.stopTurn` | `{chatId}` | `{state}` |
 | `chat.state` | `{chatId, answer?}` | `{state, running, reason?, stop?, background, queued}`, with `answer: true` the last turn's `model` and `answer` (its `finish` summary, else its last text); `deleted: true` once it is deleted or archived |
+| `chat.delete`, `chat.archive`, `chat.unarchive`, `chat.restore` | `{chatId}` | as the methods of the same names (`docs/10`), with their events on `chats:<wsId>` (`chat.deleted`, `chat.archived`, `chat.restored`); a chat in a turn is refused (`conflict`), as one already so is (`not_found`) |
 
 Other plugins open things on a chat's behalf - the Browser plugin's pages an AI drives (`docs/27`), and later terminals and processes. A plugin says so through the chat plugin's server binding `chat.resource` (`{chatId, ref, title?, kind?, close?, open?}`; `open: false` takes it off): `ref` is the tab that shows it (`browser:pg-3`), `close` the UI command that closes the thing for good (`ied.browser.forceClose`). The list is what is open now, kept for the server run only (after a restart a plugin tells it again: the Browser plugin as soon as the chat is loaded); the chat's topic says when it changes (`resources.changed`) and the side panel lists it under "Open by this chat", each row opening its tab, so the owner can watch the AI work in the page. A tab is only a view: closing it leaves the thing to the AI (owner, 2026-10-26: "the tabs is just a view into what the ai is doing"). A row's menu (right click; a finger held on it on a phone) has Open and **Force close**, which runs the row's `close` command with `{ref}` - a plugin-to-plugin call through a command, so the chat plugin knows nothing of pages. The chat plugin's `chat.state` binding answers a deleted chat `{state: "deleted", running: false, deleted: true}`, so a plugin closes what it kept open for it.
 

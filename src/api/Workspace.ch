@@ -65,6 +65,9 @@ namespace IED
 	bool MoveToTrash(Core::StringView wsId, Core::StringView path, Core::String& problem);
 	// The same, with the trash entry's id (what trash.restore takes, for an Undo).
 	bool MoveToTrash(Core::StringView wsId, Core::StringView path, Core::String& trashId, Core::String& problem);
+	// Puts trash entry `trashId`, one of workspace `wsId`'s, back where it was, as trash.restore does (fs.write); false
+	// with `problem` when it is gone or something is in its place now.
+	bool RestoreFromTrash(Core::StringView wsId, Core::StringView trashId, Core::String& problem);
 	// `path` relative to `root` with '/' separators, ASCII case and separator kind not mattering; false when it is not
 	// `root` or under it.
 	bool RelativeTo(Core::StringView root, Core::StringView path, Core::String& relative);

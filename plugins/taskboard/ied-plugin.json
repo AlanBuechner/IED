@@ -28,6 +28,10 @@
 				{ "name": "chat.start", "version": "1.0.0", "optional": true },
 				{ "name": "chat.message", "version": "1.0.0", "optional": true },
 				{ "name": "chat.stopTurn", "version": "1.0.0", "optional": true },
+				{ "name": "chat.delete", "version": "1.0.0", "optional": true },
+				{ "name": "chat.archive", "version": "1.0.0", "optional": true },
+				{ "name": "chat.unarchive", "version": "1.0.0", "optional": true },
+				{ "name": "chat.restore", "version": "1.0.0", "optional": true },
 				{ "name": "chat.modelMenu", "version": "1", "optional": true },
 				{ "name": "chat.modelLabel", "version": "1", "optional": true }
 			]

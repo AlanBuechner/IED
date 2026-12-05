@@ -50,7 +50,7 @@ Per machine, under `.ied/local/taskboard/`:
 
 | File | What |
 |---|---|
-| `state.json` | `{paused, queue: [id], runs: [{id, chatId, ...}]}` |
+| `state.json` | `{paused, queue: [{id, chatId?, text?, commentId?, now?}], runs: [{id, chatId, startedMs}], deleted: [{id, chats, trash}]}` (`deleted`: tasks deleted with their chats, "A task and its chat") |
 | `files/T-12/<name>` | its larger attachments (a video would stop a push to most git hosts) |
 
 A task file, one field to a line and one list entry to a line, so a diff shows what changed:
@@ -81,7 +81,8 @@ A task file, one field to a line and one list entry to a line, so a diff shows w
 {"kind":"board","ref":"design/menus.iedboard","title":"Menus"}
 ],
 "comments": [
-{"id":"c1","by":"owner","text":"...","timeMs":1764720000000}
+{"id":"c1","by":"owner","text":"...","timeMs":1764720000000},
+{"id":"c2","by":"owner","text":"Darker, please","files":[{"name":"shot.png","path":".ied/tasks/files/T-12/shot.png","mime":"image/png","bytes":20100}],"timeMs":1764720000000}
 ],
 "runs": [
 {"chatId":"c5f1","startedMs":1,"endedMs":2,"result":"finished","model":"claude-opus","summary":"..."}
@@ -112,7 +113,7 @@ For each workspace a runner on the server does this whenever something changes, 
    | its turn was stopped | needs you: stopped |
    | its turn finished | done running: to Review (Done when the task skips review), the AI's answer as the run's summary |
    | cut off by a restart | running for 30 s (a chat resumes itself, `docs/12`), then needs you |
-   | deleted or archived | back to its open column (the run's result is `gone`) |
+   | deleted or archived | the run's result is `gone`, and the task is deleted or archived with it ("A task and its chat") |
    | unknown (the server fell over before the chat was written) | back to the front of the queue |
 
 2. **Starts the next** while the queue is not paused and fewer than `taskboard.queue.parallel` (1) tasks hold a place: the first queued task whose `after` tasks are all in Review or Done. A task that waits for another is passed over and says which it waits for.
@@ -121,9 +122,24 @@ A task that needs the owner **keeps its place**, so nothing starts on top of hal
 
 Starting a task makes a chat titled `T-12 <title>` in the Chats list's **Tasks** section, for the use `task`, on the task's model and effort (none: `taskboard.ai.model` / `taskboard.ai.effort`, else the default chain), in its mode - Agent (do it), Plan (plan only, changes nothing) or Ask - and sends it the task: title, description, checklist, comments, the links with the tools that read them, and its files (images go with the message, so a model that sees images sees them; the rest by path). The task is told to it as the owner's; scratch pad pages and other tasks are only named.
 
-The owner can: **Ready** / **Not Ready**, reorder the queue, **Run Now** (to the front), **Pause Queue** (what runs goes on), **Stop** (the chat's turn stops, the task goes back to its open column; the next task starts once that turn has really ended), **Continue** (a task that needs them: their words, or "Continue", sent to its chat), **Request Changes** (a comment, and the front of the queue: its next start sends the comment to the same chat) and **Accept** (to Done).
+The owner can: **Ready** / **Not Ready**, reorder the queue, **Run Now** (to the front), **Pause Queue** (what runs goes on), **Stop** (the chat's turn stops, the task goes back to its open column; the next task starts once that turn has really ended), **Continue** (a task that needs them: their words and files, or "Continue", sent to its chat), **Request Changes** (a comment with any files, and the front of the queue: its next start sends the comment and its files to the same chat) and **Accept** (to Done).
 
 A task is never started because a file says so or because the AI asked: `ticket_ready` refuses unless `taskboard.ai.mayQueue` is on (F-ORC-13: the AI's tasks land in the Backlog).
+
+### A task and its chat
+
+Owner, 2026-12-04: "the chats should be tied to the task its self. so if i send a message to the chat then it will automatically get put into in progress or if i delete/archive a task the same will happen to the chat and vice versa. also i should be able to attach files to follow up prompts in the "request changes" menu just like i would with a normal chat."
+
+A task's chats are the ones its runs name: one, unless its chat was deleted before 2026-12-04 and it started again in another. The two go together:
+
+- **A turn in its chat is the task In Progress.** When a turn starts in a task's chat and the queue is not running the task already - the owner wrote in the chat, or another chat sent it a message - the task is a run again: In Progress, followed like any other (Review when the turn finishes, needs you when it waits). It leaves the queue if it was there, and changes that waited for its next start (Request Changes) are sent to that turn with their files. It takes one of `taskboard.queue.parallel`'s places, so no other task starts beside it.
+- **Deleted together.** Deleting a task deletes its chats; deleting a task's chat deletes the task (to the trash, as Delete does). Either one brought back brings the other back: the task's Undo (or anything that puts its file back) restores its chats, and a chat restored (its Undo, or the Chats list's Deleted section) restores the task from the trash. What went together is kept in `state.json`'s `deleted`, the last 200.
+- **Archived together.** Archiving a task (Done's Archive All too) archives its chats; archiving a task's chat archives the task. Unarchiving either one unarchives the other; so does moving an archived task to a column.
+- Neither half goes from under a turn: a running task is neither deleted nor archived (stop it first), and nor is a chat in a turn. A run that needs the owner, whose chat is deleted or archived, ends `gone`.
+
+The board does this with the chat plugin's bindings `chat.delete`, `chat.archive`, `chat.unarchive` and `chat.restore` (`docs/04` "Chats another plugin runs"), and hears its events `turn.start`, `chat.deleted`, `chat.archived` and `chat.restored`. It calls them on the queue's thread, never inside a lock; each side first looks whether the other is already so, so a change made on one side ends there.
+
+**Files in a follow-up.** Request Changes and Continue take files as a chat's composer does: the paper clip, a paste, or a drop on the dialog, each a chip (a picture's thumbnail, else its icon, name and size) with a button that takes it off. On Send they are uploaded into the task's files folder as follow-up files (`attach {..., loose: true}`: kept with the task, not in its Files; a video's stills too) and go with the words. In the chat they are the owner's message's attachments: pictures and a video's stills reach a model that sees images, the rest is named by path. Request Changes keeps them on its comment, which the Activity shows under it, and its next start sends them; Continue sends them at once. Where the AI reads the task (`ticket_read`, a new chat's first message) a comment names its files. Deleting the comment puts them in the trash. The words are a draft until sent (`taskboard.changes:<id>`, `taskboard.continue:<id>`, `docs/15` "Never lose input"); chips are not kept: a closed dialog's files were never uploaded.
 
 ## The scratch pad
 
@@ -185,16 +201,16 @@ Methods, all `ied.taskboard/<name>` with `wsId`:
 | `move {id, column, before?}` | to Ready: queued; out of it: not |
 | `delete {id}` | `{trash: [ids]}`, for `trash.restore` |
 | `comment {id, text}` / `uncomment {id, commentId}` | `{commentId}` |
-| `attach {id or scratch: true, upload, name, mime, blobId, offset, done, frameOf?}` | `{path, bytes, local, fileId?}`; `frameOf` is the video the still is of |
+| `attach {id or scratch: true, upload, name, mime, blobId, offset, done, frameOf?, loose?}` | `{path, bytes, local, fileId?}`; `frameOf` is the video the still is of; `loose`: a follow-up's file, kept with the task but not in its Files (no `fileId`) |
 | `detach {id, fileId}` | `{trash}` |
 | `archive {id, archived}` / `archiveDone` | `{archived}` |
 | `columns {columns}` | the open ones added, deleted, renamed, reordered |
-| `queue {paused}`, `run {id}`, `stop {id}`, `continue {id, text?}`, `changes {id, text}` | the queue |
+| `queue {paused}`, `run {id}`, `stop {id}`, `continue {id, text?, files?}`, `changes {id, text, files?}` | the queue; `files` are the task's loose files, `[{name, path, mime, bytes, frames?}]` |
 | `page {name}` | `{path, made}`: makes a scratch page. Renamed and deleted with `fs.rename` and `fs.delete` |
 
 A file larger than one upload (64 MiB) is sent in parts of 32 MiB: `attach` with the same `upload` name and `done: false` until the last.
 
-Bindings: `taskboard.query` `{wsId, tool, args, by}` (every `ticket_*` tool's answer, for other plugins too). It consumes the chat plugin's `chat.start`, `chat.message`, `chat.stopTurn` and `chat.state` (`docs/04` "Chats another plugin runs"), and in the browser `chat.modelMenu` and `chat.modelLabel`.
+Bindings: `taskboard.query` `{wsId, tool, args, by}` (every `ticket_*` tool's answer, for other plugins too). It consumes the chat plugin's `chat.start`, `chat.message`, `chat.stopTurn`, `chat.state`, `chat.delete`, `chat.archive`, `chat.unarchive` and `chat.restore` (`docs/04` "Chats another plugin runs"), and in the browser `chat.modelMenu` and `chat.modelLabel`; it hears `turn.start`, `turn.end`, `chat.deleted`, `chat.archived` and `chat.restored`.
 
 ## The AI's tools
 

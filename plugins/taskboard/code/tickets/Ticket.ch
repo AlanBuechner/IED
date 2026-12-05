@@ -44,6 +44,8 @@ namespace TaskBoard
 		public Core::String m_Text;
 		public Core::String m_ChatId;   // the chat whose AI wrote it
 		public int64 m_TimeMs;
+		// The owner's files sent with it (Request Changes): the task's loose files, with no ids (docs/36 "A task and its chat").
+		public Core::Array<TicketFile*> m_Files;
 	}
 
 	// One time the AI carried the task out.
@@ -96,7 +98,17 @@ namespace TaskBoard
 		public Core::String Cover() const;
 		// Nothing was put in it: no title, description, checklist, file or link (a draft closed so is deleted).
 		public bool IsBlank() const;
+		// The chats its runs name, each once, the latest first.
+		public Core::Array<Core::String> Chats() const;
+		// Whether a run of it was in chat `chatId`.
+		public bool HasChat(Core::StringView chatId) const;
 	}
+
+	// A follow-up's files ([{name, path, mime, bytes, frames?}], what attach answered for loose files of task `id`): those
+	// in the task's own files folders; throws bad_request for another path.
+	Core::Array<TicketFile*> LooseFiles(const Serialization::DomNode& list, Core::StringView id);
+	// `files` as chat.message takes them: each, and a video's stills as pictures.
+	void WriteMessageFiles(IED::JsonWriter& json, const Core::Array<TicketFile*>& files);
 
 	// The number in "T-12"; 0 when it is not a task's id.
 	int64 TicketNumber(Core::StringView id);
@@ -124,4 +136,5 @@ namespace TaskBoard
 	const int64 c_TitleMostBytes = 300;
 	const int64 c_TextMostBytes = 200000;
 	const int64 c_ListMost = 500;
+	const int64 c_MostFollowUpFiles = 16;   // as many as a chat message takes
 }

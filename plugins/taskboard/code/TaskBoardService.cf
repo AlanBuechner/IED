@@ -292,6 +292,13 @@ namespace TaskBoard
 		if (!read || (at >= 0 && board->m_Tickets[at]->m_Saved == read->m_Saved)) return;
 		if (at >= 0) board->m_Tickets[at] = read;
 		else board->m_Tickets.Push(read);
+		// A task deleted with its chats came back (its Undo, the trash): so do they (docs/36 "A task and its chat").
+		DeletedTogether* together = at < 0 ? board->DeletedWithTask(id) : nullptr;
+		if (together) {
+			board->Forget(together);
+			for (const Core::String& chatId : together->m_Chats) Chore(board, "chat.restore", ChatIdArgs(chatId.View()).View());
+			board->m_StateDirty = true;
+		}
 		board->m_NextId = Math::Max(board->m_NextId, TicketNumber(id) + 1);
 		// Another machine carried it out, or it was put away: this one's queue lets it go.
 		const ColumnKind kind = board->Resting(*read)->m_Kind;
@@ -515,6 +522,7 @@ namespace TaskBoard
 		if (board->RunOf(ticket->m_Id.View())) throw IED::RpcError(IED::ErrorCode::Conflict, (ticket->m_Id + " is being worked on already").View());
 		const bool unarchived = ticket->m_Archived;
 		ticket->m_Archived = false;
+		if (unarchived) TellChats(board, *ticket, "chat.unarchive", Core::StringView(""));
 		if (board->Resting(*ticket)->m_Kind != ColumnKind::Open)
 			for (Ticket* moved : board->Place(ticket, board->FirstOpen()->m_Id.View(), Core::StringView(""))) Changed(board, moved);
 		else if (unarchived) Changed(board, ticket);
@@ -542,6 +550,7 @@ namespace TaskBoard
 			Enqueue(board, ticket, before);
 			return;
 		}
+		if (ticket->m_Archived) TellChats(board, *ticket, "chat.unarchive", Core::StringView(""));
 		ticket->m_Archived = false;
 		const bool queued = board->Dequeue(ticket->m_Id.View());
 		Core::Array<Ticket*> moved = before.IsEmpty() && to->m_Kind == ColumnKind::Done ? board->PlaceFirst(ticket, column) : board->Place(ticket, column, before);
@@ -585,10 +594,13 @@ namespace TaskBoard
 		QueueChanged(board);
 	}
 
-	Core::Array<Core::String> TaskBoardService::Delete(Core::StringView wsId, Core::StringView id) {
+	Core::Array<Core::String> TaskBoardService::Delete(Core::StringView wsId, Core::StringView id) { return Delete(wsId, id, Core::StringView("")); }
+
+	Core::Array<Core::String> TaskBoardService::Delete(Core::StringView wsId, Core::StringView id, Core::StringView chatGone) {
 		IED::Workspace ws = WorkspaceOrThrow(wsId);
 		Threading::LockGuard saving(m_SaveLock);
 		TicketBoard* board = nullptr;
+		Core::Array<Core::String> chats;
 		{
 			IED::HostLock guard(*m_Context);
 			board = BoardOf(wsId);
@@ -596,6 +608,7 @@ namespace TaskBoard
 			if (board->RunOf(id)) throw IED::RpcError(IED::ErrorCode::Conflict, (Core::String(id) + " is being worked on: stop it first").View());
 			ticket->m_Dirty = true;   // its file is there to put in the trash
 			ticket->m_Saved = Core::String();
+			chats = ticket->Chats();
 		}
 		SaveHeld(board);
 		Core::Array<Core::String> trash;
@@ -611,11 +624,182 @@ namespace TaskBoard
 			if (IED::MoveToTrash(wsId, folder.View(), entry, problem)) trash.Push(entry);
 			else m_Context->Log((((Core::String("kept the files of the deleted task ") + id) + ": ") + problem.View()).View());
 		}
-		IED::HostLock guard(*m_Context);
-		for (int64 i = board->m_Tickets.Count() - 1; i >= 0; --i)
-			if (board->m_Tickets[i]->m_Id.View() == id) board->m_Tickets.RemoveAt(i);
-		PublishGone(this, board, id);
+		{
+			IED::HostLock guard(*m_Context);
+			for (int64 i = board->m_Tickets.Count() - 1; i >= 0; --i)
+				if (board->m_Tickets[i]->m_Id.View() == id) board->m_Tickets.RemoveAt(i);
+			PublishGone(this, board, id);
+			// Its chats go with it; either one brought back brings the others (docs/36 "A task and its chat").
+			if (!chats.IsEmpty()) {
+				DeletedTogether* record = new DeletedTogether();
+				record->m_Id = Core::String(id);
+				record->m_Chats = chats;
+				record->m_Trash = trash;
+				board->m_Deleted.Push(record);
+				while (board->m_Deleted.Count() > c_DeletedTogetherKept) board->m_Deleted.RemoveAt(0);
+				for (const Core::String& chatId : chats)
+					if (chatId.View() != chatGone) Chore(board, "chat.delete", ChatIdArgs(chatId.View()).View());
+				QueueChanged(board);
+			}
+		}
+		SaveHeld(board);
 		return trash;
+	}
+
+	// --- A task and its chat (docs/36) -----------------------------------------------------------------------------------
+
+	Core::String ChatIdArgs(Core::StringView chatId) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("chatId", chatId);
+		json.EndObject();
+		return json.ToString();
+	}
+
+	void TaskBoardService::Chore(TicketBoard* board, const char* binding, Core::StringView args) {
+		ChatChore* chore = new ChatChore();
+		chore->m_WsId = board->m_WsId;
+		chore->m_Binding = Core::String(binding);
+		chore->m_Args = Core::String(args);
+		m_Chores.Push(chore);
+		Poke();
+	}
+
+	void TaskBoardService::TellChats(TicketBoard* board, const Ticket& ticket, const char* binding, Core::StringView except) {
+		for (const Core::String& chatId : ticket.Chats())
+			if (chatId.View() != except) Chore(board, binding, ChatIdArgs(chatId.View()).View());
+	}
+
+	void TaskBoardService::TurnStarted(Core::StringView chatId) {
+		TicketBoard* changed = nullptr;
+		{
+			IED::HostLock guard(*m_Context);
+			for (const Core::KeyValue<Core::String, TicketBoard*>& each : m_Boards) {
+				TicketBoard* board = each.value;
+				Ticket* ticket = board->OfChat(chatId);
+				// The queue's own start, or none of this board's.
+				if (!ticket || board->RunOf(ticket->m_Id.View())) continue;
+				// The owner wrote in it, or another chat did: the task is worked on again, and changes that waited for its next
+				// start reach this turn.
+				const int64 at = board->QueueIndex(ticket->m_Id.View());
+				if (at >= 0 && !board->m_Queue[at]->m_Text.IsEmpty()) Chore(board, "chat.message", ChangesArgs(*ticket, *board->m_Queue[at], chatId).View());
+				board->Dequeue(ticket->m_Id.View());
+				if (ticket->m_Archived) {
+					ticket->m_Archived = false;
+					Changed(board, ticket);
+				}
+				ActiveRun* run = new ActiveRun();
+				run->m_Id = ticket->m_Id;
+				run->m_ChatId = Core::String(chatId);
+				run->m_StartedMs = NowMs();
+				run->m_State = Core::String("running");
+				board->m_Runs.Push(run);
+				QueueChanged(board);
+				changed = board;
+				break;
+			}
+		}
+		if (changed) Save(changed);
+	}
+
+	void TaskBoardService::ChatSetAside(Core::StringView wsId, Core::StringView chatId, bool archived) {
+		TicketBoard* board = nullptr;
+		{
+			IED::HostLock guard(*m_Context);
+			TicketBoard** found = m_Boards.Find(Core::String(wsId));
+			if (!found) return;
+			board = *found;
+			Ticket* ticket = board->OfChat(chatId);
+			if (!ticket) return;
+			// Only a run that waited for the owner has a chat that can be set aside: a chat in a turn cannot.
+			ActiveRun* run = board->RunOf(ticket->m_Id.View());
+			if (run) EndRun(board, run, "gone", Core::StringView(""), Core::StringView(""));
+			if (board->Dequeue(ticket->m_Id.View())) QueueChanged(board);
+			if (!archived) {
+				ChatChore* chore = new ChatChore();
+				chore->m_WsId = board->m_WsId;
+				chore->m_Delete = ticket->m_Id;
+				chore->m_ChatId = Core::String(chatId);
+				m_Chores.Push(chore);
+				Poke();
+			}
+			else if (!ticket->m_Archived) {
+				ticket->m_Archived = true;
+				Changed(board, ticket);
+				TellChats(board, *ticket, "chat.archive", chatId);
+			}
+		}
+		Save(board);
+	}
+
+	void TaskBoardService::ChatBack(Core::StringView wsId, Core::StringView chatId) {
+		TicketBoard* board = nullptr;
+		{
+			IED::HostLock guard(*m_Context);
+			TicketBoard** found = m_Boards.Find(Core::String(wsId));
+			if (!found) return;
+			board = *found;
+			Ticket* ticket = board->OfChat(chatId);
+			if (ticket) {
+				if (!ticket->m_Archived) return;
+				ticket->m_Archived = false;
+				Changed(board, ticket);
+				TellChats(board, *ticket, "chat.unarchive", chatId);
+				ShowQueue(board);
+			}
+			else {
+				DeletedTogether* record = board->DeletedWithChat(chatId);
+				if (!record) return;
+				// Taken off first: the task's file coming back then asks for no chat.
+				board->Forget(record);
+				ChatChore* chore = new ChatChore();
+				chore->m_WsId = board->m_WsId;
+				chore->m_Restore = record;
+				chore->m_ChatId = Core::String(chatId);
+				m_Chores.Push(chore);
+				QueueChanged(board);
+			}
+		}
+		Save(board);
+	}
+
+	// A refusal that only says the chat is so already, or gone for good.
+	static bool AlreadySo(Core::StringView error) {
+		return error.StartsWith(Core::StringView("no chat")) || error.StartsWith(Core::StringView("no archived chat")) || error.StartsWith(Core::StringView("no deleted chat"));
+	}
+
+	void TaskBoardService::DoChores() {
+		Core::Array<ChatChore*> chores;
+		{
+			IED::HostLock guard(*m_Context);
+			chores = m_Chores;
+			m_Chores.Clear();
+		}
+		for (ChatChore* chore : chores) {
+			if (!chore->m_Binding.IsEmpty()) {
+				IED::Result result = IED::CallBinding(chore->m_Binding.View(), chore->m_Args.View());
+				if (!result.Ok() && !AlreadySo(result.m_Error.View())) m_Context->Log((((chore->m_Binding + " ") + chore->m_Args.View()) + ": " + result.m_Error.View()).View());
+			}
+			else if (!chore->m_Delete.IsEmpty()) {
+				try {
+					Delete(chore->m_WsId.View(), chore->m_Delete.View(), chore->m_ChatId.View());
+				}
+				catch (IED::RpcError& error) {
+					m_Context->Log((((chore->m_Delete + " was not deleted with its chat ") + chore->m_ChatId.View()) + ": " + error.m_Message.View()).View());
+				}
+			}
+			else if (chore->m_Restore) {
+				for (const Core::String& entry : chore->m_Restore->m_Trash) {
+					Core::String problem;
+					if (!IED::RestoreFromTrash(chore->m_WsId.View(), entry.View(), problem)) m_Context->Log((((chore->m_Restore->m_Id + " did not come back with its chat: ") + problem.View())).View());
+				}
+				for (const Core::String& chatId : chore->m_Restore->m_Chats) {
+					if (chatId == chore->m_ChatId) continue;
+					IED::Result result = IED::CallBinding(Core::StringView("chat.restore"), ChatIdArgs(chatId.View()).View());
+					if (!result.Ok() && !AlreadySo(result.m_Error.View())) m_Context->Log((Core::String("chat.restore ") + chatId.View() + ": " + result.m_Error.View()).View());
+				}
+			}
+		}
 	}
 
 	Core::String WholeAnswer(TicketBoard* board, const Ticket& ticket) {

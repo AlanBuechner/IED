@@ -139,6 +139,16 @@ namespace Ai
 		// Asks a running task to stop: a command is killed, a project's task cancelled, an agent's turn stopped.
 		public void StopBackground(BackgroundTask* task);
 
+		// Deleted chats (docs/04 "Deleting a chat", DeletedChats.cf): chat.delete moves a chat among them, chat.restore
+		// brings it back, chat.purge removes it for good, and so does the keeper ai.chats.keepDeletedDays after. Archived
+		// chats (docs/04 "Archiving a chat"): chat.archive sets a chat aside as deleting does, kept until chat.unarchive
+		// brings it back or chat.delete moves it among the deleted; the keeper never purges them. Inside the host lock; the
+		// bindings of the same names (PluginChats.cf) call them too.
+		public Core::String DeleteMethod(const IED::Request& request);
+		public Core::String RestoreMethod(const IED::Request& request);
+		public Core::String ArchiveMethod(const IED::Request& request);
+		public Core::String UnarchiveMethod(const IED::Request& request);
+
 		public IED::PluginContext* m_Context;
 		public ClaudeAccount* m_Claude;                              // the plan's usage (docs/04 "Usage")
 		public Prompts m_Prompts;
@@ -185,15 +195,7 @@ namespace Ai
 		// A Claude Code session that holds one of the `dropped` turns is stopped and forgotten: the next turn starts a new one.
 		private void LeaveDroppedClaude(Chat* chat, const Core::Array<Core::String>& dropped);
 
-		// Deleted chats (docs/04 "Deleting a chat", DeletedChats.cf): chat.delete moves a chat among them, chat.restore
-		// brings it back, chat.purge removes it for good, and so does the keeper ai.chats.keepDeletedDays after.
-		private Core::String DeleteMethod(const IED::Request& request);
-		private Core::String RestoreMethod(const IED::Request& request);
 		private Core::String PurgeMethod(const IED::Request& request);
-		// Archived chats (docs/04 "Archiving a chat"): chat.archive sets a chat aside as deleting does, kept until
-		// chat.unarchive brings it back or chat.delete moves it among the deleted; the keeper never purges them.
-		private Core::String ArchiveMethod(const IED::Request& request);
-		private Core::String UnarchiveMethod(const IED::Request& request);
 		private DeletedChat* SetAside(Chat* chat, func<bool(const FS::Path&, Core::StringView, int64, Core::String&)> move);
 		private Core::String BringBack(DeletedChat* gone, func<bool(const FS::Path&, Core::StringView, Core::String&)> moveBack);
 		private Core::String PublishDeleted(DeletedChat* gone);

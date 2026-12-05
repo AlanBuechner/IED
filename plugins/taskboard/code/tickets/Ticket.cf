@@ -63,6 +63,70 @@ namespace TaskBoard
 		return m_Title.View().Trimmed().IsEmpty() && m_Description.View().Trimmed().IsEmpty() && m_Checklist.IsEmpty() && m_Files.IsEmpty() && m_Links.IsEmpty();
 	}
 
+	Core::Array<Core::String> Ticket::Chats() const {
+		Core::Array<Core::String> chats;
+		for (int64 i = m_Runs.Count() - 1; i >= 0; --i) {
+			const Core::String& chatId = m_Runs[i]->m_ChatId;
+			bool known = chatId.IsEmpty();
+			for (const Core::String& each : chats)
+				if (each == chatId) known = true;
+			if (!known) chats.Push(chatId);
+		}
+		return chats;
+	}
+
+	bool Ticket::HasChat(Core::StringView chatId) const {
+		for (TicketRun* run : m_Runs)
+			if (run->m_ChatId.View() == chatId) return true;
+		return false;
+	}
+
+	// A path in task `id`'s files folders (committed or this machine's), or throws bad_request.
+	static Core::String OwnPath(Core::StringView path, Core::StringView id) {
+		Core::String committed = (Core::String(".ied/tasks/files/") + id) + "/";
+		Core::String local = (Core::String(".ied/local/taskboard/files/") + id) + "/";
+		const bool inside = path.StartsWith(committed.View()) || path.StartsWith(local.View());
+		if (!inside || IED::NormalizePath(path).View() != path) throw IED::RpcError(IED::ErrorCode::BadRequest, (((Core::String("not a file of ") + id) + ": ") + path).View());
+		return Core::String(path);
+	}
+
+	Core::Array<TicketFile*> LooseFiles(const Serialization::DomNode& list, Core::StringView id) {
+		Core::Array<TicketFile*> files;
+		if (list.Count() > c_MostFollowUpFiles) throw IED::RpcError(IED::ErrorCode::BadRequest, "at most 16 files go with a message");
+		for (int64 i = 0; i < list.Count(); ++i) {
+			Serialization::DomNode each = list.At(i);
+			TicketFile* file = new TicketFile();
+			file->m_Path = OwnPath(each.Member("path").AsView(), id);
+			file->m_Name = Core::String(each.Member("name").AsView());
+			if (file->m_Name.IsEmpty()) file->m_Name = Core::String(FS::Path(file->m_Path.View()).FileName());
+			file->m_Mime = Core::String(each.Member("mime").AsView());
+			if (file->m_Mime.IsEmpty()) file->m_Mime = Core::String("application/octet-stream");
+			file->m_Bytes = each.Member("bytes").AsInt();
+			Serialization::DomNode frames = each.Member("frames");
+			for (int64 f = 0; f < frames.Count() && f < 16; ++f) file->m_Frames.Push(OwnPath(frames.At(f).AsView(), id));
+			files.Push(file);
+		}
+		return files;
+	}
+
+	void WriteMessageFiles(IED::JsonWriter& json, const Core::Array<TicketFile*>& files) {
+		json.BeginArray();
+		for (TicketFile* file : files) {
+			json.BeginObject();
+			json.Field("path", file->m_Path.View());
+			json.Field("name", file->m_Name.View());
+			json.Field("mime", file->m_Mime.View());
+			json.EndObject();
+			for (const Core::String& frame : file->m_Frames) {
+				json.BeginObject();
+				json.Field("path", frame.View());
+				json.Field("mime", "image/jpeg");
+				json.EndObject();
+			}
+		}
+		json.EndArray();
+	}
+
 	Core::String Ticket::Cover() const {
 		for (TicketFile* file : m_Files) {
 			if (file->IsImage()) return file->m_Path;
@@ -87,9 +151,10 @@ namespace TaskBoard
 		json.EndObject();
 	}
 
+	// A comment's files have no ids.
 	static void WriteFileEntry(IED::JsonWriter& json, const TicketFile& file) {
 		json.BeginObject();
-		json.Field("id", file.m_Id.View());
+		if (!file.m_Id.IsEmpty()) json.Field("id", file.m_Id.View());
 		json.Field("name", file.m_Name.View());
 		json.Field("path", file.m_Path.View());
 		json.Field("mime", file.m_Mime.View());
@@ -115,6 +180,12 @@ namespace TaskBoard
 		json.Field("by", comment.m_By.View());
 		json.Field("text", comment.m_Text.View());
 		if (!comment.m_ChatId.IsEmpty()) json.Field("chatId", comment.m_ChatId.View());
+		if (!comment.m_Files.IsEmpty()) {
+			json.Key(Core::StringView("files"));
+			json.BeginArray();
+			for (TicketFile* file : comment.m_Files) WriteFileEntry(json, *file);
+			json.EndArray();
+		}
 		json.IntField("timeMs", comment.m_TimeMs);
 		json.EndObject();
 	}
@@ -295,6 +366,21 @@ namespace TaskBoard
 		return values;
 	}
 
+	static Core::Array<TicketFile*> ReadFileList(const Serialization::DomNode& list) {
+		Core::Array<TicketFile*> files;
+		for (int64 i = 0; i < list.Count(); ++i) {
+			TicketFile* file = new TicketFile();
+			file->m_Id = Text(list.At(i), "id");
+			file->m_Name = Text(list.At(i), "name");
+			file->m_Path = Text(list.At(i), "path");
+			file->m_Mime = Text(list.At(i), "mime");
+			file->m_Bytes = list.At(i).Member("bytes").AsInt();
+			file->m_Frames = Strings(list.At(i).Member("frames"));
+			files.Push(file);
+		}
+		return files;
+	}
+
 	bool ReadTicket(Core::StringView text, Ticket& ticket, Core::String& problem) {
 		Serialization::DomDoc doc;
 		Serialization::ReadResult parsed = Serialization::ReadJson(text, doc);
@@ -331,17 +417,7 @@ namespace TaskBoard
 			item->m_Done = list.At(i).Member("done").AsBool();
 			ticket.m_Checklist.Push(item);
 		}
-		list = root.Member("files");
-		for (int64 i = 0; i < list.Count(); ++i) {
-			TicketFile* file = new TicketFile();
-			file->m_Id = Text(list.At(i), "id");
-			file->m_Name = Text(list.At(i), "name");
-			file->m_Path = Text(list.At(i), "path");
-			file->m_Mime = Text(list.At(i), "mime");
-			file->m_Bytes = list.At(i).Member("bytes").AsInt();
-			file->m_Frames = Strings(list.At(i).Member("frames"));
-			ticket.m_Files.Push(file);
-		}
+		ticket.m_Files = ReadFileList(root.Member("files"));
 		list = root.Member("links");
 		for (int64 i = 0; i < list.Count(); ++i) {
 			if (!IsLinkKind(list.At(i).Member("kind").AsView())) continue;
@@ -358,6 +434,7 @@ namespace TaskBoard
 			comment->m_By = list.At(i).Member("by").AsView() == "ai" ? Core::String("ai") : Core::String("owner");
 			comment->m_Text = Text(list.At(i), "text");
 			comment->m_ChatId = Text(list.At(i), "chatId");
+			comment->m_Files = ReadFileList(list.At(i).Member("files"));
 			comment->m_TimeMs = list.At(i).Member("timeMs").AsInt();
 			ticket.m_Comments.Push(comment);
 		}

@@ -237,6 +237,12 @@ class TicketBoardTests
 		TtTicket(board, "T-2", "todo");
 		TtTicket(board, "T-3", "todo");
 		TtQueue(board, "T-2")->m_Text = Core::String("Make it blue");
+		board.m_Queue[0]->m_CommentId = Core::String("c3");
+		TaskBoard::DeletedTogether* together = new TaskBoard::DeletedTogether();
+		together->m_Id = Core::String("T-7");
+		together->m_Chats.Push(Core::String("c9"));
+		together->m_Trash.Push(Core::String("1-2-3"));
+		board.m_Deleted.Push(together);
 		TaskBoard::ActiveRun* run = new TaskBoard::ActiveRun();
 		run->m_Id = Core::String("T-1");
 		run->m_ChatId = Core::String("c5");
@@ -250,7 +256,64 @@ class TicketBoardTests
 		TaskBoard::ReadState(TaskBoard::WriteState(board).View(), again);
 		assert_true(again.m_Runs.Count() == 1 && again.m_Runs[0]->m_ChatId == "c5", "a run goes on with its chat");
 		assert_true(again.m_Queue.Count() == 2 && again.m_Queue[0]->m_Id == "T-3", "one whose chat was not made yet is first in the queue again");
-		assert_true(again.m_Queue[1]->m_Text == "Make it blue", "the changes asked for are kept");
+		assert_true(again.m_Queue[1]->m_Text == "Make it blue" && again.m_Queue[1]->m_CommentId == "c3", "the changes asked for are kept, with their comment");
+		TaskBoard::DeletedTogether* read = again.DeletedWithChat(Core::StringView("c9"));
+		assert_true(read && read->m_Id == "T-7" && read->m_Trash.Count() == 1 && again.DeletedWithTask(Core::StringView("T-7")) == read, "what was deleted together");
+		assert_true(again.Forget(read) && !again.DeletedWithChat(Core::StringView("c9")), "is forgotten once it is back");
+	}
+
+	[test("a_task_and_its_chat")]
+	public static void Chats() {
+		TaskBoard::TicketBoard board;
+		TaskBoard::DefaultColumns(board.m_Columns);
+		TaskBoard::Ticket* ticket = TtTicket(board, "T-5", "todo");
+		const char*[3] chats = { "c1", "c2", "c1" };
+		for (int32 i = 0; i < 3; ++i) {
+			TaskBoard::TicketRun* ran = new TaskBoard::TicketRun();
+			ran->m_ChatId = Core::String(chats[i]);
+			ticket->m_Runs.Push(ran);
+		}
+		Core::Array<Core::String> its = ticket->Chats();
+		assert_true(its.Count() == 2 && its[0] == "c1" && its[1] == "c2", "its chats, each once, the latest first");
+		assert_true(board.OfChat(Core::StringView("c2")) == ticket && !board.OfChat(Core::StringView("c4")), "the task of a chat");
+		ticket->m_Draft = true;
+		assert_true(!board.OfChat(Core::StringView("c1")), "a draft has none");
+	}
+
+	[test("a_follow_ups_files")]
+	public static void FollowUpFiles() {
+		Serialization::DomDoc doc;
+		Serialization::DomNode list = Serialization::ReadJson(Core::StringView("[{\"name\":\"shot.png\",\"path\":\".ied/tasks/files/T-5/shot.png\",\"mime\":\"image/png\",\"bytes\":12},{\"path\":\".ied/local/taskboard/files/T-5/a.mp4\",\"mime\":\"video/mp4\",\"frames\":[\".ied/tasks/files/T-5/a-1.jpg\"]}]"), doc).root;
+		Core::Array<TaskBoard::TicketFile*> files = TaskBoard::LooseFiles(list, Core::StringView("T-5"));
+		assert_true(files.Count() == 2 && files[1]->m_Name == "a.mp4" && files[1]->m_Frames.Count() == 1, "the task's own files");
+		bool refused = false;
+		try {
+			Serialization::DomDoc other;
+			TaskBoard::LooseFiles(Serialization::ReadJson(Core::StringView("[{\"path\":\".ied/tasks/files/T-5/../T-6/x.png\"}]"), other).root, Core::StringView("T-5"));
+		}
+		catch (IED::RpcError& error) {
+			refused = true;
+		}
+		assert_true(refused, "never another's");
+		TaskBoard::TicketBoard board;
+		TaskBoard::DefaultColumns(board.m_Columns);
+		TaskBoard::Ticket* ticket = TtTicket(board, "T-5", "review");
+		TaskBoard::Comment* comment = new TaskBoard::Comment();
+		comment->m_Id = Core::String("c1");
+		comment->m_Text = Core::String("Darker");
+		comment->m_By = Core::String("owner");
+		comment->m_Files = files;
+		ticket->m_Comments.Push(comment);
+		TaskBoard::Ticket again;
+		Core::String problem;
+		assert_true(TaskBoard::ReadTicket(TaskBoard::WriteTicket(*ticket).View(), again, problem), problem.CStr());
+		assert_true(again.m_Comments[0]->m_Files.Count() == 2 && again.m_Comments[0]->m_Files[0]->m_Path == ".ied/tasks/files/T-5/shot.png", "a comment keeps its files");
+		TaskBoard::QueueEntry entry;
+		entry.m_Text = Core::String("Darker");
+		entry.m_CommentId = Core::String("c1");
+		Core::String args = TaskBoard::ChangesArgs(*ticket, entry, Core::StringView("c8"));
+		assert_true(args.View().IndexOf(Core::StringView("\"path\":\".ied/tasks/files/T-5/a-1.jpg\",\"mime\":\"image/jpeg\""), 0) >= 0, "the changes take its files and a video's stills");
+		assert_true(TaskBoard::TicketText(board, *ticket).View().IndexOf(Core::StringView("  - .ied/tasks/files/T-5/shot.png (image/png"), 0) >= 0, "the AI reads which");
 	}
 }
 

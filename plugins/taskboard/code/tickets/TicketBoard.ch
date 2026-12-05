@@ -35,8 +35,19 @@ namespace TaskBoard
 		public Core::String m_Id;       // the task
 		public Core::String m_ChatId;   // a task sent back with changes: its chat goes on, with `text`
 		public Core::String m_Text;
+		public Core::String m_CommentId;   // the comment the changes are kept as: its files go with them
 		public bool m_Now;              // Run Now: it starts though the queue is paused, and waits for no other task
 	}
+
+	// A task deleted with its chats (docs/36 "A task and its chat"): either one brought back brings the others.
+	class DeletedTogether
+	{
+		public Core::String m_Id;                     // the task
+		public Core::Array<Core::String> m_Chats;
+		public Core::Array<Core::String> m_Trash;     // the task's trash entries
+	}
+
+	const int64 c_DeletedTogetherKept = 200;
 
 	// A task being run.
 	class ActiveRun
@@ -69,6 +80,7 @@ namespace TaskBoard
 		public Core::Array<QueueEntry*> m_Queue;
 		public Core::Array<ActiveRun*> m_Runs;
 		public Core::Array<EndingChat*> m_Ending;   // each takes a place until its turn has ended
+		public Core::Array<DeletedTogether*> m_Deleted;   // the latest last, at most c_DeletedTogetherKept
 		public bool m_Paused;
 		public Core::String m_Problem;  // why the queue cannot go on ("no model fast in ai.models")
 		public Core::Array<Core::String> m_Pages;
@@ -109,6 +121,13 @@ namespace TaskBoard
 		public int64 Taken(bool pastProblems) const;
 		// The chat was told to stop: the next task waits until its turn has ended, so that two never work at once.
 		public void Ending(Core::StringView chatId, int64 nowMs);
+		// The task on the board (no draft) a run of which was in chat `chatId`; null for none.
+		public Ticket* OfChat(Core::StringView chatId) const;
+		// What was deleted with chat `chatId`, or with task `id`; null for none.
+		public DeletedTogether* DeletedWithChat(Core::StringView chatId) const;
+		public DeletedTogether* DeletedWithTask(Core::StringView id) const;
+		// Takes the record off; whether it was there.
+		public bool Forget(DeletedTogether* record);
 	}
 
 	void DefaultColumns(Core::Array<Column*>& columns);

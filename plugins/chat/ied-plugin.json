@@ -63,6 +63,30 @@
 					"description": "Stops a chat's running turn, as its Stop button does: {chatId} -> {state}."
 				},
 				{
+					"name": "chat.delete",
+					"version": "1.0.0",
+					"kind": "function",
+					"description": "Deletes a chat as chat.delete does (an archived one too): {chatId} -> {chatId, deleted}; a chat in a turn is refused. What it belongs to goes with it (docs/36 \"A task and its chat\")."
+				},
+				{
+					"name": "chat.archive",
+					"version": "1.0.0",
+					"kind": "function",
+					"description": "Archives a chat as chat.archive does: {chatId} -> {chatId, archived}; a chat in a turn is refused."
+				},
+				{
+					"name": "chat.unarchive",
+					"version": "1.0.0",
+					"kind": "function",
+					"description": "Brings an archived chat back as chat.unarchive does: {chatId} -> its summary."
+				},
+				{
+					"name": "chat.restore",
+					"version": "1.0.0",
+					"kind": "function",
+					"description": "Brings a deleted chat back as chat.restore does: {chatId} -> its summary."
+				},
+				{
 					"name": "chat.modelMenu",
 					"version": "1",
 					"kind": "function",

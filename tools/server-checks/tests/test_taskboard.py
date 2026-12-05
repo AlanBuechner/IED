@@ -411,3 +411,116 @@ class TaskQueueTests(TaskBoardCase):
 		done = await self.in_column(first, "review")
 		self.assertEqual(("Finished after the restart", run["chatId"]), (done["runs"][0]["summary"], done["runs"][0]["chatId"]))
 		await self.in_column(second, "review")
+
+
+class TaskChatTests(TaskBoardCase):
+	"""A task and its chat go together (docs/36 "A task and its chat")."""
+
+	async def reviewed(self, title, summary="Done it"):
+		"""A task the AI ran and finished: its id and its chat's."""
+		task = await self.task(title)
+		self.model.queue(finish(summary))
+		await self.call("move", id=task, column="ready")
+		done = await self.in_column(task, "review")
+		return task, done["runs"][0]["chatId"]
+
+	async def chats(self):
+		return await self.client.request("chat.list", {"wsId": "w1"})
+
+	async def chat_is(self, chat_id, where):
+		"""Waits until the chat is in the list's `where` (chats, archived, deleted)."""
+		async def check():
+			return [c for c in (await self.chats())[where] if c["chatId"] == chat_id]
+		await self.until("chat %s %s" % (chat_id, where), check, WAIT)
+
+	async def archived(self, task_id, archived):
+		async def check():
+			return (await self.read(task_id))["task"]["archived"] == archived
+		await self.until("%s archived %s" % (task_id, archived), check, WAIT)
+
+	def loose(self, task_id, name, data, mime):
+		"""A follow-up's file, uploaded as the dialog does: {name, path, mime, bytes}."""
+		return self.client.request("ied.taskboard/attach", {"wsId": "w1", "id": task_id, "upload": "up-" + name.replace(".", "-"), "name": name, "mime": mime, "blobId": self.upload(data, mime), "offset": 0, "done": True, "loose": True}, timeout=WAIT)
+
+	async def test_a_message_in_its_chat_puts_the_task_in_progress(self):
+		task, chat_id = await self.reviewed("Blue button", "It is blue")
+		self.model.queue(stalled(finish("It is navy", "f2"), 2))
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "Make it darker"})
+		run = await self.run_state(task, "running")
+		self.assertEqual((chat_id, "active"), (run["chatId"], await self.column(task)))
+		done = await self.in_column(task, "review")
+		self.assertEqual([(chat_id, "It is blue"), (chat_id, "It is navy")], [(r["chatId"], r["summary"]) for r in done["runs"]])
+
+	async def test_changes_waiting_for_the_queue_go_with_the_owners_turn(self):
+		task, chat_id = await self.reviewed("Red button")
+		await self.call("queue", paused=True)
+		shot = await self.loose(task, "shot.png", b"\x89PNG\r\n\x1a\n", "image/png")
+		self.assertEqual(".ied/tasks/files/%s/shot.png" % task, shot["path"])
+		self.assertNotIn("fileId", shot, "a follow-up's file is in no list of the task")
+		files = [{"name": "shot.png", "path": shot["path"], "mime": "image/png", "bytes": 8}]
+		await self.call("changes", id=task, text="Darker, please", files=files)
+		read = (await self.read(task))["task"]
+		self.assertEqual(([], [shot["path"]]), (read["files"], [f["path"] for f in read["comments"][0]["files"]]), "the comment keeps its files")
+		self.assertEqual([task], [e["id"] for e in (await self.snapshot())["queue"]["order"]])
+		self.model.queue(stalled(text_step("Looking"), 1), finish("Darker now", "f2"))
+		await self.client.request("chat.send", {"chatId": chat_id, "text": "And keep the border"})
+		await self.run_state(task, "running")
+		self.assertEqual([], (await self.snapshot())["queue"]["order"], "it left the queue")
+		await self.in_column(task, "review")
+		# The owner's turn was running when the changes were sent, so they join it as the owner's own message would.
+		turns = (await self.client.request("chat.history", {"chatId": chat_id}))["turns"]
+		told = [s for t in turns for s in t.get("segments", []) if s["type"] == "message" and "Darker, please" in s["text"]]
+		self.assertTrue(told, "the changes reached the owner's turn: %r" % turns)
+		self.assertTrue(any("Darker, please" in str(m["content"]) for m in self.model.requests()[-1]["body"]["messages"] if m["role"] == "user"), "the AI read them")
+		self.assertEqual([shot["path"]], [a["path"] for a in told[0].get("attachments", [])], "with their files")
+		refused = await self.client.request_frame("ied.taskboard/changes", {"wsId": "w1", "id": task, "text": "x", "files": [{"path": ".ied/tasks/files/T-9/x.png"}]})
+		self.assertEqual("bad_request", refused["error"]["code"], "never another task's file")
+
+	async def test_request_changes_sends_its_files_to_the_same_chat(self):
+		task, chat_id = await self.reviewed("Green button")
+		shot = await self.loose(task, "look.png", b"\x89PNG\r\n\x1a\n", "image/png")
+		notes = await self.loose(task, "notes.txt", b"rounder corners", "text/plain")
+		self.model.queue(finish("Greener", "f2"))
+		await self.call("changes", id=task, text="Greener", files=[{"name": "look.png", "path": shot["path"], "mime": "image/png", "bytes": 8}, {"name": "notes.txt", "path": notes["path"], "mime": "text/plain", "bytes": 15}])
+		done = await self.in_column(task, "review")
+		self.assertEqual([chat_id, chat_id], [r["chatId"] for r in done["runs"]])
+		last = (await self.client.request("chat.history", {"chatId": chat_id}))["turns"][-1]["user"]
+		self.assertEqual([shot["path"], notes["path"]], [a["path"] for a in last["attachments"]])
+		comment = done["comments"][0]
+		await self.call("uncomment", commentId=comment["id"], id=task)
+		self.assertFalse(os.path.exists(self.file(shot["path"])), "a deleted comment's files go to the trash")
+
+	async def test_archived_together_both_ways(self):
+		task, chat_id = await self.reviewed("Archive me")
+		await self.call("archive", id=task, archived=True)
+		await self.chat_is(chat_id, "archived")
+		await self.call("archive", id=task, archived=False)
+		await self.chat_is(chat_id, "chats")
+		await self.client.request("chat.archive", {"chatId": chat_id})
+		await self.archived(task, True)
+		await self.client.request("chat.unarchive", {"chatId": chat_id})
+		await self.archived(task, False)
+		await self.call("move", id=task, column="done")
+		self.assertEqual(1, (await self.call("archiveDone"))["archived"])
+		await self.chat_is(chat_id, "archived")
+		await self.call("move", id=task, column="todo")
+		await self.chat_is(chat_id, "chats")
+
+	async def test_deleted_together_and_back_together_both_ways(self):
+		task, chat_id = await self.reviewed("Delete me")
+		trash = (await self.call("delete", id=task))["trash"]
+		await self.chat_is(chat_id, "deleted")
+		for entry in trash:
+			await self.client.request("trash.restore", {"wsId": "w1", "id": entry})
+		await self.chat_is(chat_id, "chats")
+		await self.client.wait_for(TOPIC, lambda f: f.get("kind") == "task" and f["data"]["id"] == task, timeout=WAIT)
+		await self.client.request("chat.delete", {"chatId": chat_id})
+		await self.client.wait_for(TOPIC, lambda f: f.get("kind") == "task.gone" and f["data"]["id"] == task, timeout=WAIT)
+		self.assertFalse(os.path.exists(self.file(".ied/tasks/%s.json" % task)))
+		await self.client.request("chat.restore", {"chatId": chat_id})
+
+		async def back():
+			return os.path.exists(self.file(".ied/tasks/%s.json" % task))
+		await self.until("the task is back with its chat", back, WAIT)
+		self.assertEqual("review", await self.column(task))
+		await self.chat_is(chat_id, "chats")

@@ -1,11 +1,10 @@
 // actions.js - what can be done with a task from anywhere it is shown (docs/36 "In the UI"): the views' cards and rows, the
 // Tasks tool window's rows and the task's own page share one menu and one set of calls.
 
-import { h } from "/ui-kit/dom.js";
 import { MenuHost } from "/ui-kit/menu.js";
 import { confirmDialog } from "/ui-kit/dialog.js";
-import { forgetDraft, keepDraft } from "/ui-kit/drafts.js";
 import { columnOfKind, modeOf, MODES, PRIORITIES, progressOf, queueIndex, runOf, sentence, shownColumn } from "./model.js";
+import { dropFollowUpFiles, followUpDialog, pathsOf, sendFollowUpFiles } from "./followup.js";
 
 const PHONE = "(max-width: 719px)";
 const TASK_SHARE = 0.45;
@@ -13,42 +12,6 @@ const menus = new MenuHost();
 const modelNames = new Map();
 
 export const isPhone = () => window.matchMedia(PHONE).matches;
-
-// A question answered with a text of several lines: the text, trimmed, or null. Ctrl+Enter answers. With `draft` (a
-// key, /ui-kit/drafts.js) what is typed is kept, a cancelled or lost dialog asked again having it back, until the
-// caller has used the answer and calls forgetDraft(draft).
-export function textDialog({ title, message = "", value = "", placeholder = "", confirm = "OK", optional = false, draft = "" }) {
-	return new Promise((resolve) => {
-		const previous = document.activeElement;
-		const finish = (answer) => {
-			veil.remove();
-			if (previous && previous.isConnected) previous.focus({ preventScroll: true });
-			resolve(answer);
-		};
-		const field = h("textarea.input-field.tk-dialog-text", { placeholder, "aria-label": title, rows: "5" });
-		field.value = value;
-		if (draft) keepDraft(field, draft, { restored: (text) => field.setSelectionRange(text.length, text.length) });
-		const answer = () => {
-			const text = field.value.trim();
-			if (text || optional) finish(text);
-			else field.focus();
-		};
-		const box = h("div.popup.dialog" + (isPhone() ? ".sheet" : ""), {
-			role: "dialog", "aria-modal": "true", "aria-label": title,
-			on: { keydown: (event) => {
-				event.stopPropagation();
-				if (event.key === "Escape") finish(null);
-				else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) answer();
-				else return;
-				event.preventDefault();
-			} },
-		}, h("div.dialog-title", null, title), message ? h("div.dialog-message", null, message) : null, field,
-		h("div.dialog-buttons", null, h("button.btn.primary", { on: { click: answer } }, confirm), h("button.btn", { on: { click: () => finish(null) } }, "Cancel")));
-		const veil = h("div.dialog-veil", { on: { mousedown: (event) => event.target === veil && finish(null) } }, box);
-		document.body.append(veil);
-		field.focus();
-	});
-}
 
 export class TaskActions {
 	constructor(ied, store) {
@@ -127,23 +90,26 @@ export class TaskActions {
 		return this.store.attempt("run", { id });
 	}
 
-	// What is typed in these dialogs is kept until the server has it (docs/15 "Never lose input").
-	async goOn(id, ask) {
-		const draft = "taskboard.continue:" + id;
-		const text = ask ? await textDialog({ title: "Continue " + id, message: "Sent to its chat. Leave it empty to just go on.", placeholder: "What the AI should know or do", confirm: "Continue", optional: true, draft }) : "";
-		if (text === null) return null;
-		const done = await this.store.attempt("continue", { id, text });
-		if (done && ask) forgetDraft(draft);
-		return done;
+	// What is typed in these dialogs is kept until it is sent (docs/15 "Never lose input"); the files are not.
+	goOn(id, ask) {
+		if (!ask) return this.store.attempt("continue", { id, text: "" });
+		return followUpDialog({ title: "Continue " + id, message: "Sent to its chat, with any files. Leave it empty to just go on.", placeholder: "What the AI should know or do", confirm: "Continue", optional: true, sheet: isPhone(),
+			draft: "taskboard.continue:" + id,
+			send: (text, files, note) => this.followUp("continue", id, text, files, note) });
 	}
 
-	async changes(id) {
-		const draft = "taskboard.changes:" + id;
-		const text = await textDialog({ title: "Request changes to " + id, message: "The task goes to the front of the queue, and the same chat gets this.", placeholder: "What should be different", confirm: "Send Back", draft });
-		if (!text) return null;
-		const done = await this.store.attempt("changes", { id, text });
-		if (done) forgetDraft(draft);
-		return done;
+	changes(id) {
+		return followUpDialog({ title: "Request changes to " + id, message: "The task goes to the front of the queue, and the same chat gets this with any files.", placeholder: "What should be different", confirm: "Send Back", sheet: isPhone(), draft: "taskboard.changes:" + id,
+			send: (text, files, note) => this.followUp("changes", id, text, files, note) });
+	}
+
+	// Request Changes' or Continue's words and files: the files uploaded, then `method`; its answer, or null (the dialog
+	// stays open; a failure is said, and the files sent go to the trash).
+	async followUp(method, id, text, files, note) {
+		const sent = files.length ? await sendFollowUpFiles(this.store, id, files, note) : [];
+		const answer = await this.store.attempt(method, sent.length ? { id, text, files: sent } : { id, text });
+		if (!answer && sent.length) await dropFollowUpFiles(this.store, pathsOf(sent));
+		return answer;
 	}
 
 	archive(id, archived) {
@@ -171,7 +137,9 @@ export class TaskActions {
 		const deleted = await this.store.attempt("delete", { id });
 		if (!deleted) return;
 		if (this.ied.tabs.state().open.includes("task:" + id)) this.ied.tabs.close("task:" + id);
-		this.ied.toast("Deleted " + id + (task ? " '" + task.title + "'" : "") + ".", { action: { label: "Undo", run: () => this.restore(deleted.trash, id) } });
+		// Its chat goes with it, and comes back with it (docs/36 "A task and its chat").
+		const chat = task && task.lastRun ? " and its chat" : "";
+		this.ied.toast("Deleted " + id + (task ? " '" + task.title + "'" : "") + chat + ".", { action: { label: "Undo", run: () => this.restore(deleted.trash, id) } });
 	}
 
 	async restore(trash, what) {

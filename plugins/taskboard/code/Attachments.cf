@@ -1,6 +1,7 @@
-// A task's files and the scratch pad's pictures (docs/36 "Files"): an upload comes in parts - each a blob of the server's,
-// a video is larger than one - gathered in .ied/local/taskboard/uploads, and the whole moves into .ied/tasks/files/<task>,
-// or stays on this machine when it is larger than taskboard.attachments.committedMaxMB.
+// A task's files, a follow-up's (loose: in the task's folder, on no list of it) and the scratch pad's pictures (docs/36
+// "Files"): an upload comes in parts - each a blob of the server's, a video is larger than one - gathered in
+// .ied/local/taskboard/uploads, and the whole moves into .ied/tasks/files/<task>, or stays on this machine when it is
+// larger than taskboard.attachments.committedMaxMB.
 
 include "TaskBoardService.ch"
 include "api/Blobs.ch"
@@ -109,7 +110,9 @@ namespace TaskBoard
 		json.Field("path", path.View());
 		json.IntField("bytes", total);
 		json.BoolField("local", total > most);
-		if (scratch) {
+		// A follow-up's file (Request Changes, Continue) is kept with the task, in no list of it: its comment or the message
+		// names it (docs/36 "A task and its chat").
+		if (scratch || params.Bool("loose", false)) {
 			json.EndObject();
 			return json.ToString();
 		}

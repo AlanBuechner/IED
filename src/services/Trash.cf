@@ -154,17 +154,18 @@ namespace Ied
 		return json.ToString();
 	}
 
-	Core::String Trash::RestoreMethod(Call& call, const Params& params) {
-		Core::String id = params.Str("id");
-		TrashEntry* entry = Read(id.View());
-		if (!entry) throw RpcError(ErrorCode::NotFound, (Core::String("no trash entry ") + id.View()).View());
+	Core::String Trash::RestoreMethod(Call& call, const Params& params) { return Restore(params.Str("id").View(), nullptr); }
+
+	Core::String Trash::Restore(Core::StringView id, Workspace* only) {
+		TrashEntry* entry = IsTrashId(id) ? Read(id) : nullptr;
+		if (!entry || (only && entry->m_Root.View() != only->m_Root.View())) throw RpcError(ErrorCode::NotFound, (Core::String("no trash entry ") + id).View());
 		FS::Path target = FS::Path(entry->m_Root.View()) / entry->m_Path.View();
 		if (FS::FileExists(target.CStr()) || FS::IsDirectory(target.CStr())) throw RpcError(ErrorCode::Conflict, (Core::String("something is at ") + entry->m_Path.View() + " now").View());
 		FS::MakeDirectories(target.Parent().CStr());
 		const bool folder = entry->m_Kind.View() == "folder";
-		FS::Path content = Folder() / id.View() / "content" / target.FileName();
+		FS::Path content = Folder() / id / "content" / target.FileName();
 		if (!MoveTree(content, target, folder)) throw RpcError(ErrorCode::Unavailable, "it could not be moved back");
-		FS::RemoveAll((Folder() / id.View()).CStr());
+		FS::RemoveAll((Folder() / id).CStr());
 		Workspace* ws = m_Server->m_Workspaces->ForRoot(FS::Path(entry->m_Root.View()));
 		JsonWriter json;
 		json.BeginObject();

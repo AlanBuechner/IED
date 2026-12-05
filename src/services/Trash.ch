@@ -31,6 +31,9 @@ namespace Ied
 		// Moves `path` of `ws` (a folder when `folder`) into the trash; its entry's id. Throws unavailable when it
 		// cannot be moved, leaving it where it was.
 		public Core::String MoveIn(Workspace* ws, Core::StringView path, bool folder);
+		// Puts entry `id` back where it was: trash.restore's answer, {wsId?, path}. With `only`, an entry of that
+		// workspace alone. Throws not_found, conflict (something is there now) or unavailable.
+		public Core::String Restore(Core::StringView id, Workspace* only);
 
 	private:
 		private FS::Path Folder() const;

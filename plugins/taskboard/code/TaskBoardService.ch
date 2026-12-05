@@ -17,6 +17,19 @@ namespace TaskBoard
 	const char* c_LocalFolder = ".ied/local/taskboard/";
 	const char* c_FirstPage = "Scratch Pad";
 
+	// What goes with a task's chat (docs/36 "A task and its chat"), done on the queue's thread out of every lock: a chat
+	// binding called (`m_Binding` with `m_Args`), a task deleted as its chat `m_ChatId` was (`m_Delete`), or one brought
+	// back from the trash with its other chats as `m_ChatId` came back (`m_Restore`).
+	class ChatChore
+	{
+		public Core::String m_WsId;
+		public Core::String m_Binding;
+		public Core::String m_Args;
+		public Core::String m_Delete;
+		public DeletedTogether* m_Restore;
+		public Core::String m_ChatId;
+	}
+
 	class TaskBoardService
 	{
 		[operator("create")] public void Init(IED::PluginContext* context) { m_Context = context; }
@@ -61,8 +74,24 @@ namespace TaskBoard
 
 		// Writes what changed. Outside every lock, as what follows.
 		public void Save(TicketBoard* board);
-		// Moves the task, its files and its place in the queue to the trash: the trash entries, for an Undo.
+		// Moves the task, its files and its place in the queue to the trash: the trash entries, for an Undo. Its chats are
+		// deleted with it, but `chatGone`, which is already.
 		public Core::Array<Core::String> Delete(Core::StringView wsId, Core::StringView id);
+		public Core::Array<Core::String> Delete(Core::StringView wsId, Core::StringView id, Core::StringView chatGone);
+
+		// A task and its chat go together (docs/36 "A task and its chat"). A turn started in chat `chatId`: its task, when
+		// the queue does not run it, runs again. On the plugin's thread, as the two that follow.
+		public void TurnStarted(Core::StringView chatId);
+		// Chat `chatId` of workspace `wsId` was archived, or deleted: so is its task.
+		public void ChatSetAside(Core::StringView wsId, Core::StringView chatId, bool archived);
+		// It came back (restored or unarchived): so does its task.
+		public void ChatBack(Core::StringView wsId, Core::StringView chatId);
+		// Each chat of `ticket` but `except` gets `binding` ({chatId}) once out of every lock. Inside the host lock.
+		public void TellChats(TicketBoard* board, const Ticket& ticket, const char* binding, Core::StringView except);
+		// `binding` with `args` once out of every lock. Inside the host lock.
+		public void Chore(TicketBoard* board, const char* binding, Core::StringView args);
+		// Does what was put off. On the queue's thread.
+		public void DoChores();
 		// Attachments.cf. One part of an upload; with `done` the file is whole: kept, and said in the answer.
 		public Core::String Attach(const IED::Params& params);
 		public Core::Array<Core::String> Detach(Core::StringView wsId, Core::StringView id, Core::StringView fileId);
@@ -77,6 +106,7 @@ namespace TaskBoard
 		public Core::HashMap<Core::String, TicketBoard*> m_Boards;   // by workspace
 		public Threading::Mutex m_SaveLock;
 		public Threading::ConditionVariable m_Wake;
+		public Core::Array<ChatChore*> m_Chores;   // under the host lock
 		public bool m_Poked;
 		public bool m_Stopping;
 
@@ -104,4 +134,8 @@ namespace TaskBoard
 	void ProvideQuery(TaskBoardService* service);
 	// The queue's thread (queue/TaskQueue.cf).
 	void RunQueue(TaskBoardService* service);
+	// {chatId}, as a chat binding takes it.
+	Core::String ChatIdArgs(Core::StringView chatId);
+	// chat.message's arguments for the changes `entry` holds for `ticket`: its words and its comment's files.
+	Core::String ChangesArgs(const Ticket& ticket, const QueueEntry& entry, Core::StringView chatId);
 }

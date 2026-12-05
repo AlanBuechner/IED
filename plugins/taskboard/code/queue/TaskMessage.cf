@@ -91,23 +91,27 @@ namespace TaskBoard
 		out.Append("\n");
 	}
 
+	// "- <path> (<mime>, <size>)", and a video's stills, after `indent`.
+	static void FileLine(Core::StringBuilder& out, const TicketFile& file, const char* indent) {
+		out.Append(indent);
+		out.Append("- ");
+		out.Append(file.m_Path.View());
+		out.Append(" (");
+		out.Append(file.m_Mime.View());
+		out.Append(", ");
+		Size(out, file.m_Bytes);
+		out.Append(")");
+		if (!file.m_Frames.IsEmpty()) {
+			out.Append(" - stills of it, in order: ");
+			JoinInto(out, file.m_Frames);
+		}
+		out.Append("\n");
+	}
+
 	static void FileLines(Core::StringBuilder& out, const Ticket& ticket) {
 		if (ticket.m_Files.IsEmpty()) return;
 		out.Append("\n## Files\n");
-		for (TicketFile* file : ticket.m_Files) {
-			out.Append("- ");
-			out.Append(file->m_Path.View());
-			out.Append(" (");
-			out.Append(file->m_Mime.View());
-			out.Append(", ");
-			Size(out, file->m_Bytes);
-			out.Append(")");
-			if (!file->m_Frames.IsEmpty()) {
-				out.Append(" - stills of it, in order: ");
-				JoinInto(out, file->m_Frames);
-			}
-			out.Append("\n");
-		}
+		for (TicketFile* file : ticket.m_Files) FileLine(out, *file, "");
 	}
 
 	Core::String TicketText(const TicketBoard& board, const Ticket& ticket) {
@@ -151,6 +155,8 @@ namespace TaskBoard
 				out.Append(": ");
 				out.Append(comment->m_Text.View());
 				out.Append("\n");
+				if (!comment->m_Files.IsEmpty()) out.Append("  its files:\n");
+				for (TicketFile* file : comment->m_Files) FileLine(out, *file, "  ");
 			}
 		}
 		if (!ticket.m_Runs.IsEmpty()) {

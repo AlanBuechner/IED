@@ -721,11 +721,23 @@ export class TaskView {
 				comment.chatId ? h("button.btn.flat", { on: { click: () => this.actions.openChat(comment.chatId) } }, "Chat") : null,
 				h("span.grow"),
 				h("button.ib", { title: "Delete the comment", "aria-label": "Delete the comment", on: { click: () => this.uncomment(comment) } }, icon("trash"))),
-			this.written(comment.text));
+			this.written(comment.text),
+			comment.files && comment.files.length ? h("div.tk-comment-files", null, comment.files.map((file) => this.commentFileEl(file))) : null);
+	}
+
+	// A file sent with a comment (Request Changes): a picture shows, anything else opens.
+	commentFileEl(file) {
+		const url = fileUrl(this.ctx.wsId, file.path);
+		const look = fileLook(file);
+		const title = file.name + " (" + sizeText(file.bytes) + ")" + (file.frames && file.frames.length ? ", " + file.frames.length + " stills for the AI" : "");
+		if (look === "image") return h("button.tk-comment-file.image", { title: "Show larger: " + title, on: { click: () => showImage({ src: url, title: file.name }) } }, h("img", { src: url, alt: file.name, loading: "lazy" }), h("span.ellip", null, file.name));
+		return h("button.tk-comment-file", { title: "Open " + title, on: { click: () => this.ied.files.open(file.path, { preview: false }) } },
+			this.ied.icons.file(file.name) || icon(look === "video" ? "device-camera-video" : "file"), h("span.ellip", null, file.name), h("span.muted", null, sizeText(file.bytes)));
 	}
 
 	async uncomment(comment) {
-		if (await confirmDialog({ title: "Delete the comment", message: "It cannot be brought back.", confirm: "Delete", danger: true })) await this.store.attempt("uncomment", { id: this.id, commentId: comment.id });
+		const files = comment.files && comment.files.length ? " Its files go to IED's trash." : "";
+		if (await confirmDialog({ title: "Delete the comment", message: "It cannot be brought back." + files, confirm: "Delete", danger: true })) await this.store.attempt("uncomment", { id: this.id, commentId: comment.id });
 	}
 
 	runEl(run) {

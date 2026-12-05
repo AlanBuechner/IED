@@ -128,12 +128,32 @@ namespace TaskBoard
 		return IdAnswer("commentId", service->AddComment(board, Named(service, board, params), params.Str("text").View(), Core::StringView("owner"), Core::StringView(""))->m_Id.View());
 	}
 
-	static Core::String UncommentMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
-		Ticket* ticket = Named(service, board, params);
-		Core::String id = params.Str("commentId");
-		for (int64 i = ticket->m_Comments.Count() - 1; i >= 0; --i)
-			if (ticket->m_Comments[i]->m_Id == id) ticket->m_Comments.RemoveAt(i);
-		service->Changed(board, ticket);
+	// The comment taken off; the files sent with it go to the trash.
+	static Core::String UncommentMethod(TaskBoardService* service, const IED::Params& params) {
+		Core::String wsId = params.Str("wsId");
+		Core::Array<Core::String> paths;
+		TicketBoard* board = nullptr;
+		{
+			IED::HostLock guard(*service->m_Context);
+			board = service->BoardOf(wsId.View());
+			Ticket* ticket = Named(service, board, params);
+			Core::String id = params.Str("commentId");
+			for (int64 i = ticket->m_Comments.Count() - 1; i >= 0; --i) {
+				Comment* comment = ticket->m_Comments[i];
+				if (comment->m_Id != id) continue;
+				for (TicketFile* file : comment->m_Files) {
+					paths.Push(file->m_Path);
+					for (const Core::String& frame : file->m_Frames) paths.Push(frame);
+				}
+				ticket->m_Comments.RemoveAt(i);
+			}
+			service->Changed(board, ticket);
+		}
+		service->Save(board);
+		for (const Core::String& path : paths) {
+			Core::String problem;
+			if (!IED::MoveToTrash(wsId.View(), path.View(), problem)) service->m_Context->Log((((Core::String("cannot delete ") + path.View()) + ": ") + problem.View()).View());
+		}
 		return Done();
 	}
 
@@ -142,6 +162,7 @@ namespace TaskBoard
 		NotDraft(*ticket, "archiving");
 		const bool archived = params.Bool("archived", true);
 		if (archived && board->RunOf(ticket->m_Id.View())) throw IED::RpcError(IED::ErrorCode::Conflict, (ticket->m_Id + " is being worked on: stop it first").View());
+		if (ticket->m_Archived != archived) service->TellChats(board, *ticket, archived ? "chat.archive" : "chat.unarchive", Core::StringView(""));
 		ticket->m_Archived = archived;
 		service->Changed(board, ticket);
 		if (archived && board->Dequeue(ticket->m_Id.View())) service->QueueChanged(board);
@@ -154,6 +175,7 @@ namespace TaskBoard
 			if (board->RunOf(ticket->m_Id.View()) || board->QueueIndex(ticket->m_Id.View()) >= 0) continue;
 			ticket->m_Archived = true;
 			service->Changed(board, ticket);
+			service->TellChats(board, *ticket, "chat.archive", Core::StringView(""));
 			count += 1;
 		}
 		IED::JsonWriter json;
@@ -200,16 +222,20 @@ namespace TaskBoard
 	// The last chat that worked on the task; "" for none.
 	static Core::String LastChat(const Ticket& ticket) { return ticket.m_Runs.IsEmpty() ? Core::String() : ticket.m_Runs.Back()->m_ChatId; }
 
-	// Changes asked for in Review: kept as a comment, and the task is first in the queue again, for the same chat.
+	// Changes asked for in Review: kept as a comment with the files sent with them, and the task is first in the queue
+	// again, for the same chat.
 	static Core::String ChangesMethod(TaskBoardService* service, TicketBoard* board, const IED::Params& params) {
 		Ticket* ticket = Named(service, board, params);
 		if (board->RunOf(ticket->m_Id.View())) throw IED::RpcError(IED::ErrorCode::Conflict, (ticket->m_Id + " is being worked on: write in its chat").View());
+		Core::Array<TicketFile*> files = LooseFiles(params.Field("files"), ticket->m_Id.View());
 		Core::String text = params.Str("text");
-		service->AddComment(board, ticket, text.View(), Core::StringView("owner"), Core::StringView(""));
+		Comment* comment = service->AddComment(board, ticket, text.View(), Core::StringView("owner"), Core::StringView(""));
+		comment->m_Files = files;
 		service->Enqueue(board, ticket, Front(board).View());
 		QueueEntry* entry = board->m_Queue[board->QueueIndex(ticket->m_Id.View())];
 		entry->m_ChatId = LastChat(*ticket);
 		entry->m_Text = Core::String(text.View().Trimmed());
+		entry->m_CommentId = comment->m_Id;
 		service->QueueChanged(board);
 		return Done();
 	}
@@ -219,6 +245,19 @@ namespace TaskBoard
 		json.BeginObject();
 		json.Field("chatId", chatId);
 		if (!text.IsEmpty()) json.Field("text", text);
+		json.EndObject();
+		return json.ToString();
+	}
+
+	static Core::String ChatArgs(Core::StringView chatId, Core::StringView text, const Core::Array<TicketFile*>& files) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("chatId", chatId);
+		json.Field("text", text);
+		if (!files.IsEmpty()) {
+			json.Key(Core::StringView("files"));
+			WriteMessageFiles(json, files);
+		}
 		json.EndObject();
 		return json.ToString();
 	}
@@ -245,11 +284,12 @@ namespace TaskBoard
 		return Done();
 	}
 
-	// A task that needs the owner goes on: their words, or "Continue.", in its chat.
+	// A task that needs the owner goes on: their words and files, or "Continue.", in its chat.
 	static Core::String ContinueMethod(TaskBoardService* service, const IED::Params& params) {
 		Core::String id = params.Str("id");
 		Core::String text = Core::String(params.Str("text", Core::StringView("")).View().Trimmed());
 		if (text.IsEmpty()) text = Core::String("Continue.");
+		Core::Array<TicketFile*> files = LooseFiles(params.Field("files"), id.View());
 		Core::String chatId;
 		{
 			IED::HostLock guard(*service->m_Context);
@@ -257,7 +297,7 @@ namespace TaskBoard
 			if (!run || run->m_ChatId.IsEmpty()) throw IED::RpcError(IED::ErrorCode::Conflict, (id + " is not being worked on").View());
 			chatId = run->m_ChatId;
 		}
-		IED::Result sent = IED::CallBinding(Core::StringView("chat.message"), ChatArgs(chatId.View(), text.View()).View());
+		IED::Result sent = IED::CallBinding(Core::StringView("chat.message"), ChatArgs(chatId.View(), text.View(), files).View());
 		if (!sent.Ok()) throw IED::RpcError(IED::ErrorCode::Unavailable, sent.m_Error.View());
 		IED::HostLock guard(*service->m_Context);
 		TicketBoard* board = service->BoardOf(params.Str("wsId").View());
@@ -285,7 +325,7 @@ namespace TaskBoard
 		Change(service, "check", CheckMethod);
 		Change(service, "move", MoveMethod);
 		Change(service, "comment", CommentMethod);
-		Change(service, "uncomment", UncommentMethod);
+		Method(service, "uncomment", [service](const IED::Request& request) -> Core::String { return UncommentMethod(service, request.m_Params); });
 		Change(service, "archive", ArchiveMethod);
 		Change(service, "archiveDone", ArchiveDoneMethod);
 		Change(service, "columns", ColumnsMethod);

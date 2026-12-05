@@ -171,9 +171,23 @@ namespace TaskBoard
 	class Start
 	{
 		public Core::String m_Id;
-		public Core::String m_ChatId;    // its chat goes on; "" for a new one
-		public Core::String m_Message;   // chat.message's, for that
-		public Core::String m_Args;      // chat.start's
+		public Core::String m_ChatId;        // its chat goes on; "" for a new one
+		public Core::String m_MessageArgs;   // chat.message's, for that
+		public Core::String m_Args;          // chat.start's
+	}
+
+	Core::String ChangesArgs(const Ticket& ticket, const QueueEntry& entry, Core::StringView chatId) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("chatId", chatId);
+		json.Field("text", ChangesMessage(ticket, entry.m_Text.View()).View());
+		for (Comment* comment : ticket.m_Comments) {
+			if (comment->m_Id != entry.m_CommentId || comment->m_Files.IsEmpty()) continue;
+			json.Key(Core::StringView("files"));
+			WriteMessageFiles(json, comment->m_Files);
+		}
+		json.EndObject();
+		return json.ToString();
 	}
 
 	// chat.start's arguments for `ticket`.
@@ -248,27 +262,19 @@ namespace TaskBoard
 		Start* start = new Start();
 		start->m_Id = ticket->m_Id;
 		start->m_ChatId = entry->m_ChatId;
-		if (!entry->m_ChatId.IsEmpty()) start->m_Message = ChangesMessage(*ticket, entry->m_Text.View());
+		if (!entry->m_ChatId.IsEmpty()) start->m_MessageArgs = ChangesArgs(*ticket, *entry, entry->m_ChatId.View());
 		start->m_Args = StartArgs(*board, *ticket);
 		service->QueueChanged(board);
 		return start;
-	}
-
-	static Core::String MessageArgs(const Start& start) {
-		IED::JsonWriter json;
-		json.BeginObject();
-		json.Field("chatId", start.m_ChatId.View());
-		json.Field("text", start.m_Message.View());
-		json.EndObject();
-		return json.ToString();
 	}
 
 	static void Begin(TaskBoardService* service, TicketBoard* board, const Start& start) {
 		Core::String chatId;
 		Core::String problem;
 		if (!start.m_ChatId.IsEmpty()) {
-			// Its chat may have been deleted since: the task starts in a new one then, with the changes among its comments.
-			IED::Result sent = IED::CallBinding(Core::StringView("chat.message"), MessageArgs(start).View());
+			// Its chat may be gone (deleted before a task and its chat went together): the task starts in a new one then, with
+			// the changes among its comments.
+			IED::Result sent = IED::CallBinding(Core::StringView("chat.message"), start.m_MessageArgs.View());
 			if (sent.Ok()) chatId = start.m_ChatId;
 		}
 		if (chatId.IsEmpty()) {
@@ -331,6 +337,8 @@ namespace TaskBoard
 				for (const Core::KeyValue<Core::String, TicketBoard*>& entry : service->m_Boards)
 					if (!entry.value->m_Queue.IsEmpty() || !entry.value->m_Runs.IsEmpty()) boards.Push(entry.value);
 			}
+			// What goes with a task's chat first: a task deleted with its chat takes no place in the queue.
+			service->DoChores();
 			for (TicketBoard* board : boards) Step(service, board);
 		}
 	}

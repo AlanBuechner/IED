@@ -4,6 +4,9 @@ include "TaskBoardService.ch"
 
 namespace TaskBoard
 {
+	// "w1" of "chats:w1".
+	static Core::StringView WsOfChats(Core::StringView topic) { return topic.Substring(6, topic.ByteLength() - 6); }
+
 	void Activate(IED::PluginContext& context)
 	{
 		TaskBoardService* service = new TaskBoardService(&context);
@@ -15,6 +18,21 @@ namespace TaskBoard
 		context.Listen(Core::StringView("turn.end"), [service](const IED::Event& event) {
 			IED::HostLock guard(*service->m_Context);
 			service->Poke();
+		});
+		// A task and its chat go together (docs/36 "A task and its chat"): a turn in it, on chat:<chatId>; the chat deleted,
+		// archived or brought back, on chats:<wsId>.
+		context.Listen(Core::StringView("turn.start"), [service](const IED::Event& event) {
+			Core::StringView topic = event.m_Topic.View();
+			if (topic.StartsWith(Core::StringView("chat:"))) service->TurnStarted(topic.Substring(5, topic.ByteLength() - 5));
+		});
+		context.Listen(Core::StringView("chat.deleted"), [service](const IED::Event& event) {
+			if (event.m_Topic.View().StartsWith(Core::StringView("chats:"))) service->ChatSetAside(WsOfChats(event.m_Topic.View()), event.m_Data.Member("chatId").AsView(), false);
+		});
+		context.Listen(Core::StringView("chat.archived"), [service](const IED::Event& event) {
+			if (event.m_Topic.View().StartsWith(Core::StringView("chats:"))) service->ChatSetAside(WsOfChats(event.m_Topic.View()), event.m_Data.Member("chatId").AsView(), true);
+		});
+		context.Listen(Core::StringView("chat.restored"), [service](const IED::Event& event) {
+			if (event.m_Topic.View().StartsWith(Core::StringView("chats:"))) service->ChatBack(WsOfChats(event.m_Topic.View()), event.m_Data.Member("chatId").AsView());
 		});
 		context.OnDeactivate([service]() { service->Stop(); });
 		service->Start();

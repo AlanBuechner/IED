@@ -100,6 +100,25 @@ namespace IED
 		}
 	}
 
+	bool RestoreFromTrash(Core::StringView wsId, Core::StringView trashId, Core::String& problem) {
+		Ied::CodeInstance* instance = Caller(problem);
+		if (!instance) return false;
+		Ied::Server* server = instance->m_Runtime->m_Server;
+		Ied::ApiLock guard(server);
+		Workspace named;
+		named.m_Id = Core::String(wsId);
+		Ied::Workspace* found = Permitted(instance, named, "fs.write", problem);
+		if (!found) return false;
+		try {
+			server->m_Trash->Restore(trashId, found);
+			return true;
+		}
+		catch (Ied::RpcError& error) {
+			problem = error.m_Message;
+			return false;
+		}
+	}
+
 	bool RelativeTo(Core::StringView root, Core::StringView path, Core::String& relative) { return Ied::RelativeTo(root, path, relative); }
 
 	Core::Array<Core::String> DefaultExcludes() { return Ied::DefaultSearchExcludes(); }

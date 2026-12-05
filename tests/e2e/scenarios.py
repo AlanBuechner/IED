@@ -4441,18 +4441,50 @@ def task_queue(run):
 	run.target.queue_model(model_script(finish_call("The greeting is warmer now.", "f2"), {"finish": "tool_calls"}))
 	page.click(".tk-task-head .btn:has-text('Request Changes')")
 	page.fill(".tk-dialog-text", "Make it warmer.")
+	# Files go with the changes as with a chat's message: chips until sent, one taken off again.
+	page.set_input_files(".tk-followup input[type=file]", [
+		{"name": "warm.png", "mimeType": "image/png", "buffer": base64.b64decode(page.evaluate(TASK_PICTURE))},
+		{"name": "notes.txt", "mimeType": "text/plain", "buffer": b"Warmer, like a friend.\n"}])
+	page.wait_for_function("document.querySelectorAll('.tk-followup-file').length === 2")
+	page.wait_for_selector(".tk-followup-file:has-text('warm.png') img")
+	run.shot("changes-with-files")
+	page.click(".tk-followup-file:has-text('notes.txt') .ib")
+	page.wait_for_function("document.querySelectorAll('.tk-followup-file').length === 1")
 	page.click(".dialog .btn.primary")
+	page.wait_for_selector(".tk-followup", state="detached", timeout=30000)
 	page.wait_for_function("document.querySelectorAll('.tk-entry.run').length === 2", timeout=30000)
 	page.wait_for_selector(".tk-task-head .btn.primary:has-text('Accept')")
+	page.wait_for_selector(".tk-comment-files .tk-comment-file:has-text('warm.png') img")
 	run.shot("sent-back")
+	whole = tasks_call(run, "read", id=first)["task"]
+	sent = [f["name"] for f in whole["comments"][0].get("files", [])] if whole.get("comments") else []
+	check(sent == ["warm.png"], "the changes keep the file sent with them: %r" % whole.get("comments"))
+	check(not whole.get("files"), "a follow-up's file is not one of the task's: %r" % whole.get("files"))
 	page.click(".tk-task-head .btn.primary:has-text('Accept')")
 	page.wait_for_selector(".tk-task-head .tk-stage:has-text('Done')")
 	whole = tasks_call(run, "read", id=first)["task"]
 	check(whole["runs"][0]["chatId"] == whole["runs"][1]["chatId"], "the changes were asked of the same chat")
+	chat = ".view[data-ref='chat:%s']" % whole["runs"][0]["chatId"]
 	page.click(".tk-entry.run .btn:has-text('Chat') >> nth=0")
-	page.wait_for_selector(".view[data-ref='chat:%s'] .chat-turn" % whole["runs"][0]["chatId"])
-	run.wait_text(".view[data-ref='chat:%s']" % whole["runs"][0]["chatId"], "Make it warmer.")
+	page.wait_for_selector(chat + " .chat-turn")
+	run.wait_text(chat, "Make it warmer.")
+	page.wait_for_selector(chat + " .chat-chip.image:has-text('warm.png')")
 	run.shot("chat")
+
+	# A message in the task's chat works on the task again: In Progress, then Review when the AI says it is done.
+	run.target.queue_model({"description": "e2e", "stopClass": "none", "harness": "-", "responses": [{"chunkDelayMs": 100, "steps": [{"role": "assistant"}, {"text": "Warmer still. ", "chunk": 6}, {"stall": 80}, finish_call("Warmer still.", "f3"), {"finish": "tool_calls"}, {"usage": True}, {"done": True}]}]})
+	page.fill(chat + " .chat-input", "A little warmer still, please.")
+	page.press(chat + " .chat-input", "Enter")
+	wait_column(run, "In Progress", ["Write the greeting"])
+	wait_review(run, {"Write the greeting", "Write the goodbye"})
+	whole = tasks_call(run, "read", id=first)["task"]
+	check(len(whole["runs"]) == 3 and whole["runs"][2]["chatId"] == whole["runs"][0]["chatId"], "the owner's turn is the task's third run, in its chat: %r" % whole["runs"])
+	page.evaluate("void ied_shell.commands.run('ied.taskboard.show')")
+	page.wait_for_selector(".tk-board .tk-column")
+	show_column(run, "Review")
+	run.shot("back-in-review")
+	task_menu(run, "Write the greeting", "Accept")
+	wait_review(run, {"Write the goodbye"})
 
 	# New Task About This... (a draft that links the file) > Create and Mark Ready; Stop puts it back where it was.
 	page.evaluate("void ied_shell.commands.run('ied.taskboard.newAbout', { path: 'README.md', kind: 'file' })")
