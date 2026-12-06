@@ -322,18 +322,6 @@ namespace Ai
 		return ToolResult(out.View(), preview.View());
 	}
 
-	static ToolOutcome SymbolsRun(const ToolInvocation& call) {
-		CodeQuery query = CodeQuery(call.m_Ws);
-		Core::String path = query.ExistingFileOf(call.m_Args.Member("path").AsView());
-		Core::StringView text = call.m_Args.Member("query").AsView();
-		const FS::Path folderOnDisk = FolderOnDisk(call.m_Ws, path.View());
-		const bool folder = !folderOnDisk.IsEmpty();
-		if (folder && text.IsEmpty()) return FolderOutlineRun(query, folderOnDisk, path.View(), call.m_Args.Member("depth").IsValid() ? call.m_Args.Member("depth").AsInt() : 2);
-		if (!path.IsEmpty() && !folder) return OutlineRun(query, path.View(), call.m_Args.Member("depth").IsValid() ? call.m_Args.Member("depth").AsInt() : 100);
-		if (text.IsEmpty()) return ToolError(Core::StringView("code_symbols: give path (a file's outline) or query (symbols named like it across the workspace)"));
-		return SearchRun(query, text, call.m_Args.Member("kind").AsView(), folder ? path.View() : Core::StringView(""));
-	}
-
 	// --- code_read_symbol ----------------------------------------------------------------------------------------------------
 
 	// The line of the brace that closes the first one opened at or after `line`, for a symbol whose server gave only its
@@ -413,8 +401,9 @@ namespace Ai
 
 	static const int64 c_NameLinesShown = 8;
 
-	// For a file no language server serves (a shader): where `symbol` (its last name part) appears in it, so the next read
-	// is one fs_read; empty when it was not asked by path and symbol, or appears nowhere.
+	// For a file no language server serves (a shader, a config or data file, a script in a language with no server here):
+	// where `symbol` (its last name part) appears in it, so the next read is one fs_read at that line; empty when it was not
+	// asked by path and symbol.
 	static Core::String NameLinesInFile(const ToolInvocation& call) {
 		Core::StringView path = call.m_Args.Member("path").AsView();
 		Core::StringView symbol = call.m_Args.Member("symbol").AsView();
@@ -440,11 +429,48 @@ namespace Ai
 			line += 1;
 			start = i + 1;
 		}
-		if (found == 0) return Core::String();
+		if (found == 0)
+			return (((Core::String("; '") + name) + "' is nowhere in it: search_text another word of it, or fs_read the file"));
 		return (((Core::String("; '") + name) + "' is on its line ") + lines.View()) + ": fs_read it there (offset a few lines before)";
 	}
 
+	// code_symbols over one file no language server serves: the tool knows the file and a name to look for, so the same
+	// lines are the answer rather than a bare failure (the same help code_read_symbol already gives).
+	static ToolOutcome SymbolsRun(const ToolInvocation& call) {
+		CodeQuery query = CodeQuery(call.m_Ws);
+		Core::String path = query.ExistingFileOf(call.m_Args.Member("path").AsView());
+		Core::StringView text = call.m_Args.Member("query").AsView();
+		const FS::Path folderOnDisk = FolderOnDisk(call.m_Ws, path.View());
+		const bool folder = !folderOnDisk.IsEmpty();
+		try {
+			if (folder && text.IsEmpty()) return FolderOutlineRun(query, folderOnDisk, path.View(), call.m_Args.Member("depth").IsValid() ? call.m_Args.Member("depth").AsInt() : 2);
+			if (!path.IsEmpty() && !folder) return OutlineRun(query, path.View(), call.m_Args.Member("depth").IsValid() ? call.m_Args.Member("depth").AsInt() : 100);
+		} catch (IED::RpcError& error) {
+			if (!error.m_Message.View().Contains(Core::StringView("no language server serves"))) throw error;
+			if (path.IsEmpty() || folder) throw error;
+			const Core::String where = NameLinesInFile(call);
+			if (where.IsEmpty()) throw error;
+			return ToolError(((Core::String("code_symbols: ") + error.m_Message.View()) + where.View()).View());
+		}
+		if (text.IsEmpty()) return ToolError(Core::StringView("code_symbols: give path (a file's outline) or query (symbols named like it across the workspace)"));
+		return SearchRun(query, text, call.m_Args.Member("kind").AsView(), folder ? path.View() : Core::StringView(""));
+	}
+
 	static const int64 c_ReadSymbolNamesMost = 3;   // a plain name of this many qualified ones shows them all
+	static const int32 c_OutlineTries = 4;          // a server still reading a file gives no outline at first: asked again...
+	static const int64 c_OutlineRetryNs = 750000000;   // ...this far apart
+
+	// The symbol holding `line` of `path`; a server that gives no outline of the file yet (just opened, or re-reading it after
+	// edits) is asked again a few times, and `noOutline` says when it never gave one.
+	static CodeSymbol* EnclosingOnceRead(CodeQuery& query, Core::StringView path, int64 line, bool& noOutline) {
+		for (int32 attempt = 0; attempt < c_OutlineTries; attempt += 1) {
+			if (attempt > 0) Threading::Thread::Sleep(c_OutlineRetryNs);
+			CodeSymbol* enclosing = query.Enclosing(path, line);
+			noOutline = query.Outline(path).IsEmpty();
+			if (enclosing || !noOutline) return enclosing;
+		}
+		return nullptr;
+	}
 
 	// The qualified names among `symbols` one of whose places has a body.
 	static Core::HashSet<Core::String> NamesWithBodies(CodeQuery& query, const Core::Array<CodeSymbol*>& symbols) {
@@ -459,7 +485,11 @@ namespace Ai
 		CodeTarget target = TargetsOf(query, call.m_Args, c_ReadSymbolNamesMost);
 		Core::Array<CodeSymbol*> candidates = target.m_Symbols;
 		if (candidates.IsEmpty()) {
-			CodeSymbol* enclosing = query.Enclosing(target.m_At.m_Path.View(), target.m_At.m_StartLine);
+			bool noOutline = false;
+			CodeSymbol* enclosing = EnclosingOnceRead(query, target.m_At.m_Path.View(), target.m_At.m_StartLine, noOutline);
+			if (!enclosing && noOutline)
+				return ToolError((Core::String("code_read_symbol: the language server gives no outline of ") + target.m_Label.View()
+					+ " yet (it is still reading the file, or serves it not): call again in a moment, or fs_read it").View());
 			if (!enclosing) return ToolError((Core::String("code_read_symbol: no symbol of ") + target.m_Label.View() + " holds that line; fs_read reads it").View());
 			candidates.Push(enclosing);
 		}
@@ -761,13 +791,13 @@ namespace Ai
 	}
 
 	void AddCodeNavTools(ToolRegistry& registry) {
-		ToolSpec* symbols = CodeToolSpec("code_symbols", "A file's symbols as a tree with kinds, signatures and line ranges (path; a folder: each of its files' symbols, 2 levels unless depth), or the workspace's symbols named like query (only a folder's when path is that folder; the only one, when short, with its source), from the workspace's language servers - only the languages it has one for (language_tools lists them): a file none serves - a shader, a config file, HTML, CSS or JavaScript in a workspace with no server for them - is read with fs_read. Read code by symbol, not whole files. Example: code_symbols({\"path\": \"src/ring.cf\"}) or code_symbols({\"query\": \"Push\", \"kind\": \"method\"})",
+		ToolSpec* symbols = CodeToolSpec("code_symbols", "A file's symbols as a tree with kinds, signatures and line ranges (path; a folder: each of its files' symbols, 2 levels unless depth), or the workspace's symbols named like query (only a folder's when path is that folder; the only one, when short, with its source), from the workspace's language servers - only the languages it has one for (language_tools lists them): a file none serves - anything in a language the workspace has no server for (a shader, a config or data file, a script in Python or JavaScript with no server for it) - is read with fs_read and searched with search_text. Read code by symbol, not whole files. Example: code_symbols({\"path\": \"src/ring.cf\"}) or code_symbols({\"query\": \"Push\", \"kind\": \"method\"})",
 			Core::StringView("{\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"query\": {\"type\": \"string\", \"minLength\": 1}, \"kind\": {\"type\": \"string\", \"description\": \"only symbols of this kind, as the server names them: class (not a struct), struct, method, function, field, variable, enum, ...\"}, \"depth\": {\"type\": \"integer\", \"minimum\": 1, \"description\": \"levels of an outline\"}}, \"additionalProperties\": false}"),
 			false);
 		symbols->m_Plan = [](const ToolInvocation& call) -> ToolPlan { return CodePlan(call, "List symbols of"); };
 		symbols->m_Run = SymbolsRun;
 		registry.Add(symbols);
-		ToolSpec* read = CodeToolSpec("code_read_symbol", "The whole source of one symbol - a function with its body, a type with its members, a macro - numbered, with the comment above it; a definition before its declaration; a plain name that up to three symbols of different namespaces have shows each. A line names the symbol holding it, and a file's comments and includes hold none: to read those, or a file no language server serves (a shader, a config file), use fs_read. A symbol of a package outside the workspace is found only with its path; one the workspace does not have is looked for in IED's checkout (ied:/) too. Example: code_read_symbol({\"symbol\": \"Ring::Push\"}) or code_read_symbol({\"path\": \"src/ring.cf\", \"line\": 120})",
+		ToolSpec* read = CodeToolSpec("code_read_symbol", "The whole source of one symbol - a function with its body, a type with its members, a macro - numbered, with the comment above it; a definition before its declaration; a plain name that up to three symbols of different namespaces have shows each. A line names the symbol holding it, and a file's comments and includes hold none: to read those, or a file no language server serves (a shader, a config file, a script in a language the workspace has no server for - language_tools lists them), use fs_read. A symbol of a package outside the workspace is found only with its path; one the workspace does not have is looked for in IED's checkout (ied:/) too. Example: code_read_symbol({\"symbol\": \"Ring::Push\"}) or code_read_symbol({\"path\": \"src/ring.cf\", \"line\": 120})",
 			CodeTargetSchema(", \"declaration\": {\"type\": \"boolean\", \"description\": \"the declaration (a header's) instead of the definition\"}").View(), false);
 		read->m_Plan = [](const ToolInvocation& call) -> ToolPlan { return CodePlan(call, "Read"); };
 		read->m_Run = ReadSymbolRun;
