@@ -90,9 +90,10 @@ A program is compiled again when:
 - any tracked file changed - its time stamp or size is not what it was when the last successful compile began (an
   older time stamp too: a file copied in from elsewhere).
 
-The tracked files are every file under the sources and includes of the program and its modules, the toolchain's
-`C4.exe`, and the toolchain's `Bedrock/` and `C4Runtime/`, so a new compiler in the toolchain rebuilds the
-programs that use it. The stamps (`compile.args`, `deps.d` in `<int>`) are written only after a successful
+The tracked files are the `.cf` and `.ch` files under the sources of the program and its modules (all the compiler
+reads there: a game's `Content` source folder holds its assets too, and saving an asset rebuilds nothing), every file
+under their includes, the toolchain's `C4.exe`, and the toolchain's `Bedrock/` and `C4Runtime/`, so a new compiler
+in the toolchain rebuilds the programs that use it. The stamps (`compile.args`, `deps.d` in `<int>`) are written only after a successful
 compile: a failed compile is never taken for an up-to-date one, and `nuke run` never starts an older executable.
 
 ### The build server

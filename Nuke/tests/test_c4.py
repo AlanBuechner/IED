@@ -251,6 +251,21 @@ class C4BuildTests(WorkspaceTest):
 		code, out = self.nuke("build")
 		self.assertIn("Game: up to date", out)
 
+	def test_an_asset_beside_the_sources_does_not_rebuild(self):
+		"""A game's sources are its Content folder, its assets beside its scripts: the compiler reads only .cf and .ch there."""
+		self.files({"Game/src/Door.png": "png", "Game/src/Door.png.meta": "{}"})
+		self.nuke("build")
+		later = time.time() + 5
+		for asset in ("Door.png", "Door.png.meta"):
+			os.utime(self.path("Game", "src", asset), (later, later))
+		self.files({"Game/src/Window.cmat": "{}"})
+		code, out = self.nuke("build")
+		self.assertIn("Game: up to date", out)
+		self.assertEqual(len(self.compiles()), 1)
+		os.utime(self.path("Game", "src", "main.cf"), (later, later))
+		self.nuke("build")
+		self.assertEqual(len(self.compiles()), 2, "a script's change still rebuilds")
+
 	def test_a_new_file_rebuilds(self):
 		self.nuke("build")
 		self.files({"Game/src/extra.cf": ""})

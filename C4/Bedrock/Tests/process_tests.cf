@@ -410,6 +410,44 @@ class ProcessChildTests {
 	}
 }
 
+// Python's app execution alias in WindowsApps (a packaged app's program); empty where it is not installed. Listed, since an
+// alias is a reparse point no regular-file test takes.
+static Core::String PythonAlias() {
+	const Core::String apps = Platform::GetEnvironmentVariable("LOCALAPPDATA") + "/Microsoft/WindowsApps";
+	if (!FS::IsDirectory(apps.CStr())) return Core::String();
+	for (FS::DirectoryEntry& entry : FS::Directory(apps.CStr()))
+		if (entry.name.ToLower().View() == "python.exe") return apps + "/" + entry.name;
+	return Core::String();
+}
+
+static Process::StartInfo PythonRunning(const Core::String& python, const char* code) {
+	Process::StartInfo info = Program(python.CStr());
+	info.arguments.Push(Core::String("-c"));
+	info.arguments.Push(Core::String(code));
+	info.output = Process::Redirect::Pipe;
+	return info;
+}
+
+[test("process.alias")]
+class ProcessAliasTests {
+	// Windows refuses an alias a job given as it is created (BUG-522): it starts, in its job, as any program does.
+	[test("an_app_execution_alias_starts_in_its_job")]
+	public static void TestAlias() {
+		const Core::String python = PythonAlias();
+		if (python.IsEmpty()) return;   // no packaged Python on this machine
+		Process::Child child = Process::Child::Start(PythonRunning(python, "print('from the alias')"));
+		assert_true(child.IsOpen(), child.Error());
+		assert_true(ReadOutput(child).View().Contains(Core::StringView("from the alias")), "it ran");
+		assert_eq((int64)0, child.Wait(kProcessWaitMs), "and ended well");
+		Process::Child sleeper = Process::Child::Start(PythonRunning(python, "import time; time.sleep(30)"));
+		assert_true(sleeper.IsOpen(), sleeper.Error());
+		const int64 start = clock_now_ns();
+		assert_true(sleeper.Kill(), "its job ends it");
+		assert_eq((int64)1, sleeper.Wait(kProcessWaitMs), "ended by the kill");
+		assert_true(MillisecondsSince(start) < 10000, "at once, not after its sleep");
+	}
+}
+
 [test("process.terminal")]
 class ProcessTerminalTests {
 	[test("round_trip")]

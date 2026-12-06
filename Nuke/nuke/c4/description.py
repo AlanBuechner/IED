@@ -89,10 +89,21 @@ def render(root_name, modules):
 	return "\n".join(lines)
 
 
+# What C4.exe takes from a source folder (C4Lib's SourceManager, IsC4Source): a game's Content folder holds its assets too.
+C4_SOURCE_EXTENSIONS = (".cf", ".ch")
+
+
+def _is_c4_source(path):
+	return os.path.splitext(path)[1].lower() in C4_SOURCE_EXTENSIONS
+
+
 def tracked_files(modules):
-	"""Every file a compile of `modules` reads from the workspace (sources and include folders)."""
+	"""Every file a compile of `modules` reads from the workspace: a source folder's C4 files, each source file, and
+	every file of an include folder (native headers too)."""
 	files = []
 	for module in modules:
-		for path in module.sources + module.includes:
+		for path in module.sources:
+			files.extend([f for f in fsutil.files_under(path) if _is_c4_source(f)] if os.path.isdir(path) else [path])
+		for path in module.includes:
 			files.extend(fsutil.files_under(path) if os.path.isdir(path) else [path])
 	return sorted(set(files))

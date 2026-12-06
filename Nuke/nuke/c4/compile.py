@@ -1,7 +1,8 @@
 """Compiling one C4 program (or test harness): the C4.exe command line, the incremental check and the run.
 
 A project is rebuilt when its output is missing, the command line or build description changed, or any tracked
-file - the workspace sources and the toolchain's compiler, default library and runtime - was added, removed or
+file - the workspace sources (a source folder's .cf and .ch files: a game's Content holds its assets too), its include
+folders, and the toolchain's compiler, default library and runtime - was added, removed or
 changed since the last successful compile began: their states (mtime and size) are taken before the compiler runs
 and written only after it succeeds, so an edit made while it ran (another build finishing later included) and a
 failed compile are never mistaken for an up-to-date build."""

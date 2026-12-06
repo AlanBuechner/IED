@@ -1,7 +1,9 @@
 // Child processes for Bedrock's Process namespace (ProcessRuntimeC.h). Only the child's ends of its pipes are
 // inherited (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), so two children started at once never hold each other's pipes open.
 // A child is created inside a job object (PROC_THREAD_ATTRIBUTE_JOB_LIST), so killing the job ends whatever it started
-// too, and a parent that dies while starting it never leaves it outside the job or suspended. A terminal is a pseudo
+// too, and a parent that dies while starting it never leaves it outside the job or suspended - but for an app execution
+// alias (WindowsApps\python.exe), which Windows refuses a job given at creation: it is made suspended, then put in the
+// job and let run. A terminal is a pseudo
 // console (ConPTY, Windows 10 1809), whose functions are looked up at run time.
 
 #include "ProcessWin32.h"
@@ -38,14 +40,20 @@ typedef struct Launch
 	LPPROC_THREAD_ATTRIBUTE_LIST attributes;
 } Launch;
 
+static void FreeAttributes(Launch* launch)
+{
+	if (!launch->attributes) return;
+	DeleteProcThreadAttributeList(launch->attributes);
+	free(launch->attributes);
+	launch->attributes = NULL;
+}
+
 static void EndLaunch(Launch* launch)
 {
 	for (int i = 0; i < 3; ++i) c4_process_win32_close(&launch->childEnds[i]);
 	c4_process_win32_close(&launch->consoleInput);
 	c4_process_win32_close(&launch->consoleOutput);
-	if (!launch->attributes) return;
-	DeleteProcThreadAttributeList(launch->attributes);
-	free(launch->attributes);
+	FreeAttributes(launch);
 }
 
 // --- the streams -----------------------------------------------------------------------------------------------------
@@ -131,8 +139,8 @@ static DWORD InheritedHandles(const Launch* launch, HANDLE* inherited)
 	return count;
 }
 
-// The child's job, and its pseudo console or the handles it inherits.
-static bool CreateAttributes(Launch* launch, HANDLE* inherited, DWORD inheritedCount, HANDLE console)
+// The child's job (unless `joinLater`), and its pseudo console or the handles it inherits.
+static bool CreateAttributes(Launch* launch, HANDLE* inherited, DWORD inheritedCount, HANDLE console, bool joinLater)
 {
 	SIZE_T size = 0;
 	InitializeProcThreadAttributeList(NULL, 2, 0, &size);
@@ -144,10 +152,33 @@ static bool CreateAttributes(Launch* launch, HANDLE* inherited, DWORD inheritedC
 		launch->attributes = NULL;
 		return false;
 	}
-	if (!UpdateProcThreadAttribute(launch->attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &launch->job, sizeof(HANDLE), NULL, NULL)) return false;
+	if (!joinLater && !UpdateProcThreadAttribute(launch->attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &launch->job, sizeof(HANDLE), NULL, NULL)) return false;
 	if (console) return UpdateProcThreadAttribute(launch->attributes, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, console, sizeof(console), NULL, NULL);
 	if (inheritedCount == 0) return true;
 	return UpdateProcThreadAttribute(launch->attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, inheritedCount * sizeof(HANDLE), NULL, NULL);
+}
+
+// The child made with what `launch` holds: in its job from the start, or - `joinLater` - made suspended outside it, put in
+// it, then let run. A child that cannot be put in the job is ended.
+static bool Create(const wchar_t* program, wchar_t* line, bool inherits, DWORD flags, wchar_t* environment, const wchar_t* folder,
+	const Launch* launch, bool joinLater, PROCESS_INFORMATION* started)
+{
+	STARTUPINFOEXW info;
+	memset(&info, 0, sizeof(info));
+	info.StartupInfo.cb = sizeof(info);
+	info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+	info.StartupInfo.hStdInput = launch->childEnds[kProcessStdin];
+	info.StartupInfo.hStdOutput = launch->childEnds[kProcessStdout];
+	info.StartupInfo.hStdError = launch->childEnds[kProcessStderr];
+	info.lpAttributeList = launch->attributes;
+	if (!CreateProcessW(program, line, NULL, NULL, inherits, joinLater ? flags | CREATE_SUSPENDED : flags, environment, folder, &info.StartupInfo, started)) return false;
+	if (!joinLater || (AssignProcessToJobObject(launch->job, started->hProcess) && ResumeThread(started->hThread) != (DWORD)-1)) return true;
+	const DWORD why = GetLastError();
+	TerminateProcess(started->hProcess, 1);
+	CloseHandle(started->hThread);
+	CloseHandle(started->hProcess);
+	SetLastError(why);
+	return false;
 }
 
 // A child that shares a stream with this process shares its console too; any other gets a console of its own that
@@ -158,20 +189,23 @@ static bool Spawn(const c4_process_options* start, const wchar_t* program, wchar
 	HANDLE inherited[3];
 	const DWORD inheritedCount = start->terminal ? 0 : InheritedHandles(launch, inherited);
 	launch->job = out->job;
-	if (!CreateAttributes(launch, inherited, inheritedCount, out->console)) return false;
-	STARTUPINFOEXW info;
-	memset(&info, 0, sizeof(info));
-	info.StartupInfo.cb = sizeof(info);
-	info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-	info.StartupInfo.hStdInput = launch->childEnds[kProcessStdin];
-	info.StartupInfo.hStdOutput = launch->childEnds[kProcessStdout];
-	info.StartupInfo.hStdError = launch->childEnds[kProcessStderr];
-	info.lpAttributeList = launch->attributes;
 	const bool sharesConsole = start->stdinMode == kProcessInherit || start->stdoutMode == kProcessInherit || start->stderrMode == kProcessInherit;
 	DWORD flags = CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
 	if (!start->terminal && !sharesConsole) flags |= CREATE_NO_WINDOW;
 	PROCESS_INFORMATION started;
-	if (!CreateProcessW(program, line, NULL, NULL, inheritedCount > 0, flags, environment, folder, &info.StartupInfo, &started)) return false;
+	bool made = CreateAttributes(launch, inherited, inheritedCount, out->console, false)
+		&& Create(program, line, inheritedCount > 0, flags, environment, folder, launch, false, &started);
+	if (!made && GetLastError() == ERROR_ACCESS_DENIED)
+	{
+		// An app execution alias (a packaged app's, WindowsApps\python.exe) is refused a job given as it is created, and the
+		// job it was refused then refuses it too: a new one.
+		FreeAttributes(launch);
+		c4_process_win32_close((HANDLE*)&out->job);
+		launch->job = out->job = CreateJob(start->killOnClose != 0);
+		made = launch->job != NULL && CreateAttributes(launch, inherited, inheritedCount, out->console, true)
+			&& Create(program, line, inheritedCount > 0, flags, environment, folder, launch, true, &started);
+	}
+	if (!made) return false;
 	CloseHandle(started.hThread);
 	out->process = started.hProcess;
 	out->id = started.dwProcessId;
