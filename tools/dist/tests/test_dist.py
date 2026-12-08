@@ -118,8 +118,9 @@ def serve():
 	return server
 
 
-def make_release(folder, version, archives, product="demo"):
-	"""A release folder: `archives` is {file: (to, {name: bytes})}, zipped."""
+def make_release(folder, version, archives, product="demo", register=None):
+	"""A release folder: `archives` is {file: (to, {name: bytes})}, zipped; `register` the commands the installer runs
+	after it (each [program in the install, arguments...])."""
 	os.makedirs(folder, exist_ok=True)
 	entries = []
 	for name, (to, files) in archives.items():
@@ -133,6 +134,8 @@ def make_release(folder, version, archives, product="demo"):
 		entries.append(ied_release.archive_entry(path, to=to))
 	release = {"product": product, "name": "Demo", "version": version, "commit": "c" * 40, "built": "2026-01-01T00:00:00+00:00",
 		"platforms": {"windows-x64": {"folder": "%LOCALAPPDATA%\\Programs\\Demo", "archives": entries, "keep": ["toolchains"], "path": ["", "bin"]}}}
+	if register:
+		release["platforms"]["windows-x64"]["register"] = register
 	with open(os.path.join(folder, "release.json"), "w", encoding="utf-8") as f:
 		json.dump(release, f)
 	return release
@@ -324,17 +327,17 @@ class WindowsInstallerTests(unittest.TestCase):
 		self.server.shutdown()
 		shutil.rmtree(self.folder, ignore_errors=True)
 
-	def release(self, version, app, kit=None):
+	def release(self, version, app, kit=None, register=None):
 		folder = os.path.join(self.folder, "release-" + version)
 		archives = {"demo-%s.zip" % version: ("", app)}
 		if kit is not None:
 			archives["kit.zip"] = ("vendor/kit", kit)
-		make_release(folder, version, archives)
+		make_release(folder, version, archives, register=register)
 		publish.publish(self.client, folder, say=lambda text: None, keep=0)
 
 	def install(self, **env):
 		environment = {k: v for k, v in os.environ.items() if not k.startswith("DIST_")}
-		environment.update(DIST_DIR=self.target, DIST_NO_PATH="1", DIST_NO_REGISTER="1", **env)
+		environment.update(dict(DIST_DIR=self.target, DIST_NO_PATH="1", DIST_NO_REGISTER="1"), **env)
 		result = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", self.installer], env=environment, capture_output=True, text=True, timeout=300)
 		return result
 
@@ -399,6 +402,17 @@ class WindowsInstallerTests(unittest.TestCase):
 		finally:
 			running.kill()
 			running.wait()
+
+	def test_a_gui_program_that_registers_is_waited_for_by_its_own_exit_code(self):
+		# ied-desktop is a GUI program: `&` neither waited for it nor set $LASTEXITCODE, which still held robocopy's 1 from
+		# the install, so an install whose register worked failed (2026-12-08, the owner's laptop). rundll32 is one too, and
+		# with no arguments it exits 0 at once without a window.
+		with open(os.path.join(os.environ["SystemRoot"], "System32", "rundll32.exe"), "rb") as f:
+			gui = f.read()
+		self.release("1.0.0", {"demo.exe": b"v1", "register.exe": gui}, register=[["register.exe"]])
+		result = self.install(DIST_NO_REGISTER="0")
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertIn("install.json", self.files(), "the install finished")
 
 	def test_a_folder_another_install_made_is_left_alone(self):
 		self.release("1.0.0", {"demo.exe": b"v1"})

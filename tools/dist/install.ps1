@@ -150,8 +150,10 @@
 			$program = Inside $folder $parts[0]
 			if (-not (Test-Path -LiteralPath $program)) { Say "$what`: $($parts[0]) is not there; skipped"; continue }
 			$arguments = @($parts | Select-Object -Skip 1)
-			& $program @arguments
-			if ($LASTEXITCODE -ne 0) { throw "$what`: $($parts -join ' ') exited with $LASTEXITCODE" }
+			# Start-Process waits for a GUI program too (ied-desktop is one): `&` would neither wait for it nor set
+			# $LASTEXITCODE, which still held robocopy's 1 from the install, so a register that worked failed the install.
+			$started = if ($arguments.Count) { Start-Process -FilePath $program -ArgumentList $arguments -Wait -PassThru -NoNewWindow } else { Start-Process -FilePath $program -Wait -PassThru -NoNewWindow }
+			if ($started.ExitCode -ne 0) { throw "$what`: $($parts -join ' ') exited with $($started.ExitCode)" }
 		}
 	}
 

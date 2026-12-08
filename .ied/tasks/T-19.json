@@ -1,0 +1,12 @@
+{
+"format": "ied.task/1",
+"id": "T-19",
+"title": "autonomous task board usage",
+"column": "todo",
+"rank": 1024,
+"model": "claude-opus",
+"effort": "xhigh",
+"description": "allow for an autonomous agent to use the task board in full to keep track of work and or distribute work out to other agents and review the work its self.",
+"createdMs": 1796714178987,
+"updatedMs": 1796714184916
+}

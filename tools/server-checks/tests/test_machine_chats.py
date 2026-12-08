@@ -12,6 +12,7 @@ desktop, whose workspace is a project of its own, and the laptop, which exposes 
 Each machine's chats run on a fake model server of its own (the desktop's `fake`, the laptop's `helper`), so each script
 is its own whatever order the machines' requests come in."""
 
+import asyncio
 import json
 import os
 import shutil
@@ -165,6 +166,25 @@ class ClaudeThroughAMachineTests(MachineChatsCase):
 		waiting = (await self.client.wait_for(topic, lambda f: f.get("kind") == "segment.start" and f["data"].get("kind") == "waiting", timeout=TURN_SECONDS))[-1]["data"]
 		self.assertIn("not signed in", waiting["text"])
 		await self.client.request("chat.stop", {"chatId": chat_id})
+
+
+	async def test_a_machine_with_claude_that_comes_online_is_taken_without_a_refresh(self):
+		# The desktop has asked its own CLI (signed out) before the laptop with Claude joins; its keeper notices the laptop
+		# by itself, long before its next usage refresh (2026-12-08: the owner's laptop waited its 5 minutes).
+		fake = [sys.executable, "-I", FAKE_CLAUDE, "--state", self.state]
+		self.start_config()
+		self.desktop = self.start_with("desktop", {"ai.models": {"claude-opus": {"provider": "claude-code", "model": "opus"}}}, workspace=self.repo)
+		self.client = await self.connect(self.desktop)
+
+		# The keeper's first look (15 s after the start) finds no Claude anywhere.
+		await asyncio.sleep(20)
+		self.assertFalse((await self.client.request("ai.usage", {}))["claude"]["cli"].get("machine"), "no machine runs Claude yet")
+		self.laptop = self.start_with("laptop", {"ai.claude.command": fake, "ai.claude.usageRefreshMinutes": 0}, projects=[{"path": self.claymore}])
+
+		async def through_laptop():
+			cli = (await self.client.request("ai.usage", {}))["claude"]["cli"]
+			return cli.get("machine") == "laptop" and cli.get("signIn") == "signed_in"
+		await self.until("the desktop's Claude is the laptop's, with no refresh asked", through_laptop, seconds=90)
 
 
 class ChatsAcrossMachinesTests(MachineChatsCase):

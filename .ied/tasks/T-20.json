@@ -1,0 +1,16 @@
+{
+"format": "ied.task/1",
+"id": "T-20",
+"title": "The Machines page says where each machine's chats run Claude (not \"Not installed\" for one that uses another's)",
+"column": "backlog",
+"rank": 19456,
+"priority": "low",
+"labels": ["machines"],
+"description": "Follow-up of T-5 (docs/37 \"Claude through another machine\"). On the owner's laptop, which has no Claude Code and runs its chats' Claude on the desktop through the relay (`ai.claude.machine` auto), Settings > Environment > Machines shows the laptop's Claude column as \"Not installed\" - true of its own CLI, but it reads as if the laptop's chats cannot use Claude.\n\n**Change:** the chat plugin's card part (`plugins[\"ied.chat\"].claude`, `ClaudeCardJson` in plugins/chat/code/claude/ClaudeMachine.cf, put by `ClaudeAccount::PutCard`) also says `through: \"<machine>\"` when the account runs through another machine (`ClaudeAccount::m_Through`), put again when that changes. The page (frontend/src/shell/machinesmodel.js + machinespage.js) shows \"Through desktop\" for such a machine, and `machine_list` (plugins/machines/code/MachineTools.cf AppendCard) says \"Claude: through desktop\".\n\n**Check:** a server check with two machines (tools/server-checks/tests/test_machine_chats.py `ClaudeThroughAMachineTests` has the setup): the desktop without Claude, the laptop with the fake CLI - the desktop's card says `through: \"laptop\"`; frontend unit test of the row's text.",
+"links": [
+{"kind":"file","ref":"docs/37-machines.md"},
+{"kind":"task","ref":"T-5"}
+],
+"createdMs": 1796715202479,
+"updatedMs": 1796715202479
+}

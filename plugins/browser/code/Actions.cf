@@ -244,6 +244,9 @@ namespace Browser
 
 	// --- Acting -----------------------------------------------------------------------------------------------------
 
+	const int32 c_FindAttempts = 16;
+	const int64 c_FindRetryNs = 200000000;     // 16 x 0.2 s: about 3 s for a page to draw what a selector names
+
 	// The element's backend node id, and in `label` how it reads; 0 when neither a ref nor a selector names one.
 	static int64 ElementOf(Browsers* browsers, Page* page, Core::StringView ref, Core::StringView selector, Core::String& label) {
 		if (!ref.IsEmpty()) {
@@ -258,14 +261,26 @@ namespace Browser
 			return target.m_BackendNodeId;
 		}
 		if (selector.IsEmpty()) return 0;
-		CdpReply found = browsers->Call(page, Core::StringView("Runtime.evaluate"), (Core::String("{\"expression\":") +
-			JsonText((Core::String("document.querySelector(") + JsonText(selector).View() + ")").View()).View() + "}").View());
-		// A selector the page cannot read throws: its result is the exception, not an element.
-		if (found.m_Result.Member("exceptionDetails").IsValid())
-			throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String("'") + selector + "' is not a CSS selector (Playwright's text= and :has-text() are not CSS): name the element by a ref from browser_snapshot, or a CSS selector").View());
-		Core::StringView objectId = found.m_Result.Member("result").Member("objectId").AsView();
-		if (objectId.IsEmpty()) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("nothing matches ") + selector + " - a page that draws itself with scripts after it loads may not have drawn it yet: browser_snapshot shows what is there now; act again once it is").View());
-		CdpReply described = browsers->Call(page, Core::StringView("DOM.describeNode"), (Core::String("{\"objectId\":") + JsonText(objectId).View() + "}").View());
+		// A page that draws itself with scripts may not have drawn the element yet, or not laid it out (a hidden
+		// parent): wait a moment for a match that has a box, as a person waits for the page, before giving up.
+		const Core::String query = Core::String("(() => { const e = document.querySelector(") + JsonText(selector).View() +
+			"); return e && e.getClientRects().length > 0 ? e : (e ? 'hidden' : null); })()";
+		Core::String objectId;
+		bool hidden = false;
+		for (int32 attempt = 0; attempt < c_FindAttempts; attempt += 1) {
+			if (attempt > 0) Threading::Thread::Sleep(c_FindRetryNs);
+			CdpReply found = browsers->Call(page, Core::StringView("Runtime.evaluate"), (Core::String("{\"expression\":") + JsonText(query.View()).View() + "}").View());
+			// A selector the page cannot read throws: its result is the exception, not an element.
+			if (found.m_Result.Member("exceptionDetails").IsValid())
+				throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String("'") + selector + "' is not a CSS selector (Playwright's text= and :has-text() are not CSS): name the element by a ref from browser_snapshot, or a CSS selector").View());
+			hidden = found.m_Result.Member("result").Member("value").AsView() == "hidden";
+			objectId = Core::String(found.m_Result.Member("result").Member("objectId").AsView());
+			if (!objectId.IsEmpty()) break;
+		}
+		if (objectId.IsEmpty() && hidden)
+			throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("") + selector + " is in the page but not shown (hidden, or inside a hidden part) after waiting 3 s: show it first - open its tab or section - or act on what is shown (browser_snapshot)").View());
+		if (objectId.IsEmpty()) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("nothing matches ") + selector + " after waiting 3 s for the page to draw it: browser_snapshot shows what is there now").View());
+		CdpReply described = browsers->Call(page, Core::StringView("DOM.describeNode"), (Core::String("{\"objectId\":") + JsonText(objectId.View()).View() + "}").View());
 		label = Core::String(described.m_Result.Member("node").Member("localName").AsView()) + " " + JsonText(selector).View();
 		return described.m_Result.Member("node").Member("backendNodeId").AsInt();
 	}

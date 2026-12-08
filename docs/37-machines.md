@@ -205,6 +205,12 @@ same to the session either way; a relayed one speaks to the provider's master (`
   there too (Setup), once that machine is signed in.
 - A turn says which machine it runs Claude on (a routing note); with no machine to run it, it waits for Claude as one
   with a signed-out CLI does (docs/04).
+- The master's account keeper looks every 15 s whether the machine it would pick is another than the one it uses -
+  this machine joined and a machine with Claude is online, the machine it ran on went offline, `ai.claude.machine`
+  changed - and asks again at once when it is, rather than at its next usage refresh (2026-12-08: the owner's laptop,
+  joined after its first look, waited 5 minutes). And the card's part is put at the first ask whatever the usage's
+  freshness: the chats' own sessions keep the usage fresh while they run, which had kept the desktop's card without
+  it.
 
 ### Chats talk across machines
 

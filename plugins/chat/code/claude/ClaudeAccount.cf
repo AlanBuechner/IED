@@ -369,7 +369,9 @@ namespace Ai
 		{
 			IED::HostLock guard(*m_Context);
 			if (m_Refreshing) return;
-			if (!force && m_Usage.m_UpdatedMs > 0 && AccountNowMs() - m_Usage.m_UpdatedMs < c_UsageFreshMs) return;
+			// Usage the chats' sessions report keeps fresh while they run; this machine's card (docs/37) needs the CLI asked
+			// once all the same, or the other machines never hear that Claude runs here.
+			if (!force && !m_CardSent.IsEmpty() && m_Usage.m_UpdatedMs > 0 && AccountNowMs() - m_Usage.m_UpdatedMs < c_UsageFreshMs) return;
 			m_Refreshing = true;
 			Changed();
 		}

@@ -272,7 +272,7 @@
 			},
 			{
 				"name": "sandbox_input",
-				"description": "Drive a sandbox's desktop like a person: actions in order - click, double_click, right_click, middle_click, move (x, y), drag (x, y, to_x, to_y), scroll (x, y, amount: + down, - up), type (text), key (keys as xdotool names them: \"Return\", \"ctrl+s\", \"alt+F4\", \"Tab Tab space\"), wait (ms), focus (window: part of its title). Then a screenshot (screenshot: false skips it) after settle_ms. Coordinates are screen pixels from sandbox_screenshot. While the owner has taken control of the desktop the input is refused: wait, or ask them. Example: sandbox_input(name: \"ubuntu-gui\", actions: [{\"action\": \"click\", \"x\": 640, \"y\": 400}, {\"action\": \"type\", \"text\": \"hello\"}, {\"action\": \"key\", \"keys\": \"Return\"}]).",
+				"description": "Drive a sandbox's desktop like a person: actions in order - click, double_click, right_click, middle_click, move (x, y), drag (x, y, to_x, to_y), scroll (x, y, amount: + down, - up), type (text), key (keys as xdotool names them: \"Return\", \"ctrl+s\", \"alt+F4\", \"Tab Tab space\"), wait (ms, at most 10000 each: several in a row wait longer), focus (window: part of its title). Then a screenshot (screenshot: false skips it) after settle_ms. Coordinates are screen pixels from sandbox_screenshot. While the owner has taken control of the desktop the input is refused: wait, or ask them. Example: sandbox_input(name: \"ubuntu-gui\", actions: [{\"action\": \"click\", \"x\": 640, \"y\": 400}, {\"action\": \"type\", \"text\": \"hello\"}, {\"action\": \"key\", \"keys\": \"Return\"}]).",
 				"class": "exec",
 				"group": "sandbox",
 				"inputSchema": {

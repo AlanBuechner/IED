@@ -5,7 +5,9 @@
 // and stops sessions idle for kClaudeIdleMs.
 
 include "api/Plugin.ch"
+include "api/Machines.ch"
 include "ChatService.ch"
+include "ClaudeMachine.ch"
 
 namespace Ai
 {
@@ -58,6 +60,22 @@ namespace Ai
 		return (minutes.Kind() == Serialization::DomKind::Int ? minutes.AsInt() : c_ClaudeRefreshDefaultMinutes) * 60 * 1000;
 	}
 
+	// Whether the machine a chat's Claude would run on now (docs/37) is another than the account's: this machine joined and
+	// one with Claude is online, the one it ran on went offline, ai.claude.machine changed. This machine's own CLI counts as
+	// usable when it was asked here last and said so (through another machine, it was not).
+	static bool ClaudeMachineMoved(IED::PluginContext* context, ClaudeAccount* account) {
+		Core::String through;
+		bool usableHere = false;
+		{
+			IED::HostLock guard(*context);
+			through = account->m_Through;
+			usableHere = through.IsEmpty() && account->m_SignIn == "signed_in" && IsSubscriptionAuth(account->m_AuthMethod.View());
+		}
+		Core::String unknown;
+		Core::String machines = IED::Machines::StateJson(unknown);
+		return PickClaudeMachine(ClaudeMachineSetting(context).View(), usableHere, machines.View()) != through;
+	}
+
 	void KeepAccount(IED::PluginContext* context, ClaudeAccount* account, AccountKeeper* keeper) {
 		int64 askedMs = 0;
 		for (;;) {
@@ -73,9 +91,10 @@ namespace Ai
 			}
 			keeper->m_Relay->Sweep();
 			const int64 every = UsageEveryMs(context, configured);
-			if (askedMs > 0 && (every <= 0 || KeeperNowMs() - askedMs < every)) continue;
+			const bool moved = askedMs > 0 && ClaudeMachineMoved(context, account);
+			if (!moved && askedMs > 0 && (every <= 0 || KeeperNowMs() - askedMs < every)) continue;
 			askedMs = KeeperNowMs();
-			account->Refresh(false);
+			account->Refresh(moved);
 		}
 	}
 
