@@ -9,15 +9,11 @@ import { icon } from "/ui-kit/dom.js";
 import { showPicker } from "/ui-kit/picker.js";
 import { BrowserView } from "./browserview.js";
 
-export const KEPT_FOR_THE_AI = "The AI keeps this page open: closing the tab closed only your view of it. To close the page for good, right-click it under \"Open by this chat\" in the chat's details and choose Force close.";
-
 export function activate(ied) {
 	addStylesheet(ied.plugin.base + "ui/browser.css");
 	ied.tabs.kind("browser", { view: "BrowserTab", title: () => "Browser", icon: () => "$(globe)" });
 	ied.tabs.onClose("browser", (ref) => {
-		ied.client.request("browser.close", { pageId: ref.slice("browser:".length) })
-			.then((answer) => answer && answer.closed === false && ied.toast(KEPT_FOR_THE_AI))
-			.catch(() => {});
+		ied.client.request("browser.close", { pageId: ref.slice("browser:".length) }).catch(() => {});
 	});
 	ied.commands.handle("ied.browser.forceClose", (args) => forceClose(ied, (args && args.ref) || ied.context.get("activeTab")));
 	ied.commands.handle("ied.browser.open", (args) => openPage(ied, args && args.url));

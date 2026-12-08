@@ -3770,7 +3770,7 @@ def browser_tab(run):
 @scenario(viewports=("desktop", "phone"), targets=("real",))
 def chat_ai_page_kept_and_force_closed(run):
 	"""A Browser tab is a view of a page (owner, 2026-10-26: "the tabs is just a view into what the ai is doing"): closing
-	the tab of a page the AI opened leaves the page to the AI - a toast says so and how to close it - and the chat's
+	the tab of a page the AI opened leaves the page open to the AI, with no popup about it, and the chat's
 	"Open by this chat" row's menu (right click; press and hold on a phone) has Force close, which closes it for good."""
 	site = os.path.join(run.target.workspace, "site")
 	os.makedirs(site, exist_ok=True)
@@ -3813,8 +3813,7 @@ def ai_page_kept_and_force_closed(run, page, ws, site):
 		page.evaluate("(ref) => ied_shell.commands.run('shell.closeTab', { ref })", ref)
 	else:
 		page.click(".tab[data-ref='%s'] .x" % ref)
-		page.wait_for_selector(".toast:has-text('keeps this page open')", timeout=10000)
-		check("Force close" in run.texts(".toast:has-text('keeps this page open')")[0], "the toast says how to close it for good")
+		page.wait_for_selector(".tab[data-ref='%s']" % ref, state="detached", timeout=10000)
 		run.shot("kept")
 	time.sleep(1.5)
 	check(pages() == opened, "the page goes on for the AI: %s" % pages())
