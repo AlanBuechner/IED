@@ -52,6 +52,18 @@ The arguments for {tool} were invalid: {error}. Expected schema: {schema_excerpt
 ## unknown_tool
 There is no tool named {name}. Did you mean {suggestions}? tool_search finds the deferred tools (marked [deferred]) by what they do.
 
+## unknown_tool_unmatched
+There is no tool named {name}. tool_search finds the deferred tools (marked [deferred]) by what they do.
+
+## garbled_tool_call
+Your reply holds a tool call named {name}, which is no tool's name: text you wrote - code, a regex, or tool-call markup such as a function tag - was read as a call. Do not write tool-call markup in your reply; to put such text in a file, pass it in a real call's arguments (fs_edit, fs_write). Go on with your next step.
+
+## loop_refused
+Not run: this same call ({tool} with these arguments) failed the same way {count} times in a row ({error}), so IED does not run it again unchanged. Change its arguments, use another tool, or go on with another part of the task.
+
+## stuck
+You are stuck: {what}. Do something different now: look at the last results again, decide one concrete next step and {next}, keeping your reasoning short. If something blocks you, say what it is and go on with another part of the task, or ask the owner with ask_user.
+
 ## unknown_clip
 {tool} did not run: its arguments paste {{clip:{name}}}, and there is no clip {name} ({clips}). Copy it with clipboard_copy first. To write {{clip:{name}}} as text, write {{!clip:{name}}}.
 

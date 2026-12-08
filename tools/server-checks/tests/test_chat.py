@@ -50,6 +50,17 @@ def text_step(text):
 	return inline({"text": text}, {"finish": "stop"})
 
 
+def harness_notes(frames, kinds=None):
+	"""The harness notes among `frames`, as (kind, text), in order; only `kinds` when given."""
+	notes = [(f["data"].get("kind"), f["data"].get("text", "")) for f in frames if f.get("kind") == "segment.start" and f["data"].get("type") == "harness"]
+	return [n for n in notes if kinds is None or n[0] in kinds]
+
+
+def tool_results(frames):
+	"""The previews of the calls' results among `frames`, in order."""
+	return [f["data"]["result"]["preview"] for f in frames if f.get("kind") == "tool.state" and "result" in f["data"]]
+
+
 DEMO_PLUGIN = {
 	"manifestVersion": 1, "id": "demo.lang", "name": "Demo Language", "version": "1.0.0", "ied": {"api": "^1"}, "runtime": {"kind": "declarative"},
 	"contributes": {
@@ -254,6 +265,23 @@ class ChatCase(ServerTestCase):
 		await self.client.request("chat.send", {"chatId": chat_id, "text": text})
 		self.frames = await self.client.wait_for("chat:" + chat_id, lambda f: f.get("kind") == "turn.end", timeout=timeout)
 		return self.frames[-1]["data"]
+
+	async def turn_until(self, chat_id, until, text="Hello", timeout=TURN_SECONDS):
+		"""A turn that never ends by itself - nothing past its bound stops one (docs/12 "Recovery policy") - stopped by the
+		owner once `until(frames so far)` holds. The turn.end of the stop."""
+		await self.client.request("chat.send", {"chatId": chat_id, "text": text})
+		seen = []
+
+		def done(frame):
+			seen.append(frame)
+			return frame.get("kind") == "turn.end" or until(seen)
+		frames = await self.client.wait_for("chat:" + chat_id, done, timeout=timeout)
+		self.assertNotEqual("turn.end", frames[-1].get("kind"), "the turn ended by itself: %s" % frames[-1].get("data"))
+		self.assertEqual("running", (await self.summary(chat_id))["state"], "it never pauses")
+		await self.client.request("chat.stop", {"chatId": chat_id})
+		frames = frames + await self.client.wait_for("chat:" + chat_id, lambda f: f.get("kind") == "turn.end", timeout=10)
+		self.frames = frames
+		return frames[-1]["data"]
 
 	async def last_turn(self, chat_id):
 		return (await self.client.request("chat.history", {"chatId": chat_id}))["turns"][-1]
@@ -1040,32 +1068,50 @@ class ChatTests(ChatCase):
 		results = [m["content"] for m in self.model.requests()[-1]["body"]["messages"] if m.get("tool_call_id") == "n2"]
 		self.assertIn("keeps the name it was given", results[0], "and the AI is told, as no failure")
 
-	async def test_agent_mode_nudges_a_reply_without_finish_then_pauses(self):
+	# Owner, 2026-12-04: "there should NEVER be anything that will stop execution, we should always try to recover."
+	async def test_agent_mode_nudges_a_reply_without_finish_and_never_pauses(self):
 		chat_id, _ = await self.chat(mode="agent")
 		await self.use_model({}, script="no-progress")
-		end = await self.turn(chat_id)
-		self.assertEqual("no_progress", end["stop"])
-		summary = await self.summary(chat_id)
-		self.assertEqual(("paused", "no_progress"), (summary["state"], summary["stateReason"]))
-		turn = await self.last_turn(chat_id)
-		notes = [s for s in self.segments(turn, "harness") if s["kind"] == "agent_no_finish"]
-		self.assertEqual(3, len(notes))
+		kinds = ("agent_no_finish", "stuck", "recovering")
+		end = await self.turn_until(chat_id, lambda seen: [k for k, _ in harness_notes(seen, kinds)][-2:] == ["recovering", "agent_no_finish"])
+		self.assertEqual("user_cancelled", end["stop"])
+		self.assertEqual(["agent_no_finish"] * 3 + ["stuck", "recovering", "agent_no_finish"], [k for k, _ in harness_notes(self.frames, kinds)])
+		self.assertIn("You are stuck: your last replies had neither a tool call nor finish", harness_notes(self.frames, ("stuck",))[0][1])
+		self.assertEqual("idle", (await self.summary(chat_id))["state"])
 
-	async def test_the_same_failing_call_three_times_is_a_loop(self):
+	# The owner's LS chat (2026-12-04): a call the model kept making the same way paused the chat.
+	async def test_the_same_failing_call_three_times_is_a_loop_the_turn_gets_out_of(self):
 		chat_id, _ = await self.chat(mode="agent")
 		await self.use_model({}, script="loop-same-call")
-		self.assertEqual("loop_detected", (await self.turn(chat_id))["stop"])
+		end = await self.turn_until(chat_id, lambda seen: any(r.startswith("Not run") for r in tool_results(seen)))
+		self.assertEqual("user_cancelled", end["stop"])
+		results = tool_results(self.frames)
+		self.assertTrue(all(r.startswith("There is no tool named read_file") for r in results[:3]), results)
+		self.assertIn("Not run: this same call (read_file with these arguments) failed the same way 3 times in a row", results[3])
+		stuck = harness_notes(self.frames, ("stuck",))
+		self.assertIn("You are stuck: you made the same call (read_file with the same arguments) 3 times in a row", stuck[0][1])
+		self.assertIn(("recovering", "Stuck (loop_detected): IED told the model it is stuck."), harness_notes(self.frames))
+		sent = [m for m in self.model.requests() if "You are stuck" in json.dumps(m["body"]["messages"])][0]["body"]["messages"]
+		at = [i for i, m in enumerate(sent) if m["role"] == "user" and "You are stuck" in str(m["content"])][0]
+		self.assertEqual("tool", sent[at - 1]["role"], "the note follows the call's result")
+		self.assertTrue(any(r.startswith("recovered from loop_detected") for r in end["recoveries"]), end["recoveries"])
 
 	# A small model looping on its tool format sent one reply of six calls with {} (owner, 2026-11-13: "the tool calls
-	# dont finish even when i stop the chat"): the calls after the pause never ran, and their cards must not spin on.
-	async def test_calls_a_paused_turn_never_ran_end_interrupted(self):
+	# dont finish even when i stop the chat"). The first three run and fail; the rest, the same call, are refused; the
+	# stuck note waits for the reply's last result - a user message between tool results breaks strict chat templates.
+	async def test_a_reply_that_repeats_a_failing_call_runs_it_three_times(self):
 		chat_id, topic = await self.chat(mode="agent")
 		await self.use_model({}, script="many-empty-calls")
-		self.assertEqual("loop_detected", (await self.turn(chat_id))["stop"])
+		end = await self.turn_until(chat_id, lambda seen: len(tool_results(seen)) >= 9)
+		self.assertEqual("user_cancelled", end["stop"])
+		results = tool_results(self.frames)
+		self.assertTrue(all(r.startswith("The arguments for fs_read were invalid") for r in results[:3]), results[:3])
+		self.assertTrue(all(r.startswith("Not run: this same call (fs_read") for r in results[3:9]), results[3:9])
+		second = self.model.requests()[1]["body"]["messages"]
+		self.assertEqual(["assistant"] + ["tool"] * 6 + ["user"], [m["role"] for m in second[-8:]], "six results, then the note")
+		self.assertIn("You are stuck", str(second[-1]["content"]))
 		states = [s["state"] for s in self.segments(await self.last_turn(chat_id), "tool")]
-		self.assertEqual(["error"] * 3 + ["interrupted"] * 3, states)
-		live = [f["data"]["state"] for f in self.frames if f.get("kind") == "tool.state"]
-		self.assertEqual(3, live.count("interrupted"), "an open view is told, not only the history")
+		self.assertEqual([], [s for s in states if s not in ("error", "interrupted")], "no card spins after the stop: %s" % states)
 
 	async def test_steps_are_not_capped_unless_ai_max_steps_says_so(self):
 		chat_id, topic = await self.chat(mode="agent")
@@ -1107,28 +1153,50 @@ class ChatTests(ChatCase):
 			("malformed-tool-args", None),
 			("context-overflow-llamacpp", "retried after context_overflow"),
 		]
+		# These repeat their stop on every request (the last two name a tool IED does not have, write_file or read_file):
+		# the turn climbs the recovery ladder and goes on until it is stopped.
+		endless = ("announced-no-action", "reasoning-only", "reasoning-only-think-tag", "max-tokens-mid-tool-args", "malformed-tool-args")
 		for script, recovery in cases:
 			chat_id, _ = await self.chat()
 			await self.use_model({}, script=script)
 			self.model.post("/_fake/reset", {})
-			end = await self.turn(chat_id)
-			if script in ("announced-no-action", "reasoning-only", "reasoning-only-think-tag"):
-				self.assertIn(end["stop"], ("finished", "announced_no_action", "reasoning_only"), (script, end))
-			elif script in ("max-tokens-mid-tool-args", "malformed-tool-args"):
-				self.assertEqual("loop_detected", end["stop"], "the script's later call names a tool IED does not have (write_file, read_file) on every request")
+			if script in endless:
+				end = await self.turn_until(chat_id, lambda seen: bool(harness_notes(seen, ("stuck",))))
+				self.assertEqual("user_cancelled", end["stop"], (script, end))
 			else:
+				end = await self.turn(chat_id)
 				self.assertEqual("finished", end["stop"], (script, end))
 			if recovery:
 				self.assertTrue(any(r.startswith(recovery) for r in end["recoveries"]), (script, end["recoveries"]))
 
-	async def test_a_stop_class_past_its_bound_pauses(self):
+	# Each time a model stays stuck past a reason's notes it climbs a rung: the stuck note, then a compacted context,
+	# then (with no other model in the chain) a wait that doubles - never a pause.
+	async def test_a_stop_class_past_its_bound_climbs_the_recovery_ladder(self):
 		chat_id, _ = await self.chat()
 		await self.use_model({}, script="empty")
-		end = await self.turn(chat_id)
-		self.assertEqual("empty", end["stop"])
-		self.assertEqual("paused", (await self.summary(chat_id))["state"])
-		turn = await self.last_turn(chat_id)
-		self.assertEqual(["empty", "empty", "paused"], [s["kind"] for s in self.segments(turn, "harness")])
+		kinds = ("empty", "stuck", "recovering")
+		end = await self.turn_until(chat_id, lambda seen: len(harness_notes(seen, ("recovering",))) >= 3)
+		self.assertEqual("user_cancelled", end["stop"])
+		self.assertEqual(["empty", "empty", "stuck", "recovering"] * 3, [k for k, _ in harness_notes(self.frames, kinds)])
+		self.assertEqual(["Stuck (empty): IED told the model it is stuck.", "Stuck (empty): IED compacts the context, so the model no longer reads its stuck replies.",
+			"Stuck (empty): IED waits 5 s before the next request."], [t for _, t in harness_notes(self.frames, ("recovering",))])
+		self.assertEqual("idle", (await self.summary(chat_id))["state"], "the stop ended the wait")
+
+	# With another model in the chain the third rung moves the turn to it - once: when that one is stuck too, the climb
+	# waits rather than hand the turn back to the model that got stuck first.
+	async def test_the_ladder_moves_to_the_chains_next_model_once(self):
+		model = {"endpoint": self.model.url + "/v1", "model": "script:empty", "watchdog": {"prefillBaseS": 2, "idleS": 1, "prefillRate": 1000000}}
+		await self.client.request("settings.set", {"tier": "app", "key": "ai.models", "value": {"first": model, "second": dict(model)}})
+		await self.client.request("settings.set", {"tier": "app", "key": "ai.defaultModel", "value": "first"})
+		await self.client.request("settings.set", {"tier": "app", "key": "ai.fallbackModel", "value": "second"})
+		chat_id, _ = await self.chat()
+		end = await self.turn_until(chat_id, lambda seen: len(harness_notes(seen, ("recovering",))) >= 4)
+		self.assertEqual("user_cancelled", end["stop"])
+		self.assertEqual(["Stuck (empty): IED told the model it is stuck.", "Stuck (empty): IED compacts the context, so the model no longer reads its stuck replies.",
+			"Stuck (empty): IED moved the turn to second.", "Stuck (empty): IED waits 5 s before the next request."],
+			[t for _, t in harness_notes(self.frames, ("recovering",))])
+		self.assertEqual(1, len([r for r in end["recoveries"] if r.startswith("switched to")]), end["recoveries"])
+		self.assertEqual([("routing", "switched to second after empty")], harness_notes(self.frames, ("routing",)))
 
 	async def test_a_retry_after_a_stalled_prefill_waits_longer(self):
 		# The owner's report: a server still reading a cold prompt when the watchdog fires. The retry must not be handed

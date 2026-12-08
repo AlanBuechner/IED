@@ -31,7 +31,19 @@ namespace Ai
 			AwaitToolStarts(m_Ws, &m_Run->m_Cancelled);
 			if (Prepare()) {
 				ResolveMessage();
-				while (!m_Ending) Step();
+				// A step whose own code fails is tried again: nothing but the owner, the budget, finish and suspend ends a
+				// turn (docs/12 "Recovery policy").
+				while (!m_Ending) {
+					try {
+						Step();
+					}
+					catch (IED::RpcError& error) {
+						Survive(error.m_Message.View(), Platform::StackText().View());
+					}
+					catch (...) {
+						Survive(Core::StringView(""), Platform::StackText().View());
+					}
+				}
 			}
 		}
 		catch (IED::RpcError& error) {
@@ -307,6 +319,18 @@ namespace Ai
 	}
 
 	void TurnRun::Step() {
+		// What the last step left for this one: a wait (a rung of the recovery ladder, a server tried again) and a
+		// compaction (a rung).
+		int64 waitMs = 0;
+		bool compact = false;
+		{
+			IED::HostLock guard(*m_Context);
+			waitMs = m_WaitNextMs;
+			m_WaitNextMs = 0;
+			compact = m_CompactNext;
+			m_CompactNext = false;
+		}
+		if (waitMs > 0) WaitToRecover(waitMs);
 		Discover();
 		const bool onClaude = m_Candidates[m_Candidate]->IsClaude();
 		{
@@ -347,9 +371,10 @@ namespace Ai
 		// Room in a local model's context before every step (docs/04 "Context management"), the running turn's own
 		// messages included: the mechanical tier, then a compaction with a summary. Claude compacts its own.
 		if (!onClaude) {
-			const RoomMade made = MakeRoom(false, 0);
+			const RoomMade made = MakeRoom(compact, 0);
 			IED::HostLock guard(*m_Context);
-			if (made != RoomMade::None) m_Turn->m_Recoveries.Push(CompressedAt(made));
+			// A compaction the ladder asked for is in the turn's recoveries already, as what it recovered from.
+			if (made != RoomMade::None && !compact) m_Turn->m_Recoveries.Push(CompressedAt(made));
 			if (made == RoomMade::Compacted) {
 				ModeNoteLost();
 				TellMode();
@@ -459,7 +484,10 @@ namespace Ai
 			if (verdict == StepVerdict::StalledPrefill) PrefillRanShort(result);
 			Retry(verdict, result, 2);
 		}
-		else Pause(Core::StringView(VerdictName(verdict)), Core::StringView("the step ended in a way the harness has no recovery for"));
+		else {
+			m_Attempts += 1;
+			KeepTrying(Core::StringView(VerdictName(verdict)), Core::StringView("the step ended in a way the harness has no recovery of its own for"), m_Attempts, 0);
+		}
 	}
 
 	// --- Recovery ----------------------------------------------------------------------------------------------------
@@ -468,6 +496,9 @@ namespace Ai
 		m_Counts.Clear();
 		m_Attempts = 0;
 		m_PrefillFloorMs = 0;
+		m_Retrying = false;
+		m_HarnessErrors = 0;
+		m_ClaudeWaits = 0;
 	}
 
 	// A prefill that ran out its watchdog: the server was still reading, so nothing may be given the deadline that just
@@ -509,27 +540,53 @@ namespace Ai
 		return text.ToString();
 	}
 
-	// One more recovery of `reason` this step: the note goes to the model, or the chat pauses past `bound`.
-	bool TurnRun::Nudge(const char* reason, int64 bound, Core::StringView note) {
+	void Recovered(Turn* turn, Core::StringView what, int64 count) {
+		const Core::String counted = Counted(what, count);
+		const int64 last = turn->m_Recoveries.Count() - 1;
+		if (last >= 0 && turn->m_Recoveries[last].View().StartsWith((Core::String(what) + " (").View())) turn->m_Recoveries[last] = counted;
+		else turn->m_Recoveries.Push(counted);
+	}
+
+	// A cut the model's server made: the partial reply is continued, and past its bound the server tried again.
+	static bool IsServerCut(Core::StringView reason) {
+		return reason == "disconnected_mid_stream" || reason == "stalled_stream" || reason == "stalled_prefill" || reason == "step_cap";
+	}
+
+	// What a model stuck past `reason`'s bound keeps doing, as the stuck note tells it.
+	static Core::String StuckWhat(const char* reason) {
+		const Core::StringView name = Core::StringView(reason);
+		if (name == "empty") return Core::String("your last replies had neither an answer nor a tool call");
+		if (name == "reasoning_only") return Core::String("your last replies were only thinking, with neither an answer nor a tool call");
+		if (name == "announced_no_action") return Core::String("your last replies announced a step without making its tool call");
+		if (name == "repetition") return Core::String("your last replies kept repeating the same text, and were cut off and discarded");
+		if (name == "unparsed_tool_call") return Core::String("your last replies wrote tool calls as text that could not be read");
+		if (name == "max_tokens") return Core::String("your last replies kept running past the output limit - write less in one reply: one tool call at a time, and long content in several smaller edits");
+		return (Core::String("your last replies kept stopping the same way (") + reason) + ")";
+	}
+
+	void TurnRun::Nudge(const char* reason, int64 bound, Core::StringView note) {
 		Core::String key = Core::String(reason);
 		int64 count = 0;
 		m_Counts.TryGet(key, count);
 		count += 1;
 		m_Counts.At(key) = count;
-		if (count > bound) {
-			Pause(Core::StringView(reason), ((Core::String("the model kept stopping the same way (") + reason) + ") after the harness's notes").View());
-			return false;
+		const bool cut = IsServerCut(key.View());
+		if (count > bound && !cut) {
+			// Stuck: the ladder takes over, and the reason's own notes start again after it.
+			m_Counts.At(key) = 0;
+			Recover(reason, StuckWhat(reason).View());
+			return;
 		}
-		const bool continuing = key == "max_tokens" || key == "disconnected_mid_stream" || key == "stalled_stream" || key == "stalled_prefill" || key == "step_cap";
 		HarnessNote(Core::StringView(reason), note);
-		m_Turn->m_Recoveries.Push(Counted(((Core::String(continuing ? "continued after " : "nudged after ") + reason)).View(), count));
-		return true;
+		m_Turn->m_Recoveries.Push(Counted(((Core::String(key == "max_tokens" || cut ? "continued after " : "nudged after ") + reason)).View(), count));
+		if (count > bound) KeepTrying(key.View(), Core::StringView("the model's server kept cutting the reply off"), count - bound, 0);
 	}
 
 	void TurnRun::NoProgress() {
 		m_NoProgress += 1;
 		if (m_NoProgress > c_RunNoProgressBound) {
-			Pause(Core::StringView("no_progress"), Core::StringView("the model replied several times without a tool call or finish"));
+			m_NoProgress = 0;
+			Recover("no_progress", m_Chat->m_Endless ? Core::StringView("your last replies had no tool call") : Core::StringView("your last replies had neither a tool call nor finish"));
 			return;
 		}
 		if (m_Chat->m_Endless) {
@@ -552,13 +609,14 @@ namespace Ai
 		int64 count = 0;
 		m_Counts.TryGet(key, count);
 		m_Counts.At(key) = count + 1;
-		if (count + 1 > bound) Pause(Core::StringView(reason), StallWhy(Core::StringView(reason), result).View());
+		if (count + 1 > bound) KeepTrying(Core::StringView(reason), StallWhy(Core::StringView(reason), result).View(), count + 1 - bound, 0);
 		else m_Turn->m_Recoveries.Push(Counted((Core::String("retried after ") + reason).View(), count + 1));
 	}
 
-	// Why a step that was cut with nothing to continue from paused: a stalled prefill names the watchdog's own numbers, since
-	// the usual cause is a server that reads the prompt slower than the rate measured on earlier steps (docs/12 "Watchdogs")
-	// rather than a server that died. When the server was asked while it read, how it answered is part of the numbers.
+	// Why a step that was cut with nothing to continue from is tried again: a stalled prefill names the watchdog's own
+	// numbers, since the usual cause is a server that reads the prompt slower than the rate measured on earlier steps
+	// (docs/12 "Watchdogs") rather than a server that died. When the server was asked while it read, how it answered is
+	// part of the numbers.
 	Core::String TurnRun::StallWhy(Core::StringView reason, const StepResult* result) {
 		if (reason != "stalled_prefill" || result->m_PrefillBudgetMs <= 0) return Core::String("the model server stopped answering");
 		Core::StringBuilder why;
@@ -577,7 +635,7 @@ namespace Ai
 			why.Append(" times while it waited and each time said the work was still in its engine, so the request was never cancelled and the wait grew to what the server itself reports reading at; at the last ask it no longer had it. A prompt the engine let go of is not one a retry finds again at the same deadline: what helps is a smaller prompt (a new chat, or letting the context compress further). The slower rate this wait teaches the model is kept, so its next turn is sized by it (Settings > AI > Models, watchdog.prefillRate, sets the rate assumed before one is measured).");
 			return why.ToString();
 		}
-		why.Append(" The server says nothing of itself, so the watchdog could only guess from the silence: another chat may be using the server, or its prefix cache went cold (a tool set loaded mid-turn, thinking sent back, a server restart). Send a message to retry, or set a slower watchdog.prefillRate for the model in Settings > AI > Models.");
+		why.Append(" The server says nothing of itself, so the watchdog could only guess from the silence: another chat may be using the server, or its prefix cache went cold (a tool set loaded mid-turn, thinking sent back, a server restart). Each retry waits twice as long as the last; a slower watchdog.prefillRate for the model in Settings > AI > Models gives the first one longer.");
 		return why.ToString();
 	}
 
@@ -595,43 +653,36 @@ namespace Ai
 		return reason.ToString();
 	}
 
+	// `text` cut to at most `most` bytes, at a character's start.
+	static Core::String Clipped(Core::StringView text, int64 most) {
+		if (text.ByteLength() <= most) return Core::String(text);
+		int64 end = most;
+		while (end > 0 && (text.ByteAt(end) & 0xC0) == 0x80) end -= 1;
+		return Core::String(text.Substring(0, end)) + "...";
+	}
+
 	void TurnRun::Transport(StepVerdict verdict, StepResult* result) {
-		int64 waitMs = 0;
-		{
-			IED::HostLock guard(*m_Context);
-			if (!m_ClaudeBlocked.IsEmpty()) {
-				ClaudeBlocked();
-				return;
-			}
-			Core::String reason = TransportReason(verdict, result);
-			Core::String error = result->m_Completion->m_Errored ? result->m_Completion->m_ErrorMessage : result->m_Error;
-			const bool retryable = verdict == StepVerdict::ConnectFailed || result->m_HttpStatus == 429 || result->m_HttpStatus >= 500 || result->m_HttpStatus == 200;
-			if (!retryable) {
-				Pause(reason.View(), ((reason + ": ") + error.View().Substring(0, error.ByteLength() < 400 ? error.ByteLength() : 400)).View());
-				return;
-			}
-			m_Attempts += 1;
-			if (m_Attempts >= c_RunTransportAttempts) {
-				Pause(reason.View(), ((reason + " after retries: ") + error.View().Substring(0, error.ByteLength() < 400 ? error.ByteLength() : 400)).View());
-				return;
-			}
-			if (m_Attempts >= c_RunFallbackAfter && m_Candidate + 1 < m_Candidates.Count()) {
-				m_Candidate += 1;
-				m_Turn->m_Model = m_Candidates[m_Candidate]->m_Name;
-				Core::String switched = ((Core::String("switched to ") + m_Candidates[m_Candidate]->m_Name.View()) + " after ") + reason.View();
-				UiNote(Core::StringView("routing"), switched.View());
-				m_Turn->m_Recoveries.Push(switched);
-				return;
-			}
-			m_Turn->m_Recoveries.Push(Counted((Core::String("retried after ") + reason.View()).View(), m_Attempts));
-			waitMs = Backoff(m_Attempts, result->m_RetryAfterMs);
+		IED::HostLock guard(*m_Context);
+		if (!m_ClaudeBlocked.IsEmpty()) {
+			ClaudeBlocked();
+			return;
 		}
-		Sleep(waitMs);
+		Core::String reason = TransportReason(verdict, result);
+		Core::String error = result->m_Completion->m_Errored ? result->m_Completion->m_ErrorMessage : result->m_Error;
+		m_Attempts += 1;
+		// A refusal the same request would get again (a 4xx but 429: a bad request, a sign-in, a model the server does not
+		// have) is tried on the chain's next model at once; with none, or after it, it is tried again like an outage - the
+		// owner may fix what the server refused meanwhile.
+		const bool retryable = verdict == StepVerdict::ConnectFailed || result->m_HttpStatus == 429 || result->m_HttpStatus >= 500 || result->m_HttpStatus == 200;
+		if (!retryable && m_Attempts == 1 && NextModel(reason.View())) return;
+		KeepTrying(reason.View(), Clipped(error.View(), 400).View(), m_Attempts, result->m_RetryAfterMs);
 	}
 
 	// The model's server refused the prompt as longer than its context: the window it names learned, and the context made
 	// to fit - a compaction whatever the limit said, since the server's word is the truth (docs/12 "context_overflow").
 	// The lock is not held: a compaction asks the model for its summary.
+	// Past its bound (3 a step), a prompt that still does not fit is tried again like an outage, compacted each time: the
+	// chain's next model may have the larger window, and the owner may give this one a larger one meanwhile.
 	void TurnRun::Overflow(StepResult* result) {
 		Core::String key = Core::String("context_overflow");
 		int64 count = 0;
@@ -644,36 +695,149 @@ namespace Ai
 			if (limit > 0) m_Chats->LearnWindow(m_Candidates[m_Candidate]->m_Name.View(), limit);
 			m_Counts.TryGet(key, count);
 			m_Counts.At(key) = count + 1;
-			if (count + 1 > 3) {
-				Pause(key.View(), Core::StringView("the conversation does not fit the model's context, even compacted: the system message and tool definitions alone may be too large for its window"));
-				return;
-			}
 			refused = result->m_PromptTokens > 0 ? result->m_PromptTokens : CalibratedTokens();
 		}
 		const RoomMade made = MakeRoom(true, refused);
 		IED::HostLock guard(*m_Context);
+		const bool past = count + 1 > 3;
 		if (made == RoomMade::Compacted) {
 			ModeNoteLost();
 			m_Turn->m_Recoveries.Push(Counted(Core::StringView("compacted after context_overflow"), count + 1));
+		}
+		else if (made == RoomMade::Trimmed) m_Turn->m_Recoveries.Push(Counted(Core::StringView("compressed after context_overflow"), count + 1));
+		else if (limit > 0 && CalibratedTokens() < limit) m_Turn->m_Recoveries.Push(Counted(Core::StringView("retried after context_overflow"), count + 1));
+		else {
+			KeepTrying(key.View(), Core::StringView("the conversation does not fit the model's context and nothing is left to compact: the system message, the tool definitions and the newest step alone are too large for its window"), count + 1, 0);
 			return;
 		}
-		if (made == RoomMade::Trimmed) {
-			m_Turn->m_Recoveries.Push(Counted(Core::StringView("compressed after context_overflow"), count + 1));
-			return;
-		}
-		if (limit > 0 && CalibratedTokens() < limit) {
-			m_Turn->m_Recoveries.Push(Counted(Core::StringView("retried after context_overflow"), count + 1));
-			return;
-		}
-		Pause(key.View(), Core::StringView("the conversation does not fit the model's context and nothing is left to compact: the system message, the tool definitions and the newest step alone are too large for its window"));
+		if (past) KeepTrying(key.View(), Core::StringView("the conversation does not fit the model's context, even compacted: the system message and tool definitions alone may be too large for its window"), count + 1 - 3, 0);
 	}
 
-	// Waits `ms` unless the run is stopped first; the lock is not held.
-	bool TurnRun::Sleep(int64 ms) {
+	bool TurnRun::NextModel(Core::StringView reason) {
+		if (m_Candidates.Count() < 2) return false;
+		m_Candidate = (m_Candidate + 1) % m_Candidates.Count();
+		m_Turn->m_Model = m_Candidates[m_Candidate]->m_Name;
+		Core::String switched = ((Core::String("switched to ") + m_Candidates[m_Candidate]->m_Name.View()) + " after ") + reason;
+		UiNote(Core::StringView("routing"), switched.View());
+		m_Turn->m_Recoveries.Push(switched);
+		return true;
+	}
+
+	void TurnRun::KeepTrying(Core::StringView reason, Core::StringView why, int64 attempt, int64 retryAfterMs) {
+		// Every c_RunFallbackAfter attempts the chain's next model, at once: another server may answer.
+		if (attempt % c_RunFallbackAfter == 0 && NextModel(reason)) return;
+		int64 waitMs = Backoff(attempt, retryAfterMs);
+		if (waitMs > c_RunMostBackoffMs) waitMs = c_RunMostBackoffMs;
+		m_WaitNextMs = waitMs;
+		Recovered(m_Turn, (Core::String("retried after ") + reason).View(), attempt);
+		// Within the first few tries an outage is routine; past them the owner is told, once, why the turn has not moved.
+		if (m_Retrying || attempt < c_RunTransportAttempts - 1) return;
+		m_Retrying = true;
+		Core::StringBuilder note;
+		note.Append("The model's server cannot serve this step (");
+		note.Append(reason);
+		note.Append(": ");
+		note.Append(why);
+		note.Append("). IED keeps trying - at most a minute apart");
+		if (m_Candidates.Count() > 1) note.Append(", the chain's other models in turn");
+		note.Append(" - until it answers or you stop the turn.");
+		UiNote(Core::StringView("retrying"), note.View());
+	}
+
+	void TurnRun::Recover(const char* reason, Core::StringView what) {
+		// One rung a step: a reply whose every call repeats the loop climbs once.
+		if (m_Rung > 0 && m_RungStep == m_Steps) return;
+		m_Rung += 1;
+		m_RungStep = m_Steps;
+		const bool onClaude = m_Candidates[m_Candidate]->IsClaude();
+		Core::String action;
+		if (m_Rung == 1) action = Core::String("told the model it is stuck");
+		else if (m_Rung == 2 && !onClaude) {
+			m_CompactNext = true;
+			action = Core::String("compacts the context, so the model no longer reads its stuck replies");
+		}
+		// The next model once: rung 3, or rung 2 on Claude, which has no compaction of IED's to try. Once, since the
+		// model it moved to may have been the one before: cycling the chain would hand the turn back to the stuck one.
+		else if (!m_RungMoved && (m_Rung == 3 || (m_Rung == 2 && onClaude)) && NextModel(Core::StringView(reason))) {
+			m_RungMoved = true;
+			action = Core::String("moved the turn to ") + m_Candidates[m_Candidate]->m_Name.View();
+		}
+		else {
+			int64 waitMs = c_RunRecoverWaitMs;
+			for (int64 i = 0; i < m_RungWaits && waitMs < c_RunMostBackoffMs; ++i) waitMs *= 2;
+			m_RungWaits += 1;
+			if (waitMs > c_RunMostBackoffMs) waitMs = c_RunMostBackoffMs;
+			m_WaitNextMs = waitMs;
+			Core::StringBuilder waited;
+			waited.Append("waits ");
+			waited.AppendInt(waitMs / 1000);
+			waited.Append(" s before the next request");
+			action = waited.ToString();
+		}
+		Core::Array<Core::String> values;
+		values.Push(Core::String("what"));
+		values.Push(Core::String(what));
+		values.Push(Core::String("next"));
+		if (m_Chat->m_Mode != ChatMode::Agent) values.Push(Core::String("take it - a tool call, or your answer if you have it"));
+		else if (m_Chat->m_Endless) values.Push(Core::String("take it with a tool call"));
+		else values.Push(Core::String("take it with a tool call - or finish(summary, verification) if the work is done and verified"));
+		HarnessNote(Core::StringView("stuck"), m_Chats->m_Prompts.Note("stuck", values).View());
+		Core::StringBuilder shown;
+		shown.Append("Stuck (");
+		shown.Append(reason);
+		shown.Append("): IED ");
+		shown.Append(action.View());
+		shown.Append(".");
+		UiNote(Core::StringView("recovering"), shown.View());
+		m_Turn->m_Recoveries.Push(Counted(((Core::String("recovered from ") + reason) + ": " + action.View()).View(), m_Rung));
+	}
+
+	void TurnRun::WaitToRecover(int64 ms) {
 		IED::HostLock guard(*m_Context);
 		const int64 until = RunNowMs() + ms;
-		while (!m_Run->m_Cancelled && RunNowMs() < until) guard.Wait(m_Run->m_Wake, (until - RunNowMs()) * 1000000);
-		return !m_Run->m_Cancelled;
+		while (!m_Run->m_Cancelled && m_Chat->m_Pending.IsEmpty() && RunNowMs() < until) {
+			int64 slice = until - RunNowMs();
+			if (slice > 1000) slice = 1000;
+			guard.Wait(m_Run->m_Wake, slice * 1000000);
+		}
+	}
+
+	void TurnRun::Survive(Core::StringView message, Core::StringView stack) {
+		Core::StringBuilder line;
+		line.Append("chat ");
+		line.Append(m_Chat->m_ChatId.View());
+		line.Append(": a step of turn ");
+		line.Append(m_Turn->m_TurnId.View());
+		line.Append(" ended on an exception nothing caught, and is tried again");
+		if (!message.IsEmpty()) {
+			line.Append(": ");
+			line.Append(message);
+		}
+		line.AppendByte('\n');
+		line.Append(stack);
+		m_Context->Log(line.View());
+		IED::HostLock guard(*m_Context);
+		CloseStreaming();
+		Prefill(Core::StringView(""));
+		const Core::StringView unknown = Core::StringView("The call did not finish: IED's own code failed while it ran, so its effect is unknown. Check the current state before making it again.");
+		CloseOpenCalls(m_Turn, unknown);
+		InterruptUnrunCalls(unknown);
+		ReleaseHeldNotes();
+		m_CallSegments.Clear();
+		m_HarnessErrors += 1;
+		Core::StringBuilder note;
+		note.Append("IED's own code failed in this step");
+		if (!message.IsEmpty()) {
+			note.Append(" (");
+			note.Append(message);
+			note.Append(")");
+		}
+		note.Append("; the step is tried again. Where it failed is in the server's log, logs/server.log.");
+		UiNote(Core::StringView("harness_error"), note.View());
+		Recovered(m_Turn, Core::StringView("retried after harness_error"), m_HarnessErrors);
+		int64 waitMs = Backoff(m_HarnessErrors, 0);
+		m_WaitNextMs = waitMs > c_RunMostBackoffMs ? c_RunMostBackoffMs : waitMs;
+		SaveRunning();
 	}
 
 	// --- Ending ------------------------------------------------------------------------------------------------------
@@ -717,6 +881,7 @@ namespace Ai
 		const Core::StringView notRun = Core::StringView("The call did not run: the turn ended first.");
 		CloseOpenCalls(m_Turn, notRun);
 		InterruptUnrunCalls(notRun);
+		ReleaseHeldNotes();
 		m_Turn->m_Stop = m_Stop;
 		m_Turn->m_EndedMs = RunNowMs();
 		m_Chat->m_Run = nullptr;

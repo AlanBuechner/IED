@@ -376,11 +376,12 @@ namespace Ai
 	}
 
 	// Why a turn moves off a Claude model the CLI refused for its usage limit: what the CLI said, and when it frees as the
-	// refusal or the rate_limit_event before it named it. Inside the host lock.
-	static Core::String RefusalText(Core::StringView said, const ClaudeAccount& account, int64 nowMs) {
-		int64 frees = LimitResetIn(said);
+	// refusal or the rate_limit_event before it named it (`frees`; 0 when neither did). Inside the host lock.
+	static Core::String RefusalText(Core::StringView said, const ClaudeAccount& account, int64 nowMs, int64& frees) {
+		frees = LimitResetIn(said);
 		UsageWindow* rejected = RejectedWindow(account.m_Usage, nowMs);
 		if (frees <= nowMs && rejected) frees = rejected->m_ResetsAtMs;
+		if (frees <= nowMs) frees = 0;
 		Core::String text = (Core::String("Claude refused the request: its usage limit is reached (") + said) + ")";
 		return frees > nowMs ? (text + "; it frees ") + ResetText(frees, nowMs).View() : text;
 	}
@@ -402,13 +403,13 @@ namespace Ai
 			result->m_HttpStatus = 429;
 			result->m_Error = (Core::String("Claude's usage limit: ") + said.View());
 			IED::HostLock guard(*m_Context);
-			m_ClaudeBlocked = RefusalText(said.View(), *m_Chats->m_Claude, ClaudeNowMs());
+			m_ClaudeBlocked = RefusalText(said.View(), *m_Chats->m_Claude, ClaudeNowMs(), m_ClaudeFreesMs);
 			m_ClaudeBlockedStop = Core::String("usage_limit");
 			return;
 		}
 		if (kind == ClaudeError::SignIn) {
 			result->m_HttpStatus = 401;
-			result->m_Error = ((Core::String("Claude Code is not signed in to your subscription (") + said.View()) + "): run `claude auth login` in a terminal of your own, then send a message");
+			result->m_Error = ((Core::String("Claude Code is not signed in to your subscription (") + said.View()) + "): run `claude auth login` in a terminal of your own");
 			IED::HostLock guard(*m_Context);
 			m_ClaudeBlocked = result->m_Error;
 			m_ClaudeBlockedStop = Core::String("not_subscription");
@@ -466,7 +467,27 @@ namespace Ai
 		int64 next = m_Candidate + 1;
 		while (next < m_Candidates.Count() && !TakesOver(*m_Candidates[next], usageLimit)) next += 1;
 		if (next >= m_Candidates.Count()) {
-			Pause(m_ClaudeBlockedStop.View(), why.View());
+			// Nothing in the chain can take the turn: it waits for Claude rather than stopping - for a usage limit until it
+			// frees, for a sign-in or the CLI a minute at most - and asks again.
+			m_ClaudeWaits += 1;
+			const int64 now = ClaudeNowMs();
+			int64 waitMs = 0;
+			if (usageLimit) waitMs = m_ClaudeFreesMs > now ? m_ClaudeFreesMs - now + 30000 : c_RunUsageLimitWaitMs;
+			else {
+				waitMs = (int64)1000 << (m_ClaudeWaits - 1 < 6 ? m_ClaudeWaits - 1 : 6);
+				if (waitMs > c_RunMostBackoffMs) waitMs = c_RunMostBackoffMs;
+			}
+			m_WaitNextMs = waitMs;
+			Recovered(m_Turn, (Core::String("waited for Claude after ") + m_ClaudeBlockedStop.View()).View(), m_ClaudeWaits);
+			if (m_ClaudeWaits > 1) return;
+			Core::StringBuilder note;
+			note.Append(why.View());
+			note.Append(". Nothing else in the chain can take this turn, so it waits for Claude - ");
+			if (!usageLimit) note.Append("asking again every minute at most");
+			else if (m_ClaudeFreesMs > now) note.Append("until the limit frees");
+			else note.Append("asking again every 5 minutes");
+			note.Append(" - and goes on then. Stop ends the wait; a message asks again at once.");
+			UiNote(Core::StringView("waiting"), note.View());
 			return;
 		}
 		m_Candidate = next;

@@ -108,7 +108,7 @@ For each workspace a runner on the server does this whenever something changes, 
    |---|---|
    | in a turn, or suspended (waiting for another chat or a background job) | running |
    | waits for an approval or an answer | needs you |
-   | paused (the model's server failed, a usage limit, ...) | needs you: why it paused |
+   | paused (the step budget the owner set ran out: nothing else pauses a turn, `docs/12` "Nothing stops a turn by itself") | needs you: why it paused |
    | its turn was stopped | needs you: stopped |
    | its turn finished | done running: to Review (Done when the task skips review), the AI's answer as the run's summary |
    | cut off by a restart | running for 30 s (a chat resumes itself, `docs/12`), then needs you |
