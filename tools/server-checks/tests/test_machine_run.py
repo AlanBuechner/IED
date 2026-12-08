@@ -132,6 +132,16 @@ class MachineRunTests(ChatCase):
 		self.assertFalse(os.path.exists(os.path.join(copy, "src", "main.c")), "a file the workspace no longer has is gone")
 		self.assertTrue(os.path.isfile(os.path.join(copy, "build", "out.txt")), "a command's output stays")
 
+	async def test_a_workspace_of_many_files(self):
+		# 4500 files: the list of the hashes the laptop lacks is larger than a relayed answer may carry, so it comes as a blob.
+		for i in range(4500):
+			write(os.path.join(self.repo, "many", "d%02d" % (i % 50), "f%04d.txt" % i), "file %d\n" % i)
+		results = await self.results(("m1", "machine_run", {"machine": "laptop", "command": show("many/d49/f4499.txt")}))
+		self.assertIn("exit 0", results["m1"], results["m1"])
+		self.assertIn("file 4499", results["m1"])
+		sent = re.search(r"sent (\d+) of (\d+) files", results["m1"])
+		self.assertTrue(sent and int(sent.group(1)) >= 4500 and sent.group(1) == sent.group(2), results["m1"])
+
 	async def test_a_project_the_machine_exposes_and_failures(self):
 		results = await self.results(
 			("p1", "machine_run", {"machine": "laptop", "project": "Tools", "command": show("readme.txt")}),

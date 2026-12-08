@@ -1,0 +1,10 @@
+{
+"format": "ied.task/1",
+"id": "T-18",
+"title": "spell check in the scratch pad",
+"column": "backlog",
+"rank": 18432,
+"description": "in the tasks plugin we have a scratch pad feature. currently it does not have spell check and it would like that added.",
+"createdMs": 1796712765301,
+"updatedMs": 1796712765301
+}

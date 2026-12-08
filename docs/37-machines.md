@@ -115,8 +115,9 @@ online.
 - Blobs live in the config server's data folder (`<data>/machine-blobs/`, not the served config folder), each removed a
   day after it was last put or read. They carry what a call cannot: a project's files on their way to a copy, a chat's
   folder on its way to another machine.
-- Nothing of it survives a restart of the config server: the machines put their cards again at their next inbox request,
-  and a call under way fails (its caller says so).
+- A restart of the config server keeps the list (`<data>/machines.json`: each machine's card and when it was last seen,
+  offline until it is heard from again) but not the inboxes: a call under way fails (its caller says so), and each
+  machine, refused its next inbox request (409, no card), puts its card again.
 - The security log gets `machine-joined` and `machine-left` (the name); each call is a line in the config server's log
   (`machine call A -> B ied.machines/start`).
 
@@ -286,9 +287,13 @@ As built (`plugins/machines/code/MachineUpdates.*`, the master's copy of `ied.ma
     up to date") and installs nothing; else developer mode's install build (the `ied.developer.install` binding,
     docs/28 - one at a time, shown on the Developer page and the status bar); a build that fails ends `failed`,
     nothing installed;
-  - a release: its installer from the server `install.json` names, `irm <server>/api/packages/<owner>/generic/<product>/latest/install.ps1 | iex`
-    (`curl -fsSL .../install.sh | sh` on Linux) with `DIST_DIR` this install's folder; when `install.json` then names
-    the same version and commit, `current`;
+  - a release: first the server's `latest/release.json` (the step `check`): when the release it names is not newer
+    than this one - the same version or commit, or built no later - the job ends `current` and nothing is installed, so
+    a machine running a newer release than `latest` (a test release) is never taken back to it; else its installer
+    from the server `install.json` names, `irm <server>/api/packages/<owner>/generic/<product>/latest/install.ps1 | iex`
+    (`curl -fsSL .../install.sh | sh` on Linux) with `DIST_DIR` this install's folder and `DIST_VERSION` the release the
+    check found (latest moving meanwhile changes nothing); when `install.json` then names the same version and commit,
+    `current`;
   - then `IED::RelaunchServer`: the job, `succeeded`, is kept in the plugin's state folder (`update-job.json`), so the
     relaunched IED's card still says how its update went.
 - **`ied.machines/updateState`** `{}` -> `{build: {install, commit, buildMs, version, source, can, why, auto, autoWhy?},

@@ -497,7 +497,21 @@ namespace Ied
 			}
 		}
 		reply.EndObject();
-		Http::FetchResult got = AskMachines(target, "POST", (Core::String("config/v1/machine/replies/") + id.View()).View(), reply.View(), 60000);
+		// An answer the relay would refuse is said to the caller, who would otherwise wait out its time for nothing.
+		Core::String body = reply.ToString();
+		if (body.ByteLength() > c_MostCallBytes) {
+			JsonWriter refusal;
+			refusal.BeginObject();
+			refusal.Key(Core::StringView("error"));
+			refusal.BeginObject();
+			refusal.Field("code", "too_large");
+			refusal.Field("message", ((Core::String("the answer of ") + method.View()) + " is larger than a relayed answer may be (1 MiB): it should send it as a blob").View());
+			refusal.EndObject();
+			refusal.EndObject();
+			m_Server->Log(((Core::String("machines: the answer of ") + method.View()) + " to " + from.View() + " was too large to relay").View());
+			body = refusal.ToString();
+		}
+		Http::FetchResult got = AskMachines(target, "POST", (Core::String("config/v1/machine/replies/") + id.View()).View(), body.View(), 60000);
 		if (!got.ok || got.response.status != 200)
 			m_Server->Log((((Core::String("machines: the reply to ") + method.View()) + " from " + from.View() + " was not taken: ") + (got.ok ? MachineAnswerProblem(got).View() : got.error.View())).View());
 	}

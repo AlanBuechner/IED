@@ -1,0 +1,16 @@
+{
+"format": "ied.task/1",
+"id": "T-16",
+"title": "Open a project another machine exposes in this IED window (the web client through the machines relay)",
+"column": "backlog",
+"rank": 16384,
+"priority": "medium",
+"labels": ["machines"],
+"description": "Follow-up of T-5 (docs/37). The machines relay lets the AI run commands in a project another machine exposes (`machine_run`), chats work there (`chat_create {machine, project}`, `chat_move`), and files move between machines - but the owner cannot yet open that project in their own IED window to browse and edit it by hand.\n\n**What to build:** from Settings > Environment > Machines (or the start page's workspace switcher), \"Open\" on a project another machine exposes shows that machine's workspace in this window: its Solution Explorer, editors, terminals, builds and chats, served by *that* machine's workspace server.\n\n**Shape to evaluate (design first, docs/37 + docs/10 \"Routing\"):**\n- The web client already routes `/w/<wsId>/...` HTTP and WebSocket to a workspace server through the master's proxy (`src/web/Proxy.cf`). A remote workspace is the same with the hop through the relay: `/m/<machine>/w/<wsId>/...` on this master, carried to the other machine's master as relay calls, which proxies it to its own workspace server.\n- HTTP requests map onto `IED::Machines::Call` directly (a method served by the host, e.g. `machine.http`). The WebSocket needs a stream: frames in both directions as numbered batches, the reader long-polling like `ied.chat/claude.read` (ClaudeRelay.cf is the model: write parts with seq, read after an offset with a wait). Measure the latency through the NAS; if typing in an editor is too slow, consider a direct TCP connection between machines on the LAN (the cards could carry each machine's LAN address and a one-time key) with the relay as the fallback.\n- Security: only projects in `machines.projects`; the remote master must accept these frames as the owner's (the relay already authenticates the calling machine by its reader token). Nothing else of that machine is reachable.\n- The phone/web client must not need to know: routes come from the master (docs/10 \"Routing\").\n\n**How to tell it works:** a server check with a config server and two machines: the desktop's client opens the laptop's exposed project, lists its tree, opens and edits a file (the laptop's file changes), runs a terminal command there; screenshots at desktop and phone width.",
+"links": [
+{"kind":"file","ref":"docs/37-machines.md"},
+{"kind":"task","ref":"T-5"}
+],
+"createdMs": 1796711498035,
+"updatedMs": 1796711498035
+}

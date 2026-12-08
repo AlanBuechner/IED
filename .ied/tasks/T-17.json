@@ -1,0 +1,12 @@
+{
+"format": "ied.task/1",
+"id": "T-17",
+"title": "ability for an AI to set the model and effort that is best for a task",
+"column": "backlog",
+"rank": 17408,
+"model": "claude-opus",
+"effort": "xhigh",
+"description": "when an AI is creating a task it should be able to set the model and effort that is best for the task as well as when executing a task evaluate if the current model/effort is best and up it if needed unless the user set a given model and effort.",
+"createdMs": 1796712118684,
+"updatedMs": 1796712118684
+}

@@ -124,6 +124,34 @@ namespace Machines
 		return url.ToString();
 	}
 
+	Core::String ReleaseUrl(const InstallInfo& info) {
+		Core::StringBuilder url;
+		url.Append(info.m_Server.View());
+		url.Append("/api/packages/");
+		url.Append(info.m_Owner.View());
+		url.Append("/generic/");
+		url.Append(info.m_Product.View());
+		url.Append("/latest/release.json");
+		return url.ToString();
+	}
+
+	Core::String NewerRelease(Core::StringView releaseJson, const InstallInfo& info, Core::String& why) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(releaseJson, *doc);
+		Core::StringView version = read.Ok() ? read.root.Member("version").AsView() : Core::StringView("");
+		if (version.IsEmpty()) {
+			why = Core::String("the server's latest release.json does not say a version");
+			return Core::String();
+		}
+		const int64 builtMs = IsoTimeMs(read.root.Member("built").AsView());
+		const bool same = version == info.m_Version.View() || (!info.m_Commit.IsEmpty() && read.root.Member("commit").AsView() == info.m_Commit.View());
+		if (same || (info.m_BuildMs > 0 && builtMs > 0 && builtMs <= info.m_BuildMs)) {
+			why = (((Core::String("already up to date: the newest release is ") + version) + ", not newer than this one (") + info.m_Version.View()) + ")";
+			return Core::String();
+		}
+		return Core::String(version);
+	}
+
 	static UpdateStep MakeStep(const char* kind, Core::StringView title) {
 		UpdateStep step;
 		step.m_Kind = Core::String(kind);
@@ -144,6 +172,11 @@ namespace Machines
 			steps.Push(MakeStep("install", Core::StringView("nuke install-ied")));
 		}
 		else if (info.m_Kind == "dist") {
+			// The release `latest` names is installed only when it is newer than this one: a machine that runs a newer
+			// release than latest (a test release) is never taken back to it.
+			UpdateStep check = MakeStep("check", Core::StringView("the newest release"));
+			check.m_Argv.Push(ReleaseUrl(info));
+			steps.Push(check);
 			UpdateStep installer = MakeStep("installer", Core::StringView("the release's installer"));
 			Core::String url = InstallerUrl(info, windows);
 			if (windows) {
@@ -549,10 +582,50 @@ namespace Machines
 		return false;
 	}
 
+	// The release the server's latest names, when it is newer than this one (the version); empty with `state` current
+	// or failed and `why`.
+	Core::String Updates::CheckRelease(Core::StringView url, Core::String& state, Core::String& why) {
+		Say((Core::String("> ") + url).View());
+		Http::Request request;
+		request.method = Core::String("GET");
+		request.headers.Set(Core::StringView("User-Agent"), Core::StringView("ied-server"));
+		Net::TlsClientOptions tls;
+		Http::FetchResult got = Http::FetchUrl(url, request, tls, 60000);
+		if (!got.ok || got.response.status != 200) {
+			state = Core::String("failed");
+			Core::StringBuilder text;
+			text.Append("the release server could not say its newest release: ");
+			if (got.ok) {
+				text.Append("HTTP ");
+				text.AppendInt(got.response.status);
+			}
+			else text.Append(got.error.View());
+			why = text.ToString();
+			return Core::String();
+		}
+		Core::String version = NewerRelease(got.response.BodyText(), m_Info, why);
+		if (version.IsEmpty()) state = Core::String(why.View().StartsWith(Core::StringView("already")) ? "current" : "failed");
+		else Say((Core::String("the newest release is ") + version.View()).View());
+		return version;
+	}
+
 	void Updates::Run(const Core::Array<UpdateStep>& steps) {
-		for (const UpdateStep& step : steps) {
-			Step(step.m_Kind.View());
+		Core::String release;
+		for (const UpdateStep& listed : steps) {
+			Step(listed.m_Kind.View());
 			Core::String problem;
+			UpdateStep step = listed;
+			if (step.m_Kind == "check") {
+				Core::String state;
+				release = CheckRelease(step.m_Argv[0].View(), state, problem);
+				if (release.IsEmpty()) {
+					End(state.View(), problem.View());
+					return;
+				}
+				continue;
+			}
+			// The installer installs the release the check found, even when latest moves meanwhile.
+			if (step.m_Kind == "installer" && !release.IsEmpty()) step.m_Env.Push(Core::String("DIST_VERSION=") + release.View());
 			if (step.m_Kind == "pull" || step.m_Kind == "installer") {
 				if (!RunCommand(step, problem)) {
 					End(Core::StringView("failed"), problem.View());

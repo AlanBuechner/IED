@@ -6,10 +6,12 @@ build (ied.developer.install), which a fake checkout fails, so nothing relaunche
 own master (`ied.machines/updateMachine`), and machines.autoUpdate updates by itself once another machine of the same
 kind announces a newer build."""
 
+import http.server
 import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 
 from server import REPO
@@ -132,8 +134,9 @@ class MachineUpdatesTests(MachinesTestCase):
 		self.assertEqual(("dist", True, "2026.12.01-c0ffee12"), (part["install"], part["can"], part["version"]))
 		self.assertEqual(1796113800000, part["buildMs"], "the release's time: 2026-12-01T08:30:00Z")
 		plan = self.call("desktop", "laptop", "ied.machines/update", {"dryRun": True})["result"]["plan"]
-		self.assertEqual(["installer", "relaunch"], [step["kind"] for step in plan])
-		installer = plan[0]
+		self.assertEqual(["check", "installer", "relaunch"], [step["kind"] for step in plan])
+		self.assertEqual(["http://gitea.lan:3000/api/packages/alan/generic/ied/latest/release.json"], plan[0]["argv"], "latest's release.json is read first")
+		installer = plan[1]
 		windows = os.name == "nt"
 		url = "http://gitea.lan:3000/api/packages/alan/generic/ied/latest/" + ("install.ps1" if windows else "install.sh")
 		self.assertIn(url, installer["argv"][-1])
@@ -144,6 +147,42 @@ class MachineUpdatesTests(MachinesTestCase):
 		asked = await page.request("ied.machines/updateMachine", {"machine": "laptop", "dryRun": True})
 		self.assertEqual(plan, asked["plan"])
 		self.assertNotIn("job", self.call("desktop", "laptop", "ied.machines/updateState")["result"], "a dry run runs nothing")
+
+	async def test_a_release_never_goes_back_to_an_older_latest(self):
+		# The server's latest is older than the release this machine runs (a test release): the update installs nothing.
+		served = {"/api/packages/alan/generic/ied/latest/release.json": json.dumps({"product": "ied", "version": "2026.11.22-2aab6cf2",
+			"commit": "2aab6cf2" + "0" * 32, "built": "2026-11-22T19:09:40+00:00"}).encode()}
+
+		class Release(http.server.BaseHTTPRequestHandler):
+			def do_GET(self):
+				body = served.get(self.path)
+				self.send_response(200 if body else 404)
+				self.send_header("Content-Length", str(len(body or b"")))
+				self.end_headers()
+				self.wfile.write(body or b"")
+
+			def log_message(self, *args):
+				pass
+		gitea = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Release)
+		threading.Thread(target=gitea.serve_forever, daemon=True).start()
+		self.addCleanup(gitea.shutdown)
+		self.start_config()
+		self.desktop = self.start_machine("desktop")
+		record = {"product": "ied", "name": "IED", "version": "2026.12.08-825afbb7", "commit": "825afbb7" + "0" * 32, "built": "2026-12-08T06:54:37+00:00",
+			"installedMs": 1, "dist": {"server": "http://127.0.0.1:%d/" % gitea.server_address[1], "owner": "alan", "platform": "windows-x64", "archives": {}}}
+		self.laptop = self.start_machine("laptop", record=record)
+		await self.update_part("laptop")
+		started = self.call("desktop", "laptop", "ied.machines/update", {})["result"]
+		self.assertTrue(started["started"], started)
+		deadline = time.monotonic() + 60
+		while True:
+			job = self.call("desktop", "laptop", "ied.machines/updateState")["result"]["job"]
+			if job["state"] != "running" or time.monotonic() > deadline:
+				break
+			time.sleep(0.5)
+		self.assertEqual("current", job["state"], job)
+		self.assertIn("the newest release is 2026.11.22-2aab6cf2, not newer than this one (2026.12.08-825afbb7)", job["message"])
+		self.assertEqual("check", job["step"], "it stopped at the check: no installer ran")
 
 	async def test_a_checkout_pulls_then_installs(self):
 		self.start_config()

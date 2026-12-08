@@ -237,8 +237,21 @@ namespace Machines
 		Serialization::DomDoc* doc = new Serialization::DomDoc();
 		Serialization::DomNode planned;
 		if (!Ask(machine, "ied.machines/plan", plan.View(), 120000, *doc, planned, problem)) return false;
+		Serialization::DomNode missing = planned.Member("missing");
+		if (!planned.Member("missingBlob").AsView().IsEmpty()) {
+			FS::Path listFile = outgoing / "missing.json";
+			if (!IED::Machines::GetFile(planned.Member("missingBlob").AsView(), listFile.View(), problem)) return false;
+			FS::File opened = FS::File(listFile.CStr(), "rb");
+			Serialization::DomDoc* listed = new Serialization::DomDoc();
+			Serialization::ReadResult read = Serialization::ReadJson(opened.ReadText().View(), *listed);
+			if (!read.Ok()) {
+				problem = Core::String("the list of the files it lacks does not read");
+				return false;
+			}
+			missing = read.root;
+		}
 		Core::HashMap<Core::String, bool> wanted;
-		for (int64 i = 0; i < planned.Member("missing").Count(); ++i) wanted.At(Core::String(planned.Member("missing").At(i).AsView())) = true;
+		for (int64 i = 0; i < missing.Count(); ++i) wanted.At(Core::String(missing.At(i).AsView())) = true;
 		for (SentFile* file : files)
 			if (wanted.Find(file->m_Hash)) counts.m_Sent += 1;
 		Core::Array<Core::String> packs;

@@ -32,7 +32,7 @@ namespace Machines
 	// One step of an update: a command (argv in cwd, with env), the install build, or the relaunch.
 	class UpdateStep
 	{
-		public Core::String m_Kind;       // command, install, relaunch
+		public Core::String m_Kind;       // check (a release: its URL in m_Argv), pull, installer, install, relaunch
 		public Core::String m_Title;      // "git pull --ff-only", "nuke install-ied", "the release's installer", "relaunch"
 		public Core::Array<Core::String> m_Argv;
 		public Core::String m_Cwd;
@@ -45,6 +45,11 @@ namespace Machines
 	Core::Array<UpdateStep> PlanUpdate(const InstallInfo& info, Core::StringView home, bool windows);
 	// The release installer's URL on its server: <server>/api/packages/<owner>/generic/<product>/latest/install.<ps1|sh>.
 	Core::String InstallerUrl(const InstallInfo& info, bool windows);
+	// The server's latest release.json: <server>/api/packages/<owner>/generic/<product>/latest/release.json.
+	Core::String ReleaseUrl(const InstallInfo& info);
+	// The version of the release `releaseJson` (latest's release.json) when it is newer than `info`'s - another version
+	// and commit, built later; empty with `why` ("already up to date: ...", or why it does not read) when it is not.
+	Core::String NewerRelease(Core::StringView releaseJson, const InstallInfo& info, Core::String& why);
 	// An ISO 8601 time ("2026-11-21T10:04:05+00:00", "...Z", fractions ignored) as Unix ms; -1 when it is not one.
 	int64 IsoTimeMs(Core::StringView text);
 	// Of the machines in `listJson` (StateJson's `machines`) other than `self`, the one whose card announces a newer build
@@ -84,6 +89,7 @@ namespace Machines
 		private void Run(const Core::Array<UpdateStep>& steps);
 		private bool RunCommand(const UpdateStep& step, Core::String& problem);
 		private bool RunInstall(Core::String& problem);
+		private Core::String CheckRelease(Core::StringView url, Core::String& state, Core::String& why);
 		private void Say(Core::StringView line);
 		private void SayLines(Core::StringView text);
 		private void Step(Core::StringView step);

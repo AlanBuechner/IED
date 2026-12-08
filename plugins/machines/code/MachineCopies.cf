@@ -205,6 +205,27 @@ namespace Machines
 		return ReadManifest(text.View(), files, problem);
 	}
 
+	Core::String MissingJson(const Core::Array<Core::String>& hashes) {
+		IED::JsonWriter json;
+		json.BeginArray();
+		for (const Core::String& hash : hashes) json.String(hash.View());
+		json.EndArray();
+		return json.ToString();
+	}
+
+	// `text` into the blobs through a file of the plugin's state: true with its hash.
+	static bool PutText(CopyService* service, Core::StringView text, Core::String& hash, Core::String& problem) {
+		FS::Path file = FS::Path(service->m_State.View()) / "outgoing" / (Core::String("text-") + Crypto::Sha256((const void*)text.Data(), text.ByteLength()).ToHex().View()).View();
+		FS::MakeDirectories(file.Parent().CStr());
+		if (!FS::WriteFileAtomically(file.CStr(), (const void*)text.Data(), text.ByteLength())) {
+			problem = (Core::String("cannot write ") + file.View());
+			return false;
+		}
+		const bool put = IED::Machines::PutFile(file.View(), hash, problem);
+		FS::RemoveFile(file.CStr());
+		return put;
+	}
+
 	static bool CopyOf(const Serialization::DomNode& params, Core::StringView from, CopyService* service, Core::String& folder, Core::String& problem) {
 		Core::StringView key = params.Member("key").AsView();
 		if (!IsCopyKey(key) || !IsCopyKey(from)) {
@@ -248,13 +269,16 @@ namespace Machines
 			if (!CopyOf(params, from, service, folder, why)) return CopyRefusal(why.View());
 			Core::Array<SentFile*> files;
 			if (!FetchManifest(service, params.Member("manifest").AsView(), files, why)) return CopyRefusal(why.View());
-			Core::Array<Core::String> missing = MissingHashes(folder.View(), files);
+			Core::String missing = MissingJson(MissingHashes(folder.View(), files));
 			IED::JsonWriter json;
 			json.BeginObject();
-			json.Key(Core::StringView("missing"));
-			json.BeginArray();
-			for (const Core::String& hash : missing) json.String(hash.View());
-			json.EndArray();
+			// A large workspace's list is larger than a relayed answer may be: it goes as a blob.
+			if (missing.ByteLength() > c_MissingInlineBytes) {
+				Core::String hash;
+				if (!PutText(service, missing.View(), hash, why)) return CopyRefusal(why.View());
+				json.Field("missingBlob", hash.View());
+			}
+			else json.RawField("missing", missing.View());
 			json.IntField("files", files.Count());
 			json.Field("folder", folder.View());
 			json.EndObject();

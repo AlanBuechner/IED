@@ -2,7 +2,8 @@
 // <plugin state>/copies/<from>/<key>/, with a record beside it (<key>.json: {version, files: {path: [size, modifiedNs,
 // hash]}}) of what the last send wrote there - so the next send moves only what changed, and a file a send no longer
 // lists is removed only when a send wrote it (a build's output stays). The methods other machines call:
-//     ied.machines/plan     {key, name, manifest}   -> {missing: [hash], files}     the manifest a blob ({files: [...]})
+//     ied.machines/plan     {key, name, manifest}   -> {missing: [hash] | missingBlob, files, folder}   the manifest a
+//                                                  blob ({files: [...]}); a list past c_MissingInlineBytes a blob too
 //     ied.machines/apply    {key, manifest, packs}  -> {id}                         writing it runs on its own thread
 //     ied.machines/applied  {id, waitMs}            -> {done, written, kept, removed, folder} or {done: false}
 
@@ -28,6 +29,12 @@ namespace Machines
 	// bytes now; what the last send wrote and this one no longer lists removed; the record written. False with `problem`.
 	bool ApplyCopy(Core::StringView folder, const Core::Array<SentFile*>& files, Core::StringView objects, CopyCounts& counts, Core::String& problem);
 
+	// [hash] as JSON.
+	Core::String MissingJson(const Core::Array<Core::String>& hashes);
+
 	// The master's: the methods above, served to the other machines.
 	void ServeCopies(IED::PluginContext& context);
+
+	// A plan's missing list larger than this goes as a blob: a relayed answer is at most 1 MiB.
+	const int64 c_MissingInlineBytes = 262144;
 }

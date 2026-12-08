@@ -76,16 +76,36 @@ class MachineUpdatesTests
 		release.m_Owner = Core::String("alan");
 		release.m_Product = Core::String("ied");
 		Core::Array<Machines::UpdateStep> windows = Machines::PlanUpdate(release, Core::StringView("C:/IED"), true);
-		assert_eq(2, windows.Count(), "the installer, then the relaunch");
-		assert_true(windows[0].m_Argv[0].View() == "powershell.exe" && windows[0].m_Argv[windows[0].m_Argv.Count() - 1].View().Contains(Core::StringView("install.ps1")), "Windows' installer");
-		assert_true(HasWord(windows[0].m_Env, Core::StringView("DIST_DIR=C:/IED")), "into this install's folder");
+		assert_eq(3, windows.Count(), "the check, the installer, then the relaunch");
+		assert_true(windows[0].m_Kind.View() == "check" && windows[0].m_Argv[0].View() == "http://gitea.lan:3000/api/packages/alan/generic/ied/latest/release.json", "latest's release.json first");
+		assert_true(windows[1].m_Argv[0].View() == "powershell.exe" && windows[1].m_Argv[windows[1].m_Argv.Count() - 1].View().Contains(Core::StringView("install.ps1")), "Windows' installer");
+		assert_true(HasWord(windows[1].m_Env, Core::StringView("DIST_DIR=C:/IED")), "into this install's folder");
 		Core::Array<Machines::UpdateStep> linux = Machines::PlanUpdate(release, Core::StringView("/home/a/.local/opt/ied"), false);
-		assert_true(linux[0].m_Argv[0].View() == "sh" && linux[0].m_Argv[2].View().Contains(Core::StringView("install.sh")), "Linux's");
+		assert_true(linux[1].m_Argv[0].View() == "sh" && linux[1].m_Argv[2].View().Contains(Core::StringView("install.sh")), "Linux's");
 
 		Machines::InstallInfo source2;
 		source2.m_Kind = Core::String("source");
 		source2.m_Why = Core::String("runs from its checkout");
 		assert_eq(0, Machines::PlanUpdate(source2, Core::StringView(""), true).Count(), "no steps for one that cannot update");
+	}
+
+	// A release that latest names is installed only when it is newer: never back to an older one (a test release).
+	[test("newer_release")]
+	public static void TestNewerRelease() {
+		Machines::InstallInfo mine;
+		mine.m_Kind = Core::String("dist");
+		mine.m_Version = Core::String("2026.12.08-825afbb7");
+		mine.m_Commit = Core::String("825afbb7");
+		mine.m_BuildMs = Machines::IsoTimeMs(Core::StringView("2026-12-08T06:54:37+00:00"));
+		Core::String why;
+		Core::String older = Machines::NewerRelease(Core::StringView("{\"version\":\"2026.11.22-2aab6cf2\",\"commit\":\"2aab6cf2\",\"built\":\"2026-11-22T19:09:40+00:00\"}"), mine, why);
+		assert_true(older.IsEmpty() && why.View().StartsWith(Core::StringView("already up to date")), why.CStr());
+		Core::String same = Machines::NewerRelease(Core::StringView("{\"version\":\"2026.12.08-825afbb7\",\"commit\":\"825afbb7\",\"built\":\"2026-12-08T06:54:37+00:00\"}"), mine, why);
+		assert_true(same.IsEmpty(), "the same release");
+		Core::String newer = Machines::NewerRelease(Core::StringView("{\"version\":\"2026.12.09-1234abcd\",\"commit\":\"1234abcd\",\"built\":\"2026-12-09T01:00:00+00:00\"}"), mine, why);
+		assert_true(newer.View() == "2026.12.09-1234abcd", "a newer one");
+		Core::String broken = Machines::NewerRelease(Core::StringView("{}"), mine, why);
+		assert_true(broken.IsEmpty() && !why.View().StartsWith(Core::StringView("already")), "a release.json without a version");
 	}
 
 	[test("iso")]
