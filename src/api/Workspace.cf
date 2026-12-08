@@ -1,5 +1,6 @@
 include "Workspace.ch"
 include "host/Server.ch"
+include "Programs.ch"
 include "fs/Search.ch"
 include "fs/Glob.ch"
 
@@ -40,6 +41,61 @@ namespace IED
 		}
 		ws = Ied::PluginWorkspace(server, found);
 		return true;
+	}
+
+	// How long past the binding's own wait the master waits for the workspace server's answer.
+	static const int64 c_WorkspaceCallSlackMs = 10000;
+
+	Result CallInWorkspace(Core::StringView path, Core::StringView name, Core::StringView args, int64 waitMs) {
+		Core::String problem;
+		Ied::CodeInstance* instance = Caller(problem);
+		if (!instance) return Refusal(problem.View());
+		if (!instance->May(Core::StringView("workspace.open"))) return Refusal(Core::StringView("the plugin's manifest does not ask for the permission workspace.open"));
+		Ied::Server* server = instance->m_Runtime->m_Server;
+		if (!server->IsMaster()) return Refusal(Core::StringView("IED::CallInWorkspace is the master's: run it in the plugin's master code (runtime.servers)"));
+		if (Ied::HostLockHeld()) return Refusal(Core::StringView("IED::CallInWorkspace waits for a workspace server: call it outside IED::HostLock and Atomically"));
+		FS::Path target = FS::CanonicalPath(Core::String(path).CStr());
+		if (target.IsEmpty()) return Refusal((Core::String("no such folder or solution: ") + path).View());
+		if (waitMs <= 0) waitMs = c_BindingWaitMs;
+		Core::String wsId;
+		{
+			Ied::ApiLock guard(server);
+			try {
+				Core::String relative;
+				wsId = server->m_Workspaces->OpenFor(target, relative)->m_WsId;
+			}
+			catch (Ied::RpcError& error) {
+				return Refusal(error.m_Message.View());
+			}
+		}
+		// AwaitReady takes the server lock itself, and lets it go while it waits.
+		int32 port = 0;
+		Core::String secret;
+		if (!server->m_Servers->AwaitReady(wsId.View(), Ied::c_ServerReadyMs, port, secret)) return Refusal((Core::String("the server of ") + target.View() + " is not ready").View());
+		Core::String control;
+		{
+			Ied::ApiLock guard(server);
+			Ied::WorkspaceServer* record = server->m_Servers->Find(wsId.View());
+			if (!record) return Refusal((Core::String("the server of ") + target.View() + " stopped").View());
+			control = record->m_Control;
+		}
+		Net::LocalStream stream = Net::LocalStream::Connect(control.CStr(), Launch::c_ConnectMs);
+		if (!stream.IsOpen()) return Refusal((Core::String("the server of ") + target.View() + " cannot be reached").View());
+		Ied::JsonWriter params;
+		params.BeginObject();
+		params.Field("wsId", wsId.View());
+		params.Field("name", name);
+		params.RawField("args", args.IsEmpty() ? Core::StringView("{}") : args);
+		params.IntField("waitMs", waitMs);
+		params.EndObject();
+		Launch::Reply reply = Launch::AskWithin(stream, Core::StringView("binding"), params.View(), (int32)(waitMs + c_WorkspaceCallSlackMs));
+		if (!reply.m_Ok) return Refusal(reply.m_Error.View());
+		// The reply is the response line; its result is the pipe method's {result}.
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(reply.m_Result.View(), *doc);
+		Serialization::DomNode answer = read.Ok() ? read.root.Member("result").Member("result") : Serialization::DomNode();
+		if (!answer.IsValid()) return Refusal(Core::StringView("the workspace server's answer does not read"));
+		return Answer(Ied::NodeJson(answer).View());
 	}
 
 	Core::Array<Workspace> Workspaces() {

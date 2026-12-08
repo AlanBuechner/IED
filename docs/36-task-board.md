@@ -212,13 +212,26 @@ Methods, all `ied.taskboard/<name>` with `wsId`:
 
 A file larger than one upload (64 MiB) is sent in parts of 32 MiB: `attach` with the same `upload` name and `done: false` until the last.
 
-Bindings: `taskboard.query` `{wsId, tool, args, by}` (every `ticket_*` tool's answer, for other plugins too). It consumes the chat plugin's `chat.start`, `chat.message`, `chat.stopTurn`, `chat.state`, `chat.delete`, `chat.archive`, `chat.unarchive`, `chat.restore` and `chat.set` (`docs/04` "Chats another plugin runs"), and in the browser `chat.modelMenu` and `chat.modelLabel`; it hears `turn.start`, `turn.end`, `chat.deleted`, `chat.archived`, `chat.restored` and `chat.modelChanged`.
+Bindings: `taskboard.query` `{wsId, tool, args, chatId?}` (every `ticket_*` tool's answer and `project_message`'s, tool `message`, for other plugins too). It consumes the chat plugin's `chat.start`, `chat.message`, `chat.stopTurn`, `chat.state`, `chat.delete`, `chat.archive`, `chat.unarchive`, `chat.restore` and `chat.set` (`docs/04` "Chats another plugin runs"), and in the browser `chat.modelMenu` and `chat.modelLabel`; it hears `turn.start`, `turn.end`, `chat.deleted`, `chat.archived`, `chat.restored` and `chat.modelChanged`.
 
 ## The AI's tools
 
-`ticket_list`, `ticket_read`, `ticket_create` (to the Backlog), `ticket_update` (fields, checklist, column), `ticket_comment`, `ticket_ready`. Drafts are the owner's alone: the tools neither list nor find them. The `task-board` skill says how to write a task another model can do alone.
+`ticket_list`, `ticket_read`, `ticket_create` (to the Backlog), `ticket_update` (fields, checklist, column), `ticket_comment`, `ticket_ready`; `project_message` (a task on another project's board, below). Drafts are the owner's alone: the tools neither list nor find them. The `task-board` skill says how to write a task another model can do alone.
 
 A chat running a task cannot move or finish its own task: the queue does that when its turn ends.
+
+### A message to another project
+
+Owner, 2026-12-07 (T-4): "we should have the ability for projects to send messages to other projects. that way agents that use some other project as a dependency can coordinate work on that project."
+
+`project_message {project, title, description?, column?, priority?, labels?, due?, checklist?, links?}` files a task on the board of a project this workspace uses that has a board of its own: a linked project (`@Engine`, docs/03 "Linked projects") or a package clone with a repository of its own (`packages/claymore/`, docs/31). It is how an agent that finds what a dependency needs - a bug in the engine, an API the game wants - asks that project's owner and agents for it instead of working around it here.
+
+- **Where its board is.** From the project's root upward, the first folder holding `.ied/` or else the top of its repository (holding `.git`); the project's root when there is neither (`BoardFolderOf`). A project whose board is this workspace's own (the workspace's root) is refused with "ticket_create"; a name no project has is refused with the projects that have boards of their own. Only in a trusted workspace (its linked folders are out of reach otherwise).
+- **Written as files, not through a server.** Each open workspace runs in a server process of its own (docs/01), so no workspace server holds another's board. The tool reads the board's files (`board.json`, the task files), takes the next id past every task file there, and writes only the new task's file (and any whose rank its place changed). It never writes `board.json`, which stays the project's own IED's; one that cannot be read refuses the message rather than being written over. The project's own IED, open now or later, reads the file as it reads one a pull brought ("A file changed on disk is read again"), so it shows at once in its Tasks activity.
+- **What it says.** The task goes to the first open column (or the open one named), headed `From the workspace <name> (<root>), which uses this project:`. Links in it are the target's own (workspace-relative there), so where it came from is said in words, not as a link. Only that project's owner marks it ready.
+- **Another machine** gets it when that repository's `.ied/tasks` is committed and pushed - the same way every task travels.
+
+Checked by `plugins/taskboard/code/tests/ProjectMessageTests.cf` (where a project's board is, the refusals, the file written after the others, a board.json it cannot read) and `tools/server-checks/tests/test_project_message.py` (a chat's `project_message` in a game's solution shows at once on the board of the engine's workspace, open in its own server).
 
 ## Settings
 

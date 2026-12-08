@@ -1,0 +1,170 @@
+include "Machines.ch"
+include "host/Server.ch"
+include "web/Json.ch"
+
+namespace IED::Machines
+{
+	static const char* c_MachinesPermission = "machines";
+	// How long past a call's own wait a workspace server waits for its master's answer.
+	static const int64 c_MasterSlackMs = 20000;
+	static const int64 c_FileWaitMs = 330000;
+
+	// The calling plugin's code when it may use the machines, outside the server lock (a call waits for another machine);
+	// null with `problem`.
+	static Ied::CodeInstance* Permitted(Core::String& problem) {
+		Ied::CodeInstance* instance = Ied::ApiCaller(problem);
+		if (!instance) return nullptr;
+		if (!instance->May(Core::StringView(c_MachinesPermission))) {
+			problem = Core::String("the plugin's manifest does not ask for the permission machines");
+			return nullptr;
+		}
+		if (Ied::HostLockHeld()) {
+			problem = Core::String("IED::Machines waits for other machines: call it outside IED::HostLock and Atomically");
+			return nullptr;
+		}
+		return instance;
+	}
+
+	// A workspace server's request of its master's link (master.machines.<verb>).
+	static bool AskMaster(Ied::Server* server, const char* verb, Core::StringView paramsJson, int64 timeoutMs, Core::String& result, Core::String& problem) {
+		return server->m_Master->Call(nullptr, (Core::String("master.machines.") + verb).View(), paramsJson, result, problem, (int32)timeoutMs);
+	}
+
+	// A member of the master's answer as JSON text.
+	static bool AnswerMember(Core::StringView answer, const char* member, Core::String& json, Core::String& problem) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(answer, *doc);
+		if (!read.Ok()) {
+			problem = Core::String("the master's answer does not read");
+			return false;
+		}
+		json = Ied::NodeJson(read.root.Member(member));
+		return true;
+	}
+
+	static Ied::MachineLink* MastersLink(Ied::CodeInstance* instance, const char* what, Core::String& problem) {
+		Ied::MachineLink* link = instance->m_Runtime->m_Server->m_MachineLink;
+		if (!link) problem = (Core::String(what) + " is the master's: run it in the plugin's master code (runtime.servers)");
+		return link;
+	}
+
+	Core::String StateJson(Core::String& problem) {
+		Ied::CodeInstance* instance = Permitted(problem);
+		if (!instance) return Core::String();
+		Ied::Server* server = instance->m_Runtime->m_Server;
+		if (server->m_MachineLink) return server->m_MachineLink->StateJson();
+		Core::String result;
+		if (!AskMaster(server, "state", Core::StringView("{}"), 10000, result, problem)) return Core::String();
+		return result;
+	}
+
+	bool Call(Core::StringView machine, Core::StringView method, Core::StringView paramsJson, int64 timeoutMs, Core::String& resultJson, Core::String& problem) {
+		Ied::CodeInstance* instance = Permitted(problem);
+		if (!instance) return false;
+		Ied::Server* server = instance->m_Runtime->m_Server;
+		if (timeoutMs <= 0) timeoutMs = c_CallWaitMs;
+		if (timeoutMs > c_LongestCallWaitMs) timeoutMs = c_LongestCallWaitMs;
+		if (server->m_MachineLink) return server->m_MachineLink->Call(machine, method, paramsJson, timeoutMs, resultJson, problem);
+		Ied::JsonWriter params;
+		params.BeginObject();
+		params.Field("machine", machine);
+		params.Field("method", method);
+		params.RawField("params", paramsJson.IsEmpty() ? Core::StringView("{}") : paramsJson);
+		params.IntField("timeoutMs", timeoutMs);
+		params.EndObject();
+		Core::String answer;
+		if (!AskMaster(server, "call", params.View(), timeoutMs + c_MasterSlackMs, answer, problem)) return false;
+		return AnswerMember(answer.View(), "result", resultJson, problem);
+	}
+
+	bool Serve(Core::StringView method, Handler handler, Core::String& problem) {
+		Ied::CodeInstance* instance = Permitted(problem);
+		if (!instance) return false;
+		Ied::MachineLink* link = MastersLink(instance, "IED::Machines::Serve", problem);
+		if (!link) return false;
+		Core::String prefix = instance->m_PluginId + "/";
+		if (!method.StartsWith(prefix.View()) || method.ByteLength() <= prefix.ByteLength()) {
+			problem = ((Core::String("a plugin's machine method is named \"") + prefix.View()) + "<name>\"");
+			return false;
+		}
+		Ied::Server* server = instance->m_Runtime->m_Server;
+		// The plugin's handler runs as its methods do: known as the plugin's code, guarded, and counted as running so its
+		// code does not unload under it.
+		Ied::MachineHandler wrapped = [instance, server, handler](Core::StringView from, const Serialization::DomNode& params) -> Result {
+			{
+				Threading::LockGuard guard(server->m_Lock);
+				if (instance->m_Stopping || instance->m_State != Ied::CodeState::Active)
+					return Refusal(((Core::String("the plugin ") + instance->m_PluginId.View()) + " is not running here").View());
+				instance->m_Running += 1;
+			}
+			Result* answer = new Result();
+			Core::String caller = Core::String(from);
+			Serialization::DomNode given = params;
+			Core::String failed;
+			bool ran = false;
+			{
+				Ied::CodeScope scope(instance);
+				ran = Ied::GuardedCall(instance, [handler, caller, given, answer]() { *answer = handler(caller.View(), given); }, failed);
+			}
+			{
+				Threading::LockGuard guard(server->m_Lock);
+				instance->m_Running -= 1;
+				if (instance->m_Running == 0) instance->m_Idle.NotifyAll();
+			}
+			if (!ran) return Refusal(((Core::String("the plugin ") + instance->m_PluginId.View()) + ": " + failed.View()).View());
+			return *answer;
+		};
+		return link->Serve(method, instance->m_PluginId.View(), wrapped, problem);
+	}
+
+	bool SetCard(Core::StringView partJson, Core::String& problem) {
+		Ied::CodeInstance* instance = Permitted(problem);
+		if (!instance) return false;
+		Ied::MachineLink* link = MastersLink(instance, "IED::Machines::SetCard", problem);
+		return link && link->SetCardPart(instance->m_PluginId.View(), partJson, problem);
+	}
+
+	bool PutFile(Core::StringView path, Core::String& hash, Core::String& problem) {
+		Ied::CodeInstance* instance = Permitted(problem);
+		if (!instance) return false;
+		Ied::Server* server = instance->m_Runtime->m_Server;
+		if (server->m_MachineLink) return server->m_MachineLink->PutFile(path, hash, problem);
+		Ied::JsonWriter params;
+		params.BeginObject();
+		params.Field("path", path);
+		params.EndObject();
+		Core::String answer;
+		Core::String json;
+		if (!AskMaster(server, "putFile", params.View(), c_FileWaitMs, answer, problem) || !AnswerMember(answer.View(), "hash", json, problem)) return false;
+		Serialization::DomDoc doc;
+		hash = Core::String(Serialization::ReadJson(json.View(), doc).root.AsView());
+		return true;
+	}
+
+	bool GetFile(Core::StringView hash, Core::StringView path, Core::String& problem) {
+		Ied::CodeInstance* instance = Permitted(problem);
+		if (!instance) return false;
+		Ied::Server* server = instance->m_Runtime->m_Server;
+		if (server->m_MachineLink) return server->m_MachineLink->GetFile(hash, path, problem);
+		Ied::JsonWriter params;
+		params.BeginObject();
+		params.Field("hash", hash);
+		params.Field("path", path);
+		params.EndObject();
+		Core::String answer;
+		return AskMaster(server, "getFile", params.View(), c_FileWaitMs, answer, problem);
+	}
+
+	bool Missing(Core::StringView hashesJson, Core::String& missingJson, Core::String& problem) {
+		Ied::CodeInstance* instance = Permitted(problem);
+		if (!instance) return false;
+		Ied::Server* server = instance->m_Runtime->m_Server;
+		if (server->m_MachineLink) return server->m_MachineLink->Missing(hashesJson, missingJson, problem);
+		Ied::JsonWriter params;
+		params.BeginObject();
+		params.RawField("hashes", hashesJson);
+		params.EndObject();
+		Core::String answer;
+		return AskMaster(server, "missing", params.View(), 90000, answer, problem) && AnswerMember(answer.View(), "missing", missingJson, problem);
+	}
+}

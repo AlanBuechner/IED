@@ -1,5 +1,5 @@
 // The desktop app on Linux (docs/27 "Linux"): one process with many windows (GtkWindow.ch), the server reached (and
-// started) off the UI thread, and the watch that starts it again - the Windows app's (desktop/App.ch) behaviour on GTK
+// started) off the UI thread, and the watch that starts it again - the Windows app's (desktop/App.ch) behavior on GTK
 // and WebKitGTK. Everything but the resolver threads and the watch runs on the UI thread; what those threads hand over
 // goes through `lock` and shell_post.
 #if defined(PLATFORM_LINUX)

@@ -58,15 +58,65 @@ namespace Ai
 	}
 
 	// Qwen's <parameter=key>value</parameter> blocks as a JSON object: a value that reads as JSON is kept as JSON.
+	// A bare run of digits or a bool stays JSON too: a model that writes "<parameter=tail>12</parameter>" means a number,
+	// and a quoted string it meant as one (B-135: as text it became "12", which no integer parameter accepts).
+	static bool IsBareLiteral(Core::StringView value) {
+		if (value == "true" || value == "false" || value == "null") return true;
+		if (value.IsEmpty()) return false;
+		const int64 from = value.ByteAt(0) == '-' ? 1 : 0;
+		if (from >= value.ByteLength()) return false;
+		for (int64 i = from; i < value.ByteLength(); ++i)
+			if (value.ByteAt(i) < '0' || value.ByteAt(i) > '9') return false;
+		return true;
+	}
+
+	const char* c_ParameterClose = "</parameter>";
+
+	// A closing tag ends its value when the next thing is another parameter, the function's close or the body's end: a
+	// closing tag quoted in a value's prose is followed by more of that prose.
+	static bool EndsParameter(Core::StringView after) {
+		const Core::StringView rest = after.Trimmed();
+		return rest.IsEmpty() || rest.StartsWith(Core::StringView("<parameter=")) || rest.StartsWith(Core::StringView("</function>"));
+	}
+
+	// The index in `value` of the closing tag that ends the parameter value starting there: the first one that ends it, else
+	// the first one at all (a malformed block keeps its reading); -1 when there is none.
+	static int64 ParameterCloseAt(Core::StringView value) {
+		const Core::StringView close = Core::StringView(c_ParameterClose);
+		int64 firstAt = -1;
+		int64 from = 0;
+		for (;;) {
+			const int64 at = value.IndexOf(close, from);
+			if (at < 0) return firstAt;
+			if (firstAt < 0) firstAt = at;
+			const int64 after = at + close.ByteLength();
+			if (EndsParameter(value.Substring(after, value.ByteLength() - after))) return at;
+			from = after;
+		}
+	}
+
+	// A value is the text between its opening tag's newline and its closing tag's newline.
+	static Core::StringView ParameterValue(Core::StringView raw) {
+		if (raw.IsEmpty() || raw.ByteAt(raw.ByteLength() - 1) != '\n') return raw;
+		return raw.Substring(0, raw.ByteLength() - 1);
+	}
+
 	static Core::String QwenArguments(Core::StringView body) {
-		Core::Regex parameter = Core::Regex("(?s)<parameter=([^>\\s]+)>\\n?(.*?)\\n?</parameter>");
+		Core::Regex opener = Core::Regex("<parameter=([^>\\s]+)>\\n?");
 		IED::JsonWriter json;
 		json.BeginObject();
-		for (const Core::RegexMatch& found : parameter.FindAll(body)) {
+		Core::StringView rest = body;
+		Core::RegexMatch found;
+		while (opener.Search(rest, found)) {
+			const Core::StringView afterOpen = rest.Substring(found.End(), rest.ByteLength() - found.End());
+			const int64 closeAt = ParameterCloseAt(afterOpen);
+			if (closeAt < 0) break;
 			json.Key(found.Group(1));
-			Core::StringView value = found.Group(2);
-			if (ReadJsonNode(value).IsValid()) json.Raw(value);
+			const Core::StringView value = ParameterValue(afterOpen.Substring(0, closeAt));
+			if (ReadJsonNode(value).IsValid() || IsBareLiteral(value)) json.Raw(value);
 			else json.String(value);
+			const int64 next = closeAt + Core::StringView(c_ParameterClose).ByteLength();
+			rest = afterOpen.Substring(next, afterOpen.ByteLength() - next);
 		}
 		json.EndObject();
 		return json.ToString();

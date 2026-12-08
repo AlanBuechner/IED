@@ -60,6 +60,29 @@
 			"x-ied-tiers": ["app"],
 			"x-ied-shared": false,
 			"description": "A PEM file of CA certificates trusted for the config server's https besides the system's (a NAS's own CA); empty trusts the system's alone."
+		},
+		"machines.enabled": {
+			"type": "boolean",
+			"default": false,
+			"x-ied-tiers": ["app"],
+			"x-ied-shared": false,
+			"description": "This machine joins the machines of the config server it follows (docs/37): it is listed there with what it is and the projects it exposes, and the owner's other machines - each with a reader token of that config server - may run work here: commands in its exposed projects or in copies of theirs, chats, IED updates. Off, it is not listed, takes no work and calls no other machine."
+		},
+		"machines.projects": {
+			"type": "array",
+			"default": [],
+			"x-ied-tiers": ["app"],
+			"x-ied-shared": false,
+			"description": "The projects this machine exposes to the owner's other machines (docs/37): each a folder or a .iedsln, with the name the others know it by (the folder's name when none is given). Nothing else of this machine's disk is reachable from them.",
+			"items": {
+				"type": "object",
+				"required": ["path"],
+				"additionalProperties": false,
+				"properties": {
+					"path": { "type": "string", "minLength": 1 },
+					"name": { "type": "string", "minLength": 1 }
+				}
+			}
 		}
 	}
 }

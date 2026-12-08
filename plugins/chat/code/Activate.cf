@@ -1,9 +1,11 @@
 // The ied.chat plugin's entry (docs/26 "Built-ins on the API"): in a workspace server the chats of every workspace it
-// is loaded for, their topics and the chat.* methods; in the master the Claude account alone - the aiusage topic,
-// ai.usage, ai.claude.* and the ai.claude.account binding the workspace servers' copies ask (docs/01 "Processes").
+// is loaded for, their topics and the chat.* methods; in the master the Claude account - the aiusage topic, ai.usage,
+// ai.claude.* and the ai.claude.account binding the workspace servers' copies ask (docs/01 "Processes") - and what the
+// owner's other machines call (docs/37): Claude run here for their chats, and their chats' messages to this one's.
 include "ChatService.ch"
 include "chats/Resources.ch"
 include "chats/PluginChats.ch"
+include "chats/MachineChats.ch"
 
 namespace Ai
 {
@@ -12,6 +14,9 @@ namespace Ai
 		if (context.Server() == "master") {
 			ClaudeAccount* account = new ClaudeAccount(&context);
 			AccountKeeper* keeper = new AccountKeeper();
+			keeper->m_Relay = new ClaudeRelay(&context, account);
+			keeper->m_Relay->Serve();
+			ServeMachineChats(context);
 			IED::PluginContext* plugin = &context;
 			context.StartThread([plugin, account, keeper]() { KeepAccount(plugin, account, keeper); });
 			context.OnDeactivate([plugin, keeper]() {
@@ -23,6 +28,7 @@ namespace Ai
 		Chats* chats = new Chats(&context);
 		ProvideChatResources(context, chats);
 		ProvidePluginChats(context, chats);
+		ProvideMachineChats(context, chats);
 		context.OnWorkspace([chats](const IED::Workspace& ws) { chats->WorkspaceOpened(ws); });
 	}
 }

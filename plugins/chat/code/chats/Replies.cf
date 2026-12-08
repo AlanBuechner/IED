@@ -2,6 +2,7 @@ include "Replies.ch"
 include "ChatService.ch"
 include "aitools/Background.ch"
 include "aitools/ChatTools.ch"
+include "chats/MachineChats.ch"
 
 namespace Ai
 {
@@ -68,7 +69,45 @@ namespace Ai
 		return out.ToString();
 	}
 
-	Core::String ReplyCall(Core::StringView chatId) { return (Core::String("chat_send({\"chat\": \"") + chatId) + "\", \"text\": \"...\"})"; }
+	Core::String ReplyCall(Core::StringView chatId) {
+		Core::String id;
+		Core::String machine;
+		if (SplitRemoteChatId(chatId, id, machine)) return ((Core::String("chat_send({\"machine\": \"") + machine.View()) + "\", \"chat\": \"" + id.View()) + "\", \"text\": \"...\"})";
+		return (Core::String("chat_send({\"chat\": \"") + chatId) + "\", \"text\": \"...\"})";
+	}
+
+	bool IsRemoteChatId(Core::StringView id) { return id.IndexOf('@', 0) > 0; }
+
+	Core::Array<ReplyOwed*> RemoteAwaits(const Chat* chat) {
+		Core::Array<ReplyOwed*> remote;
+		for (ReplyOwed* awaited : chat->m_Awaits)
+			if (IsRemoteChatId(awaited->m_ChatId.View())) remote.Push(awaited);
+		return remote;
+	}
+
+	void AwaitRemote(Chat* creditor, Core::StringView remoteId, Core::StringView title, int64 hops, bool question) {
+		ReplyOwed* awaited = nullptr;
+		for (ReplyOwed* each : creditor->m_Awaits)
+			if (each->m_ChatId.View() == remoteId) awaited = each;
+		if (!awaited) {
+			awaited = new ReplyOwed();
+			awaited->m_ChatId = Core::String(remoteId);
+			creditor->m_Awaits.Push(awaited);
+		}
+		if (!title.IsEmpty()) awaited->m_Title = Core::String(title);
+		awaited->m_SinceMs = ChatNowMs();
+		awaited->m_Hops = hops;
+		awaited->m_Question = awaited->m_Question || question;
+	}
+
+	bool DropRemoteAwait(Chat* creditor, Core::StringView remoteId) {
+		for (int64 i = 0; i < creditor->m_Awaits.Count(); ++i) {
+			if (creditor->m_Awaits[i]->m_ChatId.View() != remoteId) continue;
+			creditor->m_Awaits.RemoveAt(i);
+			return true;
+		}
+		return false;
+	}
 
 	// --- Debts (Chats members) -------------------------------------------------------------------------------------------
 
@@ -98,9 +137,11 @@ namespace Ai
 			ReplyOwed* owed = debtor->m_Owes[i];
 			if (owed->m_ChatId.View() != creditorId) continue;
 			debtor->m_Owes.RemoveAt(i);
-			// The answer to a question back: the chat that asked owed this one a reply when it asked, and owes it again.
+			// The answer to a question back: the chat that asked owed this one a reply when it asked, and owes it again - one
+			// of another machine there, where its debt is kept (the message says so, MachineChats.ch).
 			Chat* creditor = ChatNamed(m_Chats, creditorId);
 			if (owed->m_Question && creditor) Owe(creditor, debtor, owed->m_Hops, false);
+			if (owed->m_Question && IsRemoteChatId(creditorId)) AwaitRemote(debtor, creditorId, owed->m_Title.View(), owed->m_Hops, false);
 			RepliesChanged(debtor->m_WsId.View());
 			return owed;
 		}
@@ -115,12 +156,17 @@ namespace Ai
 			WriteReplies(json, chat->m_Owes);
 			WriteReplies(json, chat->m_Awaits);
 			before.At(chat->m_ChatId) = json.ToString();
-			chat->m_Awaits.Clear();
+			chat->m_Awaits = RemoteAwaits(chat);
 		}
 		for (Chat* debtor : chats) {
 			int64 at = 0;
 			while (at < debtor->m_Owes.Count()) {
 				ReplyOwed* owed = debtor->m_Owes[at];
+				// Owed to a chat of another machine: its awaits are there.
+				if (IsRemoteChatId(owed->m_ChatId.View())) {
+					at += 1;
+					continue;
+				}
 				Chat* creditor = ChatNamed(chats, owed->m_ChatId.View());
 				// A creditor that is gone - deleted - is owed nothing.
 				if (!creditor) {
@@ -183,14 +229,17 @@ namespace Ai
 		Core::Array<ReplyOwed*> owes = debtor->m_Owes;
 		for (ReplyOwed* owed : owes) {
 			Chat* creditor = ChatNamed(m_Chats, owed->m_ChatId.View());
-			if (!creditor) continue;
+			const bool remote = IsRemoteChatId(owed->m_ChatId.View());
+			if (!creditor && !remote) continue;
 			bool paid = false;
 			const char* reply = "";
 			Core::String text = EndedWithoutReply(turn->m_Stop.View(), answer.View(), paid, reply);
 			if (text.IsEmpty()) continue;
 			const int64 hops = owed->m_Hops;
-			if (paid) Pay(debtor, owed->m_ChatId.View());
-			Deliver(creditor, text.View(), debtor, hops, reply);
+			const Core::String creditorId = owed->m_ChatId;
+			if (paid) Pay(debtor, creditorId.View());
+			if (remote) SendAcross(m_Context, creditorId.View(), text.View(), debtor, hops, Core::StringView(reply), paid);
+			else Deliver(creditor, text.View(), debtor, hops, reply);
 		}
 		RepliesChanged(debtor->m_WsId.View());
 	}
@@ -199,9 +248,14 @@ namespace Ai
 		Core::Array<ReplyOwed*> owes = debtor->m_Owes;
 		debtor->m_Owes.Clear();
 		for (ReplyOwed* owed : owes) {
+			const Core::StringView gone = Core::StringView("It was deleted before it replied, so no reply will come from it.");
+			if (IsRemoteChatId(owed->m_ChatId.View())) {
+				SendAcross(m_Context, owed->m_ChatId.View(), gone, debtor, owed->m_Hops, Core::StringView("notice"), true);
+				continue;
+			}
 			Chat* creditor = ChatNamed(m_Chats, owed->m_ChatId.View());
 			if (!creditor || creditor == debtor) continue;
-			Deliver(creditor, Core::StringView("It was deleted before it replied, so no reply will come from it."), debtor, owed->m_Hops, "notice");
+			Deliver(creditor, gone, debtor, owed->m_Hops, "notice");
 		}
 	}
 }

@@ -1,8 +1,9 @@
 // The taskboard.query binding (docs/36 "The AI's tools"): every ticket_* tool's answer, for the tools and for other
-// plugins - {wsId, tool: list|read|create|update|comment|ready, args, chatId?} -> {text}. `chatId` is the chat that asks:
+// plugins - {wsId, tool: list|read|create|update|comment|ready|message, args, chatId?} -> {text}. `chatId` is the chat that asks:
 // one working on a task neither moves nor finishes that task, since the queue does when its turn ends.
 
 include "TaskBoardService.ch"
+include "messages/ProjectMessage.ch"
 include "queue/TaskMessage.ch"
 
 namespace TaskBoard
@@ -178,7 +179,29 @@ namespace TaskBoard
 		return Core::String();
 	}
 
+	static IED::Result TextAnswer(Core::StringView text) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("text", text);
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	// project_message: another project's board, in its own folder, written as its files are and outside every lock (none
+	// of this workspace's board changes); a workspace server that has that project open reads them through its watcher.
+	static IED::Result Message(const Serialization::DomNode& args) {
+		try {
+			IED::Workspace from = WorkspaceOrThrow(args.Member("wsId").AsView());
+			MessageTarget target = FindMessageTarget(from, args.Member("args").Member("project").AsView());
+			return TextAnswer(FileMessage(target, args.Member("args"), from, NowMs()).View());
+		}
+		catch (IED::RpcError& error) {
+			return IED::Refusal(error.m_Message.View());
+		}
+	}
+
 	static IED::Result Query(TaskBoardService* service, const Serialization::DomNode& args) {
+		if (args.Member("tool").AsView() == "message") return Message(args);
 		Core::String text;
 		TicketBoard* board = nullptr;
 		try {
@@ -190,11 +213,7 @@ namespace TaskBoard
 			return IED::Refusal(error.m_Message.View());
 		}
 		service->Save(board);
-		IED::JsonWriter json;
-		json.BeginObject();
-		json.Field("text", text.View());
-		json.EndObject();
-		return IED::Answer(json.View());
+		return TextAnswer(text.View());
 	}
 
 	void ProvideQuery(TaskBoardService* service) {
@@ -223,4 +242,5 @@ namespace TaskBoard
 	IED::ToolResult TicketUpdateTool(const IED::ToolCall& call) { return Through("update", call); }
 	IED::ToolResult TicketCommentTool(const IED::ToolCall& call) { return Through("comment", call); }
 	IED::ToolResult TicketReadyTool(const IED::ToolCall& call) { return Through("ready", call); }
+	IED::ToolResult ProjectMessageTool(const IED::ToolCall& call) { return Through("message", call); }
 }

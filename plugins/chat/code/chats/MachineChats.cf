@@ -1,0 +1,683 @@
+include "api/Machines.ch"
+include "MachineChats.ch"
+include "Replies.ch"
+include "Privacy.ch"
+include "Uses.ch"
+include "aitools/ChatTools.ch"
+include "run/Effort.ch"
+include "Pages.ch"
+
+namespace Ai
+{
+	const int64 c_MachineChatPollNs = 250000000;
+	const int64 c_MachineChatRunClearNs = 30000000000;   // how long a move waits for the turn that asked it to let go
+
+	static int64 MachineChatNowMs() { return Platform::UnixTimeNs() / 1000000; }
+
+	// --- Names ---------------------------------------------------------------------------------------------------------
+
+	Core::String RemoteChatId(Core::StringView chatId, Core::StringView machine) { return (Core::String(chatId) + "@") + machine; }
+
+	bool SplitRemoteChatId(Core::StringView id, Core::String& chatId, Core::String& machine) {
+		const int64 at = id.IndexOf('@', 0);
+		if (at <= 0 || at + 1 >= id.ByteLength()) return false;
+		chatId = Core::String(id.Substring(0, at));
+		machine = Core::String(id.Substring(at + 1, id.ByteLength() - at - 1));
+		return true;
+	}
+
+	Core::String LocalizedChatId(Core::StringView id, Core::StringView from, Core::StringView self) {
+		if (id.IsEmpty()) return Core::String();
+		Core::String chatId;
+		Core::String machine;
+		if (!SplitRemoteChatId(id, chatId, machine)) return RemoteChatId(id, from);
+		return machine == self ? chatId : Core::String(id);
+	}
+
+	Core::String ExposedProjectPath(Core::StringView settingJson, Core::StringView name, Core::String& problem) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode list = Serialization::ReadJson(settingJson, *doc).root;
+		Core::Array<Core::String> names;
+		Core::Array<Core::String> paths;
+		for (int64 i = 0; list.Kind() == Serialization::DomKind::Array && i < list.Count(); ++i) {
+			Serialization::DomNode entry = list.At(i);
+			Core::StringView path = entry.Kind() == Serialization::DomKind::String ? entry.AsView() : entry.Member("path").AsView();
+			if (path.Trimmed().IsEmpty()) continue;
+			Core::String entryName = Core::String(entry.Member("name").AsView());
+			if (entryName.IsEmpty()) {
+				FS::Path folder = FS::Path(path).Normalized();
+				if (folder.Extension() == ".iedsln") folder = folder.Parent();
+				entryName = Core::String(folder.FileName());
+			}
+			names.Push(entryName);
+			paths.Push(Core::String(path));
+		}
+		if (name.IsEmpty() && paths.Count() == 1) return paths[0];
+		for (int64 i = 0; i < names.Count(); ++i)
+			if (names[i].View() == name) return paths[i];
+		Core::StringBuilder said;
+		if (names.IsEmpty()) said.Append("this machine exposes no project (machines.projects)");
+		else {
+			said.Append(name.IsEmpty() ? "name the project: this machine exposes " : "this machine exposes no project of that name; it exposes ");
+			for (int64 i = 0; i < names.Count(); ++i) {
+				if (i > 0) said.Append(", ");
+				said.Append(names[i].View());
+			}
+		}
+		problem = said.ToString();
+		return Core::String();
+	}
+
+	Chat* RemoteSender(Core::StringView remoteId, Core::StringView title) {
+		Chat* sender = new Chat();
+		sender->m_ChatId = Core::String(remoteId);
+		sender->m_Title = Core::String(title.IsEmpty() ? Core::StringView("a chat") : title);
+		return sender;
+	}
+
+	// --- The master: the other machines' requests, handed to the workspace servers -----------------------------------------
+
+	// The workspace of each chat of this machine the others may reach (chat-routes.json in the plugin's state).
+	class ChatRoutes
+	{
+		[operator("create")] public void Init() {}
+
+		[operator("create")]
+		public void Init(IED::PluginContext* context) {
+			this.m_File = Core::String((FS::Path(context->StateFolder().View()) / "chat-routes.json").View());
+			FS::File opened = FS::File(m_File.CStr(), "rb");
+			if (!opened.IsOpen()) return;
+			Serialization::DomDoc* doc = new Serialization::DomDoc();
+			Serialization::DomNode routes = Serialization::ReadJson(opened.ReadText().View(), *doc).root.Member("routes");
+			opened.Close();
+			for (int64 i = 0; routes.Kind() == Serialization::DomKind::Object && i < routes.Count(); ++i) m_Paths.At(Core::String(routes.KeyAt(i))) = Core::String(routes.ValueAt(i).AsView());
+		}
+
+		public Core::String PathOf(Core::StringView chatId) {
+			Threading::LockGuard guard(m_Lock);
+			Core::String path;
+			m_Paths.TryGet(Core::String(chatId), path);
+			return path;
+		}
+
+		public void Add(Core::StringView chatId, Core::StringView path) {
+			if (chatId.IsEmpty() || path.IsEmpty()) return;
+			Threading::LockGuard guard(m_Lock);
+			Core::String known;
+			if (m_Paths.TryGet(Core::String(chatId), known) && known.View() == path) return;
+			m_Paths.At(Core::String(chatId)) = Core::String(path);
+			IED::JsonWriter json;
+			json.BeginObject();
+			json.Key(Core::StringView("routes"));
+			json.BeginObject();
+			for (Core::KeyValue<Core::String, Core::String>& entry : m_Paths) json.Field(entry.key.CStr(), entry.value.View());
+			json.EndObject();
+			json.EndObject();
+			FS::WriteFileAtomically(m_File.CStr(), (const void*)json.View().Data(), json.View().ByteLength());
+		}
+
+		private Threading::Mutex m_Lock;
+		private Core::HashMap<Core::String, Core::String> m_Paths;
+		private Core::String m_File;
+	}
+
+	// `params` for the workspace server: its members with `op` and `machine`, the caller as the config server named it.
+	static Core::String WithOp(const Serialization::DomNode& params, Core::StringView op, Core::StringView machine) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		for (int64 i = 0; params.Kind() == Serialization::DomKind::Object && i < params.Count(); ++i) {
+			Core::StringView key = params.KeyAt(i);
+			if (key == "op" || key == "machine" || key == "wsId") continue;
+			json.RawField(Core::String(key).CStr(), IED::NodeJson(params.ValueAt(i)).View());
+		}
+		json.Field("op", op);
+		json.Field("machine", machine);
+		json.EndObject();
+		return json.ToString();
+	}
+
+	static IED::Result HandOn(IED::PluginContext* context, ChatRoutes* routes, Core::StringView op, Core::StringView from, const Serialization::DomNode& params) {
+		const bool byProject = op == "create" || op == "list" || op == "receive";
+		Core::String problem;
+		Core::String path;
+		if (byProject) path = ExposedProjectPath(context->Setting(Core::StringView("machines.projects"), Core::StringView("")).View(), params.Member("project").AsView(), problem);
+		else {
+			path = routes->PathOf(params.Member("chat").AsView());
+			if (path.IsEmpty()) problem = (Core::String("no chat ") + params.Member("chat").AsView()) + " here that another machine may reach: only a chat that messaged another machine, or one another machine started or moved here";
+		}
+		if (path.IsEmpty()) return IED::Refusal(problem.View());
+		const int64 wait = op == "receive" ? c_MachineChatReceiveMs : c_MachineChatWaitMs;
+		IED::Result result = IED::CallInWorkspace(path.View(), Core::StringView("chat.machine"), WithOp(params, op, from).View(), wait);
+		if (result.Ok() && byProject && op != "list") {
+			Serialization::DomDoc* doc = new Serialization::DomDoc();
+			routes->Add(Serialization::ReadJson(result.m_Json.View(), *doc).root.Member("chatId").AsView(), path.View());
+		}
+		return result;
+	}
+
+	void ServeMachineChats(IED::PluginContext& context) {
+		ChatRoutes* routes = new ChatRoutes(&context);
+		IED::PluginContext* at = &context;
+		context.Provide(Core::StringView("chat.route"), [routes](const Serialization::DomNode& args) -> IED::Result {
+			routes->Add(args.Member("chatId").AsView(), args.Member("path").AsView());
+			return IED::Answer(Core::StringView("{}"));
+		});
+		const char*[6] ops = { "create", "send", "read", "state", "list", "receive" };
+		for (int64 i = 0; i < 6; ++i) {
+			Core::String op = Core::String(ops[i]);
+			Core::String problem;
+			if (!IED::Machines::Serve((Core::String("ied.chat/chat.") + op.View()).View(), [at, routes, op](Core::StringView from, const Serialization::DomNode& params) -> IED::Result {
+				return HandOn(at, routes, op.View(), from, params);
+			}, problem)) context.Log((Core::String("the other machines' chats are not served: ") + problem.View()).View());
+		}
+	}
+
+	// --- A workspace server: the requests the master hands on ---------------------------------------------------------
+
+	// The workspace `wsId` this server's chats know, waiting a moment for one that just opened (and for the chat `chatId`
+	// in it, when one is named): false when it does not come.
+	static bool AwaitWorkspace(IED::PluginContext* context, Chats* chats, Core::StringView wsId, Core::StringView chatId, IED::Workspace& ws) {
+		const int64 deadline = MachineChatNowMs() + c_MachineChatWorkspaceWaitMs;
+		for (;;) {
+			if (IED::FindWorkspace(wsId, ws)) {
+				if (chatId.IsEmpty()) return true;
+				IED::HostLock guard(*context);
+				for (Chat* chat : chats->InWorkspace(wsId))
+					if (chat->m_ChatId.View() == chatId) return true;
+			}
+			if (MachineChatNowMs() > deadline) return false;
+			Threading::Thread::Sleep(c_MachineChatPollNs);
+		}
+	}
+
+	static Chat* ChatIn(Chats* chats, Core::StringView wsId, Core::StringView chatId) {
+		for (Chat* chat : chats->InWorkspace(wsId))
+			if (chat->m_ChatId.View() == chatId) return chat;
+		return nullptr;
+	}
+
+	static Core::String Described(const Chat* chat) {
+		Core::StringBuilder out;
+		DescribeChat(out, chat);
+		return out.ToString();
+	}
+
+	static IED::Result CreateHere(IED::PluginContext* context, Chats* chats, const IED::Workspace& ws, const Serialization::DomNode& args) {
+		ChatMode mode = ChatMode::Agent;
+		if (args.Member("mode").IsValid() && !ReadChatMode(args.Member("mode").AsView(), mode)) return IED::Refusal(Core::StringView("mode must be ask, plan or agent"));
+		Core::StringView model = args.Member("model").AsView();
+		Core::StringView effort = args.Member("effort").AsView();
+		Core::Array<Core::String> problems;
+		Core::Array<ModelProfile*> models = ReadModels(context->Setting(Core::StringView("ai.models"), WsId(ws)).View(), problems);
+		if (model.IsEmpty() || !FindModel(models, model)) {
+			Core::StringBuilder known;
+			for (const ModelProfile* profile : models) {
+				if (!known.IsEmpty()) known.Append(", ");
+				known.Append(profile->m_Name.View());
+			}
+			return IED::Refusal(((Core::String("there is no model ") + model) + " there; its models are " + known.View()).View());
+		}
+		if (effort.IsEmpty() || (effort != "default" && !IsEffort(effort))) return IED::Refusal(Core::StringView("name the effort: low, medium, high, xhigh, max or default"));
+		ChatPrivacy privacy = ReadPrivacy(args.Member("privacy"));
+		Core::String refusal = ModelRefusal(models, model, privacy);
+		if (!refusal.IsEmpty()) return IED::Refusal(refusal.View());
+		Chat* sender = RemoteSender(RemoteChatId(args.Member("from").Member("chat").AsView(), args.Member("machine").AsView()).View(), args.Member("from").Member("title").AsView());
+		Core::StringView title = args.Member("title").AsView();
+		Chat* made = chats->Create(ws, title.IsEmpty() ? Core::StringView(c_NewChatTitle) : title, mode, Core::StringView(""));
+		made->m_Privacy = JoinPrivacy(made->m_Privacy, privacy);
+		made->m_StartedBy = sender->m_ChatId;
+		made->m_Use = Core::String(c_UseAgent);
+		made->m_PinnedModel = Core::String(model);
+		made->m_Effort = effort == "default" ? Core::String() : Core::String(effort);
+		const int64 hops = args.Member("hops").AsInt();
+		const bool requires = args.Member("requireReply").AsBool();
+		if (requires) chats->Owe(made, sender, hops, false);
+		chats->Deliver(made, args.Member("text").AsView(), sender, hops, requires ? "required" : "");
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("chatId", made->m_ChatId.View());
+		json.Field("title", made->m_Title.View());
+		json.Field("said", Described(made).View());
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	static IED::Result SendHere(Chats* chats, Chat* chat, const Serialization::DomNode& args) {
+		Chat* sender = RemoteSender(RemoteChatId(args.Member("from").Member("chat").AsView(), args.Member("machine").AsView()).View(), args.Member("from").Member("title").AsView());
+		const int64 hops = args.Member("hops").AsInt();
+		// What the sender's own debts say (ChatTools.cf SendRun): it paid the reply this chat awaited from it - a question
+		// back's answer puts this chat back in its debt - and it requires one now.
+		if (args.Member("paid").AsBool()) DropRemoteAwait(chat, sender->m_ChatId.View());
+		if (args.Member("paidQuestion").AsBool()) chats->Owe(chat, sender, hops, false);
+		if (args.Member("owe").AsBool()) chats->Owe(chat, sender, hops, args.Member("question").AsBool());
+		Core::String reply = Core::String(args.Member("reply").AsView());
+		const bool started = chats->Deliver(chat, args.Member("text").AsView(), sender, hops, reply.CStr());
+		chats->Changed(chat);
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.BoolField("started", started);
+		json.Field("title", chat->m_Title.View());
+		json.Field("said", Described(chat).View());
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	static IED::Result StateHere(Chats* chats, Chat* chat, const IED::Workspace& ws) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.BoolField("running", chat->m_Run != nullptr);
+		json.Field("said", Described(chat).View());
+		if (chat->m_State == ChatState::Suspended) json.Field("reason", chat->m_StateReason.View());
+		if (!chat->m_Run) {
+			chats->Loaded(chat);
+			Core::Array<Turn*> last = LastTurnsWhole(LocalStateOf(ws), chat, 1);
+			if (!last.IsEmpty()) {
+				json.Field("stop", last[0]->m_Stop.View());
+				json.Field("answer", AnswerOf(last[0]).View());
+			}
+		}
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	static IED::Result ListHere(IED::PluginContext* context, Chats* chats, const IED::Workspace& ws) {
+		Core::StringBuilder out;
+		for (Chat* each : chats->InWorkspace(ws.m_Id.View())) {
+			if (PrivacyOf(context, each).m_Hidden) continue;
+			DescribeChat(out, each);
+			Core::String answer = each->LastAnswerLine();
+			if (!answer.IsEmpty()) {
+				out.Append(": ");
+				out.Append(answer.View().Substring(0, Utf8Cut(answer.View(), 160)));
+			}
+			out.Append("\n");
+		}
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("text", out.View());
+		json.Field("project", ws.m_Name.View());
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	// A hidden chat is there only for the chats linked to it (Privacy.ch), the sender's stand-in among them.
+	static bool HiddenFrom(IED::PluginContext* context, const Chat* chat, Core::StringView remoteId) {
+		if (!PrivacyOf(context, chat).m_Hidden) return false;
+		if (chat->m_StartedBy.View() == remoteId || DebtTo(chat, remoteId)) return false;
+		for (const ReplyOwed* awaited : chat->m_Awaits)
+			if (awaited->m_ChatId.View() == remoteId) return false;
+		return true;
+	}
+
+	static void WriteFile(const FS::Path& file, Core::StringView text) { FS::WriteFileAtomically(file.CStr(), (const void*)text.Data(), text.ByteLength()); }
+
+	// The file `parts` (blob hashes, in order) make, written to `target`; false with `problem`.
+	static bool FetchParts(const Serialization::DomNode& parts, const FS::Path& target, Core::String& problem) {
+		FS::MakeDirectories(target.Parent().CStr());
+		if (parts.Count() == 1) return IED::Machines::GetFile(parts.At(0).AsView(), target.View(), problem);
+		Core::StringBuilder whole;
+		for (int64 i = 0; i < parts.Count(); ++i) {
+			FS::Path part = FS::Path((Core::String(target.View()) + ".part").View());
+			if (!IED::Machines::GetFile(parts.At(i).AsView(), part.View(), problem)) return false;
+			FS::File opened = FS::File(part.CStr(), "rb");
+			if (!opened.IsOpen()) {
+				problem = Core::String("a part fetched cannot be read");
+				return false;
+			}
+			whole.Append(opened.ReadText().View());
+			opened.Close();
+			FS::RemoveFile(part.CStr());
+		}
+		WriteFile(target, whole.View());
+		return true;
+	}
+
+	// A chat moving here (chat_move on another machine): its files fetched into a folder of their own, then put among the
+	// chats; the replies it owes and is owed named as this machine names those chats; a turn to go on.
+	static IED::Result ReceiveHere(IED::PluginContext* context, Chats* chats, const Serialization::DomNode& args) {
+		IED::Workspace ws;
+		if (!AwaitWorkspace(context, chats, args.Member("wsId").AsView(), Core::StringView(""), ws)) return IED::Refusal(Core::StringView("the project's workspace did not open"));
+		Core::String chatId = Core::String(args.Member("chat").AsView());
+		if (chatId.IsEmpty() || chatId.View().IndexOf('/', 0) >= 0 || chatId.View().IndexOf('\\', 0) >= 0 || chatId.View().IndexOf('.', 0) >= 0)
+			return IED::Refusal(Core::StringView("the chat's id is not one"));
+		Core::StringView from = args.Member("machine").AsView();
+		FS::Path state = LocalStateOf(ws);
+		FS::Path folder = ChatFolder(state, chatId.View());
+		{
+			IED::HostLock guard(*context);
+			if (ChatIn(chats, ws.m_Id.View(), chatId.View()) || FS::IsDirectory(folder.CStr())) return IED::Refusal((Core::String("a chat ") + chatId.View() + " is here already").View());
+		}
+		FS::Path staging = state / "chats-incoming" / chatId.CStr();
+		FS::RemoveAll(staging.CStr());
+		Serialization::DomNode files = args.Member("files");
+		Core::String problem;
+		for (int64 i = 0; i < files.Count(); ++i) {
+			Core::String path;
+			try {
+				path = IED::NormalizePath(files.At(i).Member("path").AsView());
+			}
+			catch (IED::RpcError& error) {
+				return IED::Refusal(error.m_Message.View());
+			}
+			if (!FetchParts(files.At(i).Member("parts"), staging / path.CStr(), problem)) {
+				FS::RemoveAll(staging.CStr());
+				return IED::Refusal((Core::String("its files did not come: ") + problem.View()).View());
+			}
+		}
+		FS::MakeDirectories(folder.Parent().CStr());
+		if (!FS::Rename(staging.CStr(), folder.CStr())) return IED::Refusal(Core::StringView("its folder could not be put among the chats"));
+		Core::String unknown;
+		Serialization::DomDoc* stateDoc = new Serialization::DomDoc();
+		Core::String self = Core::String(Serialization::ReadJson(IED::Machines::StateJson(unknown).View(), *stateDoc).root.Member("name").AsView());
+		IED::HostLock guard(*context);
+		Chat* chat = chats->Admit(ws, chatId.View(), problem);
+		if (!chat) return IED::Refusal(problem.View());
+		const Core::String movedFrom = RemoteChatId(chatId.View(), from);
+		chat->m_StartedBy = LocalizedChatId(chat->m_StartedBy.View(), from, self.View());
+		// The replies it owes: to chats of the machine it left, now of another machine - or of this one, where they are here.
+		for (ReplyOwed* owed : chat->m_Owes) owed->m_ChatId = LocalizedChatId(owed->m_ChatId.View(), from, self.View());
+		// The replies owed it: by chats of this machine, whose debts name it as a chat here now; by others, kept as awaits.
+		Serialization::DomNode awaits = args.Member("awaits");
+		chat->m_Awaits.Clear();
+		for (int64 i = 0; i < awaits.Count(); ++i) {
+			Core::String debtor = LocalizedChatId(awaits.At(i).Member("chatId").AsView(), from, self.View());
+			if (IsRemoteChatId(debtor.View())) AwaitRemote(chat, debtor.View(), awaits.At(i).Member("title").AsView(), awaits.At(i).Member("hops").AsInt(), awaits.At(i).Member("question").AsBool());
+		}
+		for (Chat* other : chats->InWorkspace(ws.m_Id.View())) {
+			for (ReplyOwed* owed : other->m_Owes)
+				if (owed->m_ChatId == movedFrom) owed->m_ChatId = chatId;
+			if (DropRemoteAwait(other, movedFrom.View())) chats->Changed(other);
+		}
+		chats->RepliesChanged(ws.m_Id.View());
+		OwnerMessage message;
+		Core::StringBuilder text;
+		text.Append("This chat moved here from the machine ");
+		text.Append(from);
+		text.Append(" (chat_move): it now works in the project ");
+		text.Append(ws.m_Name.View());
+		text.Append(" on this machine, at ");
+		text.Append(ws.m_Root.View());
+		text.Append(", whose files may differ from what it saw there. Go on with the work here.");
+		Core::StringView asked = args.Member("text").AsView();
+		if (!asked.Trimmed().IsEmpty()) {
+			text.Append("\n\n");
+			text.Append(asked);
+		}
+		message.m_Text = text.ToString();
+		chats->StartTurn(chat, message);
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("chatId", chat->m_ChatId.View());
+		json.Field("project", ws.m_Name.View());
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	static IED::Result MachineCall(IED::PluginContext* context, Chats* chats, const Serialization::DomNode& args) {
+		Core::StringView op = args.Member("op").AsView();
+		if (op == "receive") return ReceiveHere(context, chats, args);
+		const bool named = op == "send" || op == "read" || op == "state";
+		Core::StringView chatId = named ? args.Member("chat").AsView() : Core::StringView("");
+		IED::Workspace ws;
+		if (!AwaitWorkspace(context, chats, args.Member("wsId").AsView(), chatId, ws)) {
+			if (!named) return IED::Refusal(Core::StringView("the project's workspace did not open"));
+			return IED::Refusal((Core::String("no chat ") + chatId + " here: it was deleted or archived").View());
+		}
+		IED::HostLock guard(*context);
+		try {
+			if (op == "create") return CreateHere(context, chats, ws, args);
+			if (op == "list") return ListHere(context, chats, ws);
+			if (!named) return IED::Refusal((Core::String("no request ") + op).View());
+			Chat* chat = ChatIn(chats, ws.m_Id.View(), chatId);
+			Core::String remoteId = RemoteChatId(args.Member("from").Member("chat").AsView(), args.Member("machine").AsView());
+			if (!chat || (op != "send" && HiddenFrom(context, chat, remoteId.View()))) return IED::Refusal((Core::String("no chat ") + chatId + " here").View());
+			if (!chat->m_MovedTo.IsEmpty()) return IED::Refusal(((Core::String("chat ") + chatId) + " moved on: it is " + chat->m_MovedTo.View() + " now - " + ReplyCall(chat->m_MovedTo.View()).View()).View());
+			if (op == "send") return SendHere(chats, chat, args);
+			if (op == "state") return StateHere(chats, chat, ws);
+			chats->Loaded(chat);
+			IED::JsonWriter json;
+			json.BeginObject();
+			json.Field("text", ChatReadText(ws, chat, ReadTurnsArg(args)).View());
+			json.Field("title", chat->m_Title.View());
+			json.EndObject();
+			return IED::Answer(json.View());
+		}
+		catch (IED::RpcError& error) {
+			return IED::Refusal(error.m_Message.View());
+		}
+	}
+
+	void ProvideMachineChats(IED::PluginContext& context, Chats* chats) {
+		IED::PluginContext* at = &context;
+		context.Provide(Core::StringView("chat.machine"), [at, chats](const Serialization::DomNode& args) -> IED::Result { return MachineCall(at, chats, args); });
+	}
+
+	Chat* Chats::Admit(const IED::Workspace& ws, Core::StringView chatId, Core::String& problem) {
+		Core::Array<Core::String> problems;
+		Chat* chat = LoadChat(LocalStateOf(ws), ws.m_Id.View(), chatId, Core::StringView(c_InterruptedNote), problems);
+		if (!chat) {
+			problem = problems.IsEmpty() ? Core::String("the chat could not be read") : problems[0];
+			return nullptr;
+		}
+		m_Chats.Push(chat);
+		AddTopic(chat);
+		m_Context->Publish(ChatsTopic(ws.m_Id.View()).View(), "chat.created", chat->SummaryJson().View());
+		return chat;
+	}
+
+	// --- Asking another machine's chats --------------------------------------------------------------------------------------
+
+	bool AskMachineChats(Core::StringView machine, const char* method, Core::StringView params, Core::String& result, Core::String& problem) {
+		const int64 wait = Core::StringView(method) == "chat.receive" ? c_MachineChatReceiveMs : c_MachineChatWaitMs;
+		return IED::Machines::Call(machine, (Core::String("ied.chat/") + method).View(), params, wait, result, problem);
+	}
+
+	bool RouteChat(Core::StringView chatId, Core::StringView workspaceRoot, Core::String& problem) {
+		IED::JsonWriter args;
+		args.BeginObject();
+		args.Field("chatId", chatId);
+		args.Field("path", workspaceRoot);
+		args.EndObject();
+		IED::Result routed = IED::CallBinding(Core::StringView("chat.route"), args.View());
+		if (!routed.Ok()) problem = routed.m_Error;
+		return routed.Ok();
+	}
+
+	// The root of the workspace `wsId`; empty when it is not open.
+	static Core::String RootOf(Core::StringView wsId) {
+		IED::Workspace ws;
+		return IED::FindWorkspace(wsId, ws) ? ws.m_Root : Core::String();
+	}
+
+	void SendAcross(IED::PluginContext* context, Core::StringView remoteId, Core::StringView text, const Chat* from, int64 hops, Core::StringView reply, bool paid) {
+		Core::String chatId;
+		Core::String machine;
+		if (!SplitRemoteChatId(remoteId, chatId, machine)) return;
+		IED::JsonWriter params;
+		params.BeginObject();
+		params.Field("chat", chatId.View());
+		params.Field("text", text);
+		params.IntField("hops", hops);
+		params.Field("reply", reply);
+		params.BoolField("paid", paid);
+		params.Key(Core::StringView("from"));
+		params.BeginObject();
+		params.Field("chat", from->m_ChatId.View());
+		params.Field("title", from->m_Title.View());
+		params.EndObject();
+		params.EndObject();
+		Core::String sent = params.ToString();
+		Core::String fromId = from->m_ChatId;
+		Core::String wsId = from->m_WsId;
+		context->StartThread([context, machine, sent, fromId, wsId]() {
+			Core::String result;
+			Core::String problem;
+			if (!RouteChat(fromId.View(), RootOf(wsId.View()).View(), problem) || !AskMachineChats(machine.View(), "chat.send", sent.View(), result, problem))
+				context->Log((((Core::String("chat ") + fromId.View()) + ": IED's message to a chat of " + machine.View()) + " did not go: " + problem.View()).View());
+		});
+	}
+
+	// --- A chat moving to another machine ------------------------------------------------------------------------------------
+
+	// The files under `folder`, relative to it with '/' separators, in `files`.
+	static void ListFiles(const FS::Path& folder, Core::StringView prefix, Core::Array<Core::String>& files) {
+		for (FS::DirectoryEntry& entry : FS::Directory(folder.CStr())) {
+			Core::String relative = prefix.IsEmpty() ? Core::String(entry.name.View()) : (Core::String(prefix) + "/") + entry.name.View();
+			if (entry.kind == FS::EntryKind::Directory) ListFiles(folder / entry.name.CStr(), relative.View(), files);
+			else files.Push(relative);
+		}
+	}
+
+	// The file at `file` into the blobs, in parts of at most kMachineChatPartBytes (written beside `scratch`): their hashes.
+	static bool PutParts(const FS::Path& file, const FS::Path& scratch, IED::JsonWriter& parts, Core::String& problem) {
+		const int64 size = FS::FileSize(file.CStr());
+		Core::String hash;
+		if (size <= c_MachineChatPartBytes) {
+			if (!IED::Machines::PutFile(file.View(), hash, problem)) return false;
+			parts.String(hash.View());
+			return true;
+		}
+		FS::File opened = FS::File(file.CStr(), "rb");
+		if (!opened.IsOpen()) {
+			problem = (Core::String("cannot read ") + file.View());
+			return false;
+		}
+		Core::String text = opened.ReadText();
+		opened.Close();
+		FS::MakeDirectories(scratch.Parent().CStr());
+		int64 at = 0;
+		while (at < text.ByteLength()) {
+			const int64 length = text.ByteLength() - at < c_MachineChatPartBytes ? text.ByteLength() - at : c_MachineChatPartBytes;
+			WriteFile(scratch, text.View().Substring(at, length));
+			const bool put = IED::Machines::PutFile(scratch.View(), hash, problem);
+			FS::RemoveFile(scratch.CStr());
+			if (!put) return false;
+			parts.String(hash.View());
+			at += length;
+		}
+		return true;
+	}
+
+	// What a move sends: {project, chat, files, awaits, text, from}; false with `problem`.
+	static bool MoveParams(const FS::Path& folder, const FS::Path& scratch, Core::StringView awaits, const Serialization::DomNode& ask, const Chat* chat, Core::String& params, Core::String& problem) {
+		Core::Array<Core::String> files;
+		ListFiles(folder, Core::StringView(""), files);
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("project", ask.Member("project").AsView());
+		json.Field("chat", chat->m_ChatId.View());
+		json.Key(Core::StringView("files"));
+		json.BeginArray();
+		for (const Core::String& path : files) {
+			json.BeginObject();
+			json.Field("path", path.View());
+			json.Key(Core::StringView("parts"));
+			json.BeginArray();
+			if (!PutParts(folder / path.CStr(), scratch, json, problem)) return false;
+			json.EndArray();
+			json.EndObject();
+		}
+		json.EndArray();
+		json.RawField("awaits", awaits);
+		json.Field("text", ask.Member("text").AsView());
+		json.Key(Core::StringView("from"));
+		json.BeginObject();
+		json.Field("chat", chat->m_ChatId.View());
+		json.Field("title", chat->m_Title.View());
+		json.EndObject();
+		json.EndObject();
+		params = json.ToString();
+		return true;
+	}
+
+	// The move made: here the chat says where it went, and the chats here it owed or that owe it name it there now.
+	static void Moved(Chats* chats, Chat* chat, Core::StringView machine, Core::StringView remoteId) {
+		for (ReplyOwed* owed : chat->m_Owes) {
+			for (Chat* creditor : chats->InWorkspace(chat->m_WsId.View()))
+				if (creditor->m_ChatId == owed->m_ChatId) {
+					AwaitRemote(creditor, remoteId, chat->m_Title.View(), owed->m_Hops, owed->m_Question);
+					chats->Changed(creditor);
+				}
+		}
+		chat->m_Owes.Clear();
+		chat->m_Awaits.Clear();
+		for (Chat* other : chats->InWorkspace(chat->m_WsId.View()))
+			for (ReplyOwed* owed : other->m_Owes)
+				if (owed->m_ChatId == chat->m_ChatId) owed->m_ChatId = Core::String(remoteId);
+		chat->m_MovedTo = Core::String(remoteId);
+		chat->m_Title = ((chat->m_Title + " (moved to ") + machine) + ")";
+		chats->RepliesChanged(chat->m_WsId.View());
+		chats->Changed(chat);
+	}
+
+	void MoveChat(Chats* chats, Chat* chat) {
+		// The turn that asked it lets go of the chat first.
+		for (int64 waited = 0; waited < c_MachineChatRunClearNs; waited += c_MachineChatPollNs) {
+			{
+				IED::HostLock guard(*chats->m_Context);
+				if (!chat->m_Run) break;
+			}
+			Threading::Thread::Sleep(c_MachineChatPollNs);
+		}
+		IED::PluginContext* context = chats->m_Context;
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode ask;
+		IED::Workspace ws;
+		FS::Path folder;
+		Core::String awaits;
+		Core::Array<Core::String> linked;
+		{
+			IED::HostLock guard(*context);
+			ask = Serialization::ReadJson(chat->m_MoveTo.View(), *doc).root;
+			chat->m_MoveTo = Core::String();
+			const Core::String stop = chat->LastStop();
+			if (chat->m_Run || (stop != "finished" && stop != "suspended")) {
+				context->Log((((Core::String("chat ") + chat->m_ChatId.View()) + " did not move to ") + ask.Member("machine").AsView() + ": its turn " + (chat->m_Run ? Core::StringView("still runs") : stop.View())).View());
+				return;
+			}
+			try {
+				ws = chats->WorkspaceOf(chat);
+			}
+			catch (IED::RpcError& error) {
+				context->Log(error.m_Message.View());
+				return;
+			}
+			SaveChatHeader(LocalStateOf(ws), chat);
+			folder = ChatFolder(LocalStateOf(ws), chat->m_ChatId.View());
+			IED::JsonWriter written;
+			WriteReplies(written, chat->m_Awaits);
+			awaits = written.ToString();
+			// Itself too: another machine that reaches it here is told where it went.
+			linked.Push(chat->m_ChatId);
+			for (const ReplyOwed* owed : chat->m_Owes)
+				if (!IsRemoteChatId(owed->m_ChatId.View())) linked.Push(owed->m_ChatId);
+			for (const ReplyOwed* awaited : chat->m_Awaits)
+				if (!IsRemoteChatId(awaited->m_ChatId.View())) linked.Push(awaited->m_ChatId);
+		}
+		Core::StringView machine = ask.Member("machine").AsView();
+		Core::String problem;
+		Core::String params;
+		Core::String result;
+		// The chats here it talks with are reached from there.
+		bool moved = true;
+		for (const Core::String& id : linked)
+			if (moved) moved = RouteChat(id.View(), ws.m_Root.View(), problem);
+		FS::Path scratch = LocalStateOf(ws) / "chats-outgoing" / (chat->m_ChatId + ".part").CStr();
+		moved = moved && MoveParams(folder, scratch, awaits.View(), ask, chat, params, problem) && AskMachineChats(machine, "chat.receive", params.View(), result, problem);
+		Serialization::DomDoc* answerDoc = new Serialization::DomDoc();
+		Serialization::DomNode answer = moved ? Serialization::ReadJson(result.View(), *answerDoc).root : Serialization::DomNode();
+		if (moved && answer.Member("chatId").AsView().IsEmpty()) {
+			moved = false;
+			problem = Core::String("its answer names no chat");
+		}
+		IED::HostLock guard(*context);
+		if (moved) {
+			Moved(chats, chat, machine, RemoteChatId(answer.Member("chatId").AsView(), machine).View());
+			context->Log(((((Core::String("chat ") + chat->m_ChatId.View()) + " moved to ") + machine) + " (" + answer.Member("project").AsView() + ")").View());
+			return;
+		}
+		OwnerMessage message;
+		message.m_Text = (((Core::String("IED: this chat did not move to ") + machine) + ": ") + problem.View()) + ". It stays here; go on here, or try chat_move again.";
+		chats->StartTurn(chat, message);
+	}
+}

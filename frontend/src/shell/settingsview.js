@@ -12,6 +12,7 @@ import { TIERS, controlKind, findPage, inputText, isModified, pageGroups, pageOw
 import { KeyboardPage } from "./keyboardpage.js";
 import { LanguageToolsPage } from "./languagetools.js";
 import { ConfigServerPage } from "./configserverpage.js";
+import { MachinesPage } from "./machinespage.js";
 
 const menus = new MenuHost();
 const FOLDED_KEY = "ied.settings.folded";           // the groups folded, "<page id>|<group id>"
@@ -41,17 +42,20 @@ export function settingsView(shell, ctx) {
 }
 
 // The shell's own pages, drawn as a plugin's settingsPages are: Environment > Keyboard edits keyboard.bindings;
-// Environment > Config Server the config server this IED follows (docs/35); Languages > Tools shows the workspace's
-// language tools and installs them (docs/26 "Language tools").
+// Environment > Config Server the config server this IED follows (docs/35); Environment > Machines the owner's machines
+// of that config server (docs/37); Languages > Tools shows the workspace's language tools and installs them (docs/26
+// "Language tools").
 function shellPages(shell) {
 	const plugin = { id: "shell", base: "/", module: {
 		KeyboardSettings: (ctx) => new KeyboardPage(shell, ctx),
 		ConfigServer: (ctx) => new ConfigServerPage(shell, ctx),
+		Machines: (ctx) => new MachinesPage(shell, ctx),
 		LanguageTools: (ctx) => (ctx.wsId ? new LanguageToolsPage(shell, ctx) : ctx.el.append(h("p.muted", null, "Open a workspace to see its language tools."))),
 	} };
 	return [
 		{ plugin, value: { id: "shell.keyboard", page: "Environment", title: "Keyboard", view: "KeyboardSettings", keys: ["keyboard.bindings"] } },
 		{ plugin, value: { id: "shell.configServer", page: "Environment", title: "Config Server", view: "ConfigServer", keys: ["configServer.url", "configServer.token", "configServer.certificate"] } },
+		{ plugin, value: { id: "shell.machines", page: "Environment", title: "Machines", view: "Machines", keys: ["machines.enabled", "machines.projects", "machines.autoUpdate"] } },
 		{ plugin, value: { id: "shell.languages", page: "Languages", title: "Tools", view: "LanguageTools", keys: [] } },
 	];
 }

@@ -149,6 +149,10 @@ def parse(path, rel, sections, free):
 				section = Section(title, rel, first_sentence(" ".join(pending_doc), 200) if pending_doc else "")
 				sections.append(section)
 				pending_open = ("enum", name, section)
+				# an enum on one line (`enum class Kind { A, B }`): its values are on this line, before the loop below closes it
+				if "{" in code:
+					inside = code[code.index("{") + 1:].split("}")[0]
+					section.lines.extend(v for v in (p.strip().split("=")[0].strip() for p in inside.split(",")) if re.match(r"^\w+$", v))
 			elif in_class and re.match(r"^(template\s*<[^{]*?>\s*)?public\b(?!:)", body):
 				sig = cut_body(re.sub(r"public\s+", "", body, count=1))
 				ops = [OPERATOR.search(a).group(1) for a in attrs if OPERATOR.search(a)]

@@ -9,6 +9,8 @@ namespace Ied
 	void ConfigServer::Init(Server* server, const FS::Path& root) {
 		this.m_Server = server;
 		this.m_Root = root;
+		ConfigServer* self = this;
+		this.m_Machines = new ConfigMachines(FS::Path(server->m_Config.m_DataDir.View()), [server](Core::StringView line) { server->Log(line); }, [self](const char* event, Core::StringView fields) { self->Record(event, fields); });
 	}
 
 	static ConfigOutcome ConfigAnswer(int32 status, Core::StringView json) {
@@ -72,6 +74,7 @@ namespace Ied
 		FS::MakeDirectories((m_Root / "published").CStr());
 		LoadAccess();
 		Rescan();
+		m_Machines->Start();
 		ConfigServer* self = this;
 		if (!m_Watch.Start(m_Root, [self](const ChangeBatch& batch) { self->Watched(batch); }, error)) return false;
 		Core::StringBuilder line;
@@ -84,6 +87,7 @@ namespace Ied
 	}
 
 	void ConfigServer::Stop() {
+		m_Machines->Stop();
 		Threading::LockGuard guard(m_Lock);
 		m_Stopping = true;
 		m_Changed.NotifyAll();

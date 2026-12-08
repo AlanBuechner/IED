@@ -3,6 +3,7 @@
 // plugin's permissions (fs.read, fs.write) and the workspace's folder.
 
 include "bedrock.ch"
+include "Bindings.ch"
 
 namespace IED
 {
@@ -57,6 +58,12 @@ namespace IED
 	// its watcher, documents and plugins start, and clients list it (permission workspace.open; it does not go in the
 	// recent projects). False with `problem` when it is no folder.
 	bool OpenFolder(Core::StringView folder, Workspace& ws, Core::String& problem);
+	// The master's code (docs/01 "Processes"): the server binding `name` called in the workspace server of `path` - a
+	// folder or a solution file, opened first as `ied <path>` opens it when it is not open, its server awaited - with
+	// `args` (a JSON object) and `wsId`, the workspace's id, added to them; waiting at most `waitMs` for the answer
+	// (permission workspace.open). Outside IED::HostLock: it waits for another process. The plugins of that server
+	// provide the binding - a plugin's workspace code answering its own master code.
+	Result CallInWorkspace(Core::StringView path, Core::StringView name, Core::StringView args, int64 waitMs);
 	// A file of `ws` by its workspace-relative path; false with `problem` when it cannot be read.
 	bool ReadFile(const Workspace& ws, Core::StringView path, Core::String& text, Core::String& problem);
 	// Writes a file of `ws` (its folders made); false with `problem` when it cannot be written.

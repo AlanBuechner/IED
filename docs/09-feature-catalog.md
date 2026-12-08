@@ -38,7 +38,7 @@ The full feature set of IED, one area per file under `docs/features/`. This is t
 | [features/16-orchestration](features/16-orchestration.md) | Mission Control, goal queue/board, worktree-isolated parallel agents, verifier, schedules, cross-workspace handoff, model scorecards and evals | ORC |
 | [features/17-gpu-debugger](features/17-gpu-debugger.md) | GPU debugger: capture library, event browser, pipeline state, texture/mesh viewers, pixel history, shader debugging, performance, compare, swappable replay backends (RenderDoc, Flashbang) | GPU |
 
-AI tool calls are catalogued separately in `docs/13-ai-tool-catalog.md` (IDs `T-<group>-<n>`), because their schemas matter more than their UI.
+AI tool calls are cataloged separately in `docs/13-ai-tool-catalog.md` (IDs `T-<group>-<n>`), because their schemas matter more than their UI.
 
 ## Ambition: surpass the predecessor, do not port it
 

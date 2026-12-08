@@ -1,0 +1,97 @@
+// Chats across machines (docs/37 "Chats across machines"): how a chat of another machine is named here and as a moved chat
+// names its peers, which project a machine's exposed projects name, the reply call to a chat of another machine, and the
+// replies chats of other machines owe - kept by their creditor, waking it, and in chat.json.
+
+include "MachineChats.ch"
+include "Replies.ch"
+
+static Ai::ReplyOwed* MachineDebt(const char* chatId, int64 sinceMs) {
+	Ai::ReplyOwed* owed = new Ai::ReplyOwed();
+	owed->m_ChatId = Core::String(chatId);
+	owed->m_Title = Core::String("Lead");
+	owed->m_SinceMs = sinceMs;
+	return owed;
+}
+
+[test("server.ai.machine_chats")]
+class MachineChatsTests {
+	[test("a_chat_of_another_machine_is_named_with_its_machine")]
+	public static void TestRemoteIds() {
+		Core::String id = Ai::RemoteChatId(Core::StringView("c18f2a"), Core::StringView("laptop"));
+		assert_true(id == "c18f2a@laptop", id.CStr());
+		Core::String chat;
+		Core::String machine;
+		assert_true(Ai::SplitRemoteChatId(id.View(), chat, machine) && chat == "c18f2a" && machine == "laptop", "split back");
+		assert_true(!Ai::SplitRemoteChatId(Core::StringView("c18f2a"), chat, machine), "a chat of this machine");
+		assert_true(!Ai::SplitRemoteChatId(Core::StringView("@laptop"), chat, machine), "no chat");
+		assert_true(!Ai::SplitRemoteChatId(Core::StringView("c1@"), chat, machine), "no machine");
+		assert_true(Ai::IsRemoteChatId(id.View()) && !Ai::IsRemoteChatId(Core::StringView("c1")), "IsRemoteChatId");
+	}
+
+	[test("a_moved_chat_names_its_peers_as_its_new_machine_does")]
+	public static void TestLocalized() {
+		// The chat moved from the desktop to the laptop.
+		Core::String desktops = Ai::LocalizedChatId(Core::StringView("c1"), Core::StringView("desktop"), Core::StringView("laptop"));
+		assert_true(desktops == "c1@desktop", desktops.CStr());
+		Core::String laptops = Ai::LocalizedChatId(Core::StringView("c2@laptop"), Core::StringView("desktop"), Core::StringView("laptop"));
+		assert_true(laptops == "c2", laptops.CStr());
+		Core::String third = Ai::LocalizedChatId(Core::StringView("c3@nas"), Core::StringView("desktop"), Core::StringView("laptop"));
+		assert_true(third == "c3@nas", third.CStr());
+		assert_true(Ai::LocalizedChatId(Core::StringView(""), Core::StringView("desktop"), Core::StringView("laptop")).IsEmpty(), "no chat stays none");
+	}
+
+	[test("a_project_is_found_by_the_name_it_is_exposed_under")]
+	public static void TestExposedProjects() {
+		Core::StringView setting = Core::StringView("[{\"path\": \"D:/Work/Claymore\"}, {\"path\": \"D:/Work/Engine/Engine.iedsln\"}, {\"path\": \"E:/x\", \"name\": \"Tools\"}]");
+		Core::String problem;
+		assert_true(Ai::ExposedProjectPath(setting, Core::StringView("Claymore"), problem) == "D:/Work/Claymore", "a folder's name");
+		assert_true(Ai::ExposedProjectPath(setting, Core::StringView("Engine"), problem) == "D:/Work/Engine/Engine.iedsln", "a solution file's folder's name");
+		assert_true(Ai::ExposedProjectPath(setting, Core::StringView("Tools"), problem) == "E:/x", "the name it is given");
+		assert_true(Ai::ExposedProjectPath(setting, Core::StringView("Nope"), problem).IsEmpty(), "none of that name");
+		assert_true(problem.View().Contains(Core::StringView("Claymore, Engine, Tools")), problem.CStr());
+		assert_true(Ai::ExposedProjectPath(setting, Core::StringView(""), problem).IsEmpty() && problem.View().Contains(Core::StringView("name the project")), problem.CStr());
+		assert_true(Ai::ExposedProjectPath(Core::StringView("[{\"path\": \"D:/Work/Claymore\"}]"), Core::StringView(""), problem) == "D:/Work/Claymore", "the only one");
+		assert_true(Ai::ExposedProjectPath(Core::StringView("[]"), Core::StringView(""), problem).IsEmpty() && problem.View().Contains(Core::StringView("exposes no project")), problem.CStr());
+	}
+
+	[test("a_reply_to_a_chat_of_another_machine_names_its_machine")]
+	public static void TestReplyCall() {
+		Core::String call = Ai::ReplyCall(Core::StringView("c1@desktop"));
+		assert_true(call == "chat_send({\"machine\": \"desktop\", \"chat\": \"c1\", \"text\": \"...\"})", call.CStr());
+		assert_true(Ai::ReplyCall(Core::StringView("c1")) == "chat_send({\"chat\": \"c1\", \"text\": \"...\"})", "a chat of this machine");
+	}
+
+	[test("a_reply_owed_by_another_machine_is_awaited_here_and_wakes")]
+	public static void TestRemoteAwaits() {
+		Ai::Chat* chat = new Ai::Chat();
+		chat->m_Endless = true;
+		assert_true(Ai::SuspendBlockOf(chat) == Ai::SuspendBlock::NothingWakes, "nothing awaited");
+		Ai::AwaitRemote(chat, Core::StringView("c2@laptop"), Core::StringView("Helper"), 2, false);
+		assert_true(chat->m_Awaits.Count() == 1 && chat->m_Awaits[0]->m_Hops == 2 && chat->m_Awaits[0]->m_Title == "Helper", "awaited");
+		assert_true(Ai::SuspendBlockOf(chat) == Ai::SuspendBlock::None, "its reply wakes it");
+		assert_true(Ai::WhatWakes(chat).View().Contains(Core::StringView("c2@laptop")), Ai::WhatWakes(chat).CStr());
+		Ai::AwaitRemote(chat, Core::StringView("c2@laptop"), Core::StringView(""), 3, true);
+		assert_true(chat->m_Awaits.Count() == 1 && chat->m_Awaits[0]->m_Question && chat->m_Awaits[0]->m_Title == "Helper", "asked again: one await, its title kept");
+		chat->m_Awaits.Push(MachineDebt("c3", 100));
+		assert_true(Ai::RemoteAwaits(chat).Count() == 1, "only another machine's");
+		assert_true(Ai::DropRemoteAwait(chat, Core::StringView("c2@laptop")) && !Ai::DropRemoteAwait(chat, Core::StringView("c2@laptop")), "dropped once");
+		assert_true(Ai::RemoteAwaits(chat).IsEmpty(), "gone");
+	}
+
+	[test("a_chat_moving_back_and_forth_owes_by_names_each_machine_knows")]
+	public static void TestOwedAcross() {
+		// A debt to a chat of another machine is a debt like any: paid by a message to it.
+		Ai::Chat* chat = new Ai::Chat();
+		chat->m_Owes.Push(MachineDebt("c1@desktop", 100));
+		assert_true(Ai::DebtTo(chat, Core::StringView("c1@desktop")) != nullptr, "owed to the desktop's chat");
+		assert_true(Ai::SuspendBlockOf(chat) == Ai::SuspendBlock::OwesReply, "the newest debt acts across machines too");
+		Ai::AwaitRemote(chat, Core::StringView("c9@nas"), Core::StringView("Builder"), 1, false);
+		assert_true(Ai::SuspendBlockOf(chat) == Ai::SuspendBlock::None, "it waits on something asked for after its debt");
+	}
+
+	[test("another_machines_chat_stands_in_as_a_sender")]
+	public static void TestRemoteSender() {
+		Ai::Chat* sender = Ai::RemoteSender(Core::StringView("c1@desktop"), Core::StringView(""));
+		assert_true(sender->m_ChatId == "c1@desktop" && sender->m_Title == "a chat", sender->m_Title.CStr());
+	}
+}

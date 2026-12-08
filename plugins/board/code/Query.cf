@@ -15,6 +15,13 @@ namespace Boards
 		return BoxAt(node.Member("x").AsFloat(), node.Member("y").AsFloat(), node.Member("w").AsFloat(), node.Member("h").AsFloat());
 	}
 
+	// The board's layer `name` (its id or its name); refused, naming the layers the board has, when it has none of that name.
+	static Layer* NamedLayer(Board& board, Core::StringView name) {
+		Layer* layer = board.LayerNamed(name);
+		if (!layer) throw IED::RpcError(IED::ErrorCode::NotFound, ((((Core::String("no layer '") + name) + "' (layers: ") + board.LayerList().View()) + ")").View());
+		return layer;
+	}
+
 	static Core::Array<Core::String> Strings(const Serialization::DomNode& node) {
 		Core::Array<Core::String> list;
 		if (node.Kind() == Serialization::DomKind::String) list.Push(Core::String(node.AsView()));
@@ -116,9 +123,7 @@ namespace Boards
 		ask.m_Region = RegionOf(args.Member("region"));
 		ask.m_Ids = Strings(args.Member("ids"));
 		if (args.Member("layer").IsValid()) {
-			Layer* layer = open->m_Board->LayerNamed(args.Member("layer").AsView());
-			if (!layer) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("no layer ") + args.Member("layer").AsView()).View());
-			ask.m_Layer = layer->m_Id;
+			ask.m_Layer = NamedLayer(*open->m_Board, args.Member("layer").AsView())->m_Id;
 		}
 		Core::Array<SketchGroup> groups = AnalyzeSketch(*open->m_Board, Core::Array<Core::String>());
 		return Text(DescribeBoard(*open->m_Board, open->m_Path.View(), ask, groups));
@@ -190,9 +195,7 @@ namespace Boards
 				if (!around.IsEmpty()) ask.m_Region = around.Inflated(Math::Max(40.0, Math::Max(around.Width(), around.Height()) * 0.15));
 			}
 			for (const Core::String& name : Strings(args.Member("layers"))) {
-				Layer* layer = open->m_Board->LayerNamed(name.View());
-				if (!layer) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("no layer ") + name.View()).View());
-				ask.m_Layers.Push(layer->m_Id);
+				ask.m_Layers.Push(NamedLayer(*open->m_Board, name.View())->m_Id);
 			}
 			if (args.Member("labels").IsValid()) ask.m_Labels = args.Member("labels").AsBool();
 			if (args.Member("grid").IsValid()) ask.m_Grid = args.Member("grid").AsBool();
@@ -510,9 +513,7 @@ namespace Boards
 			Threading::LockGuard held(open->m_Lock);
 			Core::String layer;
 			if (args.Member("layer").IsValid()) {
-				Layer* found = open->m_Board->LayerNamed(args.Member("layer").AsView());
-				if (!found) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("no layer ") + args.Member("layer").AsView()).View());
-				layer = found->m_Id;
+				layer = NamedLayer(*open->m_Board, args.Member("layer").AsView())->m_Id;
 			}
 			ops = ImportOps(*open->m_Board, chart, layer.View(), mode == "replace", notes);
 		}

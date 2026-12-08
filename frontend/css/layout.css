@@ -711,6 +711,54 @@ dl.facts dd { margin: 0; }
 	.cs-state { flex-wrap: wrap; }
 }
 
+/* ---------- Settings > Environment > Machines (machinespage.js, docs/37) ---------- */
+.mc-page { max-width: 1100px; }
+.mc-name { color: var(--text-1); white-space: nowrap; }
+.mc-check { display: inline-flex; align-items: center; gap: var(--space-3); min-height: var(--input-h); color: var(--text-0); font-size: var(--font-size-sm); cursor: pointer; }
+.mc-link { padding: 0 var(--space-1); height: auto; }
+.mc-projects { display: flex; flex-direction: column; border-top: var(--border-width) solid var(--border-0); }
+.mc-project { display: grid; grid-template-columns: 200px minmax(0, 1fr) auto; align-items: center; gap: var(--space-4); padding: var(--space-2) var(--space-2); border-bottom: var(--border-width) solid var(--border-0); }
+.mc-project:hover { background: var(--veil); }
+.mc-project-name { height: var(--input-h); width: 100%; }
+.mc-project-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); font-size: var(--font-size-sm); }
+.mc-empty { padding: var(--space-3) var(--space-2); font-size: var(--font-size-sm); }
+.mc-add { margin-top: var(--space-3); }
+.mc-add .btn .ci, .mc-list-head .btn .ci, .mc-actions .btn .ci { margin-right: var(--space-2); }
+.mc-list-head { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-6); }
+.mc-list-head .cs-head { margin: 0; }
+.mc-list-head .grow { flex: 1; }
+.mc-list { display: flex; flex-direction: column; margin-top: var(--space-3); border-top: var(--border-width) solid var(--border-0); }
+.mc-machine { display: grid; grid-template-columns: minmax(130px, 1.1fr) minmax(130px, 1.1fr) minmax(180px, 1.6fr) minmax(90px, 1fr) minmax(90px, 0.9fr) auto; align-items: start; gap: var(--space-4); padding: var(--space-3) var(--space-2); border-bottom: var(--border-width) solid var(--border-0); font-size: var(--font-size-sm); }
+.mc-machine:hover { background: var(--veil); }
+.mc-machine[data-online="false"] .mc-machine-name { color: var(--text-1); }
+.mc-cell { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; color: var(--text-0); }
+.mc-title { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.mc-machine-name { color: var(--text-0); font-size: var(--font-size-ui); font-weight: var(--font-weight-semibold); }
+.mc-label { color: var(--text-2); font-size: var(--font-size-xs); }
+.mc-build { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.mc-tag { padding: 0 var(--space-2); border: var(--border-width) solid var(--border-1); border-radius: var(--radius-1); color: var(--text-1); font-size: var(--font-size-xs); white-space: nowrap; }
+.mc-badge { padding: 0 var(--space-2); border-radius: var(--radius-1); font-size: var(--font-size-xs); white-space: nowrap; }
+.mc-behind { color: var(--accent-warn); border: var(--border-width) solid var(--accent-warn); }
+.mc-newest { color: var(--accent-saved); border: var(--border-width) solid var(--accent-saved); }
+.mc-job { display: flex; align-items: center; gap: var(--space-2); color: var(--text-1); }
+.mc-job[data-state="running"] .ci, .mc-job[data-state="asked"] { color: var(--accent-info); }
+.mc-job[data-state="failed"] { color: var(--accent-error); }
+.mc-job[data-state="succeeded"], .mc-job[data-state="current"] { color: var(--accent-saved); }
+.mc-why { font-size: var(--font-size-xs); }
+.mc-actions { align-items: flex-end; }
+
+@media (max-width: 719px) {
+	.mc-project { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); }
+	.mc-project-name { height: var(--row-h-touch); }
+	.mc-project-path { grid-column: 1; grid-row: 2; }
+	.mc-project .ib { grid-column: 2; grid-row: 1 / span 2; }
+	.mc-add > .input-field { width: 100%; height: var(--row-h-touch); }
+	.mc-machine { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-3); }
+	.mc-who { grid-column: 1 / -1; }
+	.mc-actions { grid-column: 1 / -1; align-items: stretch; }
+	.mc-list-head { flex-wrap: wrap; }
+}
+
 /* ---------- Settings > Languages > Tools (languagetools.js, docs/26 "Language tools") ---------- */
 .lt-page .set-desc { max-width: 760px; }
 .lt-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-5) 0 var(--space-3); }

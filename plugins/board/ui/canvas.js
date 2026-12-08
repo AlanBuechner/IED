@@ -35,6 +35,7 @@ export class BoardCanvas {
 		this.used = 0;
 		this.zoomedAt = 0;             // when the camera's zoom last changed by a step (wheel, pinch, buttons)
 		this.devicePx = null;          // the canvas's size in device pixels, as the browser lays it out
+		this.pendingShow = null;       // a show() waiting for the canvas to have a real size (a hidden tab's is 0)
 		this.resize = new ResizeObserver((entries) => this.observed(entries));
 		try {
 			this.resize.observe(this.canvas, { box: "device-pixel-content-box" });
@@ -81,6 +82,25 @@ export class BoardCanvas {
 		if (this.canvas.width !== pw) this.canvas.width = pw;
 		if (this.canvas.height !== ph) this.canvas.height = ph;
 		this.request();
+		// A show() asked for before the canvas had a real size (its tab was not shown yet, so the browser laid it out at
+		// 0): now that fit() has one, frame it for real.
+		if (this.pendingShow && this.hasSize()) {
+			const p = this.pendingShow;
+			this.pendingShow = null;
+			this.show(p.box(), p.most);
+		}
+	}
+
+	hasSize() {
+		return this.width > 2 && this.height > 2;
+	}
+
+	// Shows a box of the board whole (as show() does), but waits for a real size when the canvas does not have one yet
+	// (a board opened in a tab that is not the shown one is laid out at 0 until it is): `box` is called again then, so
+	// it sees the content as it is at that point.
+	showWhenReady(box, most) {
+		if (this.hasSize()) this.show(box(), most);
+		else this.pendingShow = { box, most };
 	}
 
 	toWorld(sx, sy) {

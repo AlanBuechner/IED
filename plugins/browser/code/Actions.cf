@@ -97,7 +97,7 @@ namespace Browser
 
 	static bool Quiet(Core::StringView role) {
 		return role == "none" || role == "generic" || role == "presentation" || role == "InlineTextBox" || role == "LineBreak" || role == "ignored" ||
-		role == "RootWebArea" || role == "WebArea" || role == "ListMarker";
+			role == "RootWebArea" || role == "WebArea" || role == "ListMarker";
 	}
 
 	static Core::String Property(const Serialization::DomNode& node, const char* name) {
@@ -264,7 +264,7 @@ namespace Browser
 		if (found.m_Result.Member("exceptionDetails").IsValid())
 			throw IED::RpcError(IED::ErrorCode::BadRequest, (Core::String("'") + selector + "' is not a CSS selector (Playwright's text= and :has-text() are not CSS): name the element by a ref from browser_snapshot, or a CSS selector").View());
 		Core::StringView objectId = found.m_Result.Member("result").Member("objectId").AsView();
-		if (objectId.IsEmpty()) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("nothing matches ") + selector).View());
+		if (objectId.IsEmpty()) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("nothing matches ") + selector + " - a page that draws itself with scripts after it loads may not have drawn it yet: browser_snapshot shows what is there now; act again once it is").View());
 		CdpReply described = browsers->Call(page, Core::StringView("DOM.describeNode"), (Core::String("{\"objectId\":") + JsonText(objectId).View() + "}").View());
 		label = Core::String(described.m_Result.Member("node").Member("localName").AsView()) + " " + JsonText(selector).View();
 		return described.m_Result.Member("node").Member("backendNodeId").AsInt();

@@ -6,6 +6,7 @@ include "Video.ch"
 include "Files.ch"
 include "chats/ChatStore.ch"
 include "chats/Sent.ch"
+include "Imaging/png.ch"
 
 namespace Ai
 {
@@ -72,6 +73,66 @@ namespace Ai
 		return ((Core::String(".ied/local/chats/") + call.m_Chat->m_ChatId.View()) + "/media/") + name.View();
 	}
 
+	static const int32 c_MostHalvings = 4;
+	static const int32 c_ShrunkPngLevel = 6;
+
+	static Imaging::Rgba HalvedImage(const Imaging::Rgba& image) {
+		Imaging::Rgba half;
+		half.width = image.width > 1 ? image.width / 2 : 1;
+		half.height = image.height > 1 ? image.height / 2 : 1;
+		half.pixels.Resize((int64)half.width * half.height * 4);
+		for (int32 y = 0; y < half.height; ++y)
+			for (int32 x = 0; x < half.width; ++x)
+				for (int32 c = 0; c < 4; ++c) {
+					int32 sum = 0;
+					for (int32 k = 0; k < 4; ++k) {
+						const int32 sx = x * 2 + (k & 1) < image.width ? x * 2 + (k & 1) : image.width - 1;
+						const int32 sy = y * 2 + (k >> 1) < image.height ? y * 2 + (k >> 1) : image.height - 1;
+						sum += (int32)image.pixels[((int64)sy * image.width + sx) * 4 + c];
+					}
+					half.pixels[((int64)y * half.width + x) * 4 + c] = (uint8)((sum + 2) / 4);
+				}
+		return half;
+	}
+
+	// A PNG past the size a model takes, halved until it fits, as a copy in this chat's media folder: its workspace path, or empty with
+	// `why`; `halvings` says how many times it was halved.
+	static Core::String ShrunkenPng(const ToolInvocation& call, Core::StringView path, int32& halvings, Core::String& why) {
+		const Core::String file = IED::WorkspaceFile(call.m_Ws, path);
+		const int64 bytes = FS::FileSize(file.CStr());
+		Core::Array<uint8> data;
+		data.Resize(bytes < 0 ? 0 : bytes);
+		FS::File opened = FS::File(file.CStr(), "rb");
+		if (bytes < 0 || !opened.IsOpen() || opened.ReadAll((void*)data.Data(), data.Count()) != data.Count()) {
+			why = Core::String("it cannot be read");
+			return Core::String();
+		}
+		Imaging::Rgba image;
+		if (!Imaging::DecodePng(data.Data(), data.Count(), image).ok) {
+			why = Core::String("it is larger than 4 MB and not a PNG this can shrink");
+			return Core::String();
+		}
+		Core::Array<uint8> encoded;
+		for (halvings = 1; halvings <= c_MostHalvings; ++halvings) {
+			image = HalvedImage(image);
+			encoded.Clear();
+			Imaging::EncodePng(image, c_ShrunkPngLevel, encoded);
+			if (encoded.Count() <= c_ToolImageMaxBytes) break;
+		}
+		if (encoded.Count() > c_ToolImageMaxBytes) {
+			why = Core::String("it is larger than 4 MB even at a sixteenth of its size");
+			return Core::String();
+		}
+		const Core::String name = Core::String("shrunk-") + ViewedCopyName(file.View()).View();
+		FS::Path written = ChatFolder(LocalStateOf(call.m_Ws), call.m_Chat->m_ChatId.View()) / "media" / name.View();
+		FS::MakeDirectories(written.Parent().CStr());
+		if (!FS::WriteFileAtomically(written.CStr(), (const void*)encoded.Data(), encoded.Count())) {
+			why = Core::String("its smaller copy could not be written into the chat's media folder");
+			return Core::String();
+		}
+		return ((Core::String(".ied/local/chats/") + call.m_Chat->m_ChatId.View()) + "/media/") + name.View();
+	}
+
 	static ToolPlan ViewPlan(const ToolInvocation& call) {
 		ToolPlan plan;
 		const Core::StringView given = call.m_Args.Member("path").AsView();
@@ -93,6 +154,14 @@ namespace Ai
 			if (copied.IsEmpty()) return ToolError(((Core::String("image_view: ") + given) + ": " + why.View()).View());
 			image.m_Path = copied;
 		}
+		int32 halvings = 0;
+		const Core::String original = image.m_Path;
+		if (image.m_Mime == "image/png" && FS::FileSize(IED::WorkspaceFile(call.m_Ws, image.m_Path.View()).CStr()) > c_ToolImageMaxBytes) {
+			Core::String why;
+			const Core::String smaller = ShrunkenPng(call, image.m_Path.View(), halvings, why);
+			if (smaller.IsEmpty()) return ToolError(((Core::String("image_view: ") + image.m_Path.View()) + ": " + why.View()).View());
+			image.m_Path = smaller;
+		}
 		Core::Array<IED::ToolImage> named;
 		named.Push(image);
 		Core::Array<Core::String> notes;
@@ -106,6 +175,13 @@ namespace Ai
 		said.Append(", ");
 		said.AppendInt((FS::FileSize(IED::WorkspaceFile(call.m_Ws, image.m_Path.View()).CStr()) + 1023) / 1024);
 		said.Append(" KB).");
+		if (halvings > 0) {
+			said.Append(" It is ");
+			said.Append(original.View());
+			said.Append(" at 1/");
+			said.AppendInt((int64)1 << halvings);
+			said.Append(" of its size: the file is past the 4 MB a model takes.");
+		}
 		ToolOutcome outcome = ToolResult(said.View(), ((Core::String("[image ") + image.m_Path.View()) + "]").View());
 		outcome.m_Images = shown;
 		return outcome;
@@ -156,7 +232,7 @@ namespace Ai
 		registry.Add(info);
 		ToolSpec* view = new ToolSpec();
 		view->m_Name = Core::String("image_view");
-		view->m_Description = Core::String("Look at an image file (PNG, JPEG, WebP or GIF, at most 4 MB): a screenshot, a texture, a diagram. One outside the workspace - an image the owner attached, by the full path it was shown with - is copied into the chat's media folder and shown from there. Example: image_view({\"path\": \"docs/shots/menu.png\"})");
+		view->m_Description = Core::String("Look at an image file (PNG, JPEG, WebP or GIF, at most 4 MB; a larger PNG is shown halved until it fits): a screenshot, a texture, a diagram. One outside the workspace - an image the owner attached, by the full path it was shown with - is copied into the chat's media folder and shown from there. Example: image_view({\"path\": \"docs/shots/menu.png\"})");
 		view->m_Parameters = Core::String("{\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\", \"description\": \"workspace-relative path, or the full path of an image elsewhere on disk\"}}, \"required\": [\"path\"], \"additionalProperties\": false}");
 		view->m_ToolClass = ToolClass::Read;
 		view->m_ParallelSafe = true;

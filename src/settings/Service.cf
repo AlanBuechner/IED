@@ -204,6 +204,8 @@ namespace Ied
 	void Settings::PublishAll() {
 		// The app tier may name another config server, or another token: the master's mirror looks now (docs/35).
 		if (m_Server->m_SharedMirror) m_Server->m_SharedMirror->Wake();
+		// And so does the machines' link: machines.enabled, machines.projects (docs/37).
+		if (m_Server->m_MachineLink) m_Server->m_MachineLink->Wake();
 		Publish(nullptr);
 		for (const Core::KeyValue<Core::String, TierFile*>& entry : m_Solutions) Publish(m_Server->m_Workspaces->Get(entry.key.View()));
 	}

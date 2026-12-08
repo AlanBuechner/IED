@@ -9,6 +9,9 @@
 
 namespace C4Compiler
 {
+	// The tool's output and errors are read through one pipe and written to this process's std::cerr: what the tool wrote to handles
+	// it inherited would reach this process's console alone, which a build server (C4 --serve-on) has none of - a failed link said
+	// nothing of why.
 	bool RunTool(const std::vector<std::string>& args)
 	{
 		std::wstring cmdLine;
@@ -23,16 +26,46 @@ namespace C4Compiler
 
 		std::wstring mutableCmd = cmdLine;
 
-		STARTUPINFOW si = {};
-		si.cb = sizeof(si);
-		PROCESS_INFORMATION pi = {};
-		if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi))
+		HANDLE outputRead = INVALID_HANDLE_VALUE, outputWrite = INVALID_HANDLE_VALUE;
+		SECURITY_ATTRIBUTES sa = {};
+		sa.nLength = sizeof(sa);
+		sa.bInheritHandle = TRUE;
+		if (!CreatePipe(&outputRead, &outputWrite, &sa, 0))
 		{
-			std::cerr << "error: Failed to start process (code " << GetLastError() << ")" << std::endl;
+			std::cerr << "error: Failed to open a pipe for the tool's output (code " << GetLastError() << ")" << std::endl;
 			return false;
 		}
+		SetHandleInformation(outputRead, HANDLE_FLAG_INHERIT, 0);   // the tool gets the writing end alone: its exit ends the reading
 
+		STARTUPINFOW si = {};
+		si.cb = sizeof(si);
+		si.dwFlags = STARTF_USESTDHANDLES;
+		si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+		si.hStdOutput = outputWrite;
+		si.hStdError = outputWrite;
+		PROCESS_INFORMATION pi = {};
+		if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+		{
+			std::cerr << "error: Failed to start process (code " << GetLastError() << ")" << std::endl;
+			CloseHandle(outputRead);
+			CloseHandle(outputWrite);
+			return false;
+		}
 		CloseHandle(pi.hThread);
+		CloseHandle(outputWrite);
+
+		std::string output;
+		char buffer[4096];
+		DWORD got = 0;
+		while (ReadFile(outputRead, buffer, sizeof(buffer), &got, nullptr) && got > 0)
+			output.append(buffer, got);
+		CloseHandle(outputRead);
+		if (!output.empty())
+		{
+			std::cerr << output;
+			if (output.back() != '\n') std::cerr << std::endl;
+		}
+
 		DWORD waitResult = WaitForSingleObject(pi.hProcess, INFINITE);
 		if (waitResult == WAIT_FAILED)
 		{
@@ -47,7 +80,7 @@ namespace C4Compiler
 
 		if (exitCode != 0)
 		{
-			std::cerr << "error: Process failed with exit code " << exitCode << std::endl;
+			std::cerr << "error: " << args[0] << " failed with exit code " << exitCode << std::endl;
 			return false;
 		}
 		return true;

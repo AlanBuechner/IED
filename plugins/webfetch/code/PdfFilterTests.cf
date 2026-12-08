@@ -1,0 +1,83 @@
+// webfetch's PDF filters: LZW (ISO 32000-1's example), ASCII85, ASCIIHex and RunLength, and a PDF 1.2 file whose content is
+// LZW inside ASCIIHex, as papers of the 1990s are written. The LZW vectors come from an encoder that gives the standard's example
+// bytes (scripts/lzw_vectors.py in the LS workspace's research folder).
+
+include "PdfText.ch"
+include "PdfFilters.ch"
+
+static Core::Array<uint8> HexBytes(const char* hex) {
+	Core::Array<uint8> data;
+	Core::StringView text = Core::StringView(hex);
+	for (int64 i = 0; i < text.ByteLength(); ++i) data.Push((uint8)text.ByteAt(i));
+	Core::Array<uint8> bytes;
+	assert_true(WebFetch::PdfAsciiHexDecode(data, bytes), "test vector is hex");
+	return bytes;
+}
+
+static Core::Array<uint8> TextBytes(const char* text) {
+	Core::Array<uint8> data;
+	Core::StringView view = Core::StringView(text);
+	for (int64 i = 0; i < view.ByteLength(); ++i) data.Push((uint8)view.ByteAt(i));
+	return data;
+}
+
+static void SameBytes(const char* expected, const Core::Array<uint8>& actual) {
+	Core::String text = Core::String(Core::StringView((const char*)(const void*)actual.Data(), actual.Count()));
+	assert_se(expected, text.CStr(), "decoded bytes");
+}
+
+// What the long LZW vector encodes: 400 numbers (i * 7919 mod 1000) and spaces, 1552 bytes - enough codes to widen them to 10 bits.
+static Core::String CountingText() {
+	Core::StringBuilder text;
+	for (int64 i = 0; i < 400; ++i) {
+		if (i > 0) text.Append(" ");
+		text.AppendInt(i * 7919 % 1000);
+	}
+	return text.ToString();
+}
+
+[test("server.webfetch.pdffilters")]
+class WebFetchPdfFilterTests {
+	[test("lzw_ascii85_hex_and_run_length_filters")]
+	public static void TestFilters() {
+		Core::Array<uint8> out;
+		assert_true(WebFetch::PdfDecodeFilter(Core::StringView("LZWDecode"), HexBytes("800b6050220c0c8501"), 1, out), "lzw");
+		SameBytes("-----A---B", out);
+		assert_true(WebFetch::PdfDecodeFilter(Core::StringView("A85"), TextBytes("87cURD_*#-6q.~>"), 1, out), "a85");
+		SameBytes("Hello, PDF", out);
+		assert_true(WebFetch::PdfDecodeFilter(Core::StringView("ASCII85Decode"), TextBytes("z 9jqo^~>"), 1, out), "a85 z");
+		assert_eq((int64)8, out.Count(), "z is four zeros, then Man and a space");
+		assert_true(WebFetch::PdfDecodeFilter(Core::StringView("AHx"), TextBytes("48 65 6C6c 6>"), 1, out), "hex");
+		SameBytes("Hell`", out);
+		assert_true(WebFetch::PdfDecodeFilter(Core::StringView("RunLengthDecode"), HexBytes("02616263fd7a80"), 1, out), "run length");
+		SameBytes("abczzzz", out);
+		assert_true(!WebFetch::PdfDecodeFilter(Core::StringView("DCTDecode"), TextBytes("x"), 1, out), "images are not read");
+	}
+
+	[test("lzw_codes_widen_past_9_bits")]
+	public static void TestLzwWidening() {
+		Core::Array<uint8> out;
+		assert_true(WebFetch::PdfLzwDecode(HexBytes("800c04039188e44038198e040371a8dc40361b8d840351c8d626311a0806833198806635190806437188820b02188c20c32850e4690e1c0da24371c4586e308c8d8651d1a8d242341b4961302190e65631850c4670e1ac48730c83cba0f4a858ce42361ac961b021a0e20c341842aad0e195024d5883c663a3919484703492c4605108345215598746e251f8b48e33058e8c4632119c962b0298c1a690a9bc3a75129ec5a816a844786121b6c9631028a40e6951980c6671f87cf626378e8d2d91ac14786744d559e1438c740c6516b7c66231d1b0e2ae30ad0cab8338347e15238741625828b0ce33158eed242378242e530fa2c4ebb1a8847a6396bed964d1bec40c7186186220b558556299118d457596a8e48a41269240e0506b66ce5e85a6487a6a87a7089a768d27c8f282910709428c932908f21c8aa24da26ca9248de2ac89ab28d26eef38ab0a4491bc6892d01cadefd3a2b6a16b821e1b338ea3e2852e0872388936e8b0621bb9ec0a421cb0a8386a812228337af6860a6064890681a39a1b2329623ae1242c1a4ab0206ceb68c629eeb44cd206ad325e8eb88c235a9da50d8b7af34261842adbc5a9c86c9e37c89b808d384d72561aa921bc26e5a2d202329aa3b3f2aeeaa82ce3b326ac4eea591c0611d3c4f20729d20ef3a0ef4bad232130e2f2f8388e6a30913ea18beefca8cfda5483a5916b1d00cf88b4868ca7d3241325b3506a068342320260a6a16a806ca92829e437272850fa5895c44c1af2a72d01c45306d0b164a0ad4610f38b1423d1dd494026ce7c8081b0683c82862e761a27694ecbcc968f49c914a09332a94b30c34b09ab14cfd86c734489b49272d4d4244d5864d6a94ae3f935da4984dc85ce128232a6b533aac0a14f29dd793e5835da9d535ccdd06ade06e90a28ad3ae9f38aedc96e4bbe94afae7bc898ba74c26eb9bd791c6886c251c3e583afefabeea7a4aaf31155e4af6bfea6c9901ac0b540eb2cab05d74a33f908a1087219132a08a626aa236c243a91a50af24d114489742ab4268dd060de4589ecaf6ca9695db983b9219b2140c78a8ba372b5092ab0ce5d4aec6924a3d77acb1d5e6cac7f83ad32233a882ef2eab3263488fca38220b2ab5ad7a06d8a62c636885e1e9d56526bb9324ead7a4ab6a50e25d6cf2614aaa69b39cd2a7992be32bbaeab256edb4498320db506f2222abbce8080"), 1, out), "lzw");
+		Core::String expected = CountingText();
+		SameBytes(expected.CStr(), out);
+	}
+
+	[test("a_pdf_1_2_file_with_lzw_content")]
+	public static void TestOldFilters() {
+		const char* lzwHex = "80108a820179186220188c84054330806f0a1b8c0610b320805050309a4dc74329c8d879101c8ca6e324763467101dcd27434080c675391d8cb15311c8ea73969cce872379acca7314c2cd4202295202>";
+		Core::StringBuilder pdf;
+		pdf.Append("%PDF-1.2\n");
+		pdf.Append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+		pdf.Append("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R >> >> >>\nendobj\n");
+		pdf.Append("3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>\nendobj\n");
+		pdf.Append("4 0 obj\n<< /Type /Font /Subtype /TrueType /BaseFont /Times /Encoding /MacRomanEncoding >>\nendobj\n");
+		Core::Format(&pdf, "5 0 obj\n<< /Length {0} /Filter [/ASCIIHexDecode /LZWDecode] >>\nstream\n{1}\nendstream\nendobj\n", Core::StringView(lzwHex).ByteLength(), lzwHex);
+		pdf.Append("trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n");
+		Core::String text;
+		Core::String title;
+		Core::String error;
+		assert_true(WebFetch::PdfToText(pdf.View(), text, title, error), error.CStr());
+		Core::String expected = Core::String("[Page 1]\nPainterly rendering with curved brush strokes");
+		assert_se(expected.CStr(), text.CStr(), "the LZW content's text");
+	}
+}

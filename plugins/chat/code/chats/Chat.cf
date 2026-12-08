@@ -545,6 +545,7 @@ namespace Ai
 		if (!m_Agent.IsEmpty()) json.Field("agent", m_Agent.View());
 		if (!m_ParentChatId.IsEmpty()) json.Field("parentChatId", m_ParentChatId.View());
 		if (!m_StartedBy.IsEmpty()) json.Field("startedBy", m_StartedBy.View());
+		if (!m_MovedTo.IsEmpty()) json.Field("movedTo", m_MovedTo.View());
 		// Its own privacy, always: a client tells "none" from a server that has none (the solution's is its settings').
 		json.Key(Core::StringView("privacy"));
 		WritePrivacy(json, m_Privacy);

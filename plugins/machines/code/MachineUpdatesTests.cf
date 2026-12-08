@@ -1,0 +1,112 @@
+// IED on every machine (docs/37): what an install is, the steps of its update, an ISO time, and which machine announces
+// a newer build.
+
+include "MachineUpdates.ch"
+
+static void WriteUpdateText(const FS::Path& file, Core::StringView text) {
+	FS::MakeDirectories(file.Parent().CStr());
+	FS::File opened = FS::File(file.CStr(), "wb");
+	opened.Write((const void*)text.Data(), text.ByteLength());
+}
+
+static FS::Path UpdateScratch(const char* name) {
+	FS::Path root = FS::TempDirectory() / (Core::String("ied-updates-") + name).View();
+	FS::RemoveAll(root.CStr());
+	FS::MakeDirectories(root.CStr());
+	return root;
+}
+
+static bool HasWord(const Core::Array<Core::String>& words, Core::StringView word) {
+	for (const Core::String& each : words)
+		if (each.View() == word) return true;
+	return false;
+}
+
+[test("server.machines.updates")]
+class MachineUpdatesTests
+{
+	[test("installs")]
+	public static void TestInstalls() {
+		FS::Path none = UpdateScratch("none");
+		Machines::InstallInfo unknown = Machines::ReadInstall(Core::StringView(none.View()));
+		assert_true(unknown.m_Kind.View() == "unknown" && unknown.m_Why.View().Contains(Core::StringView("install.json")), "no record: it cannot say how to update");
+
+		FS::Path dist = UpdateScratch("dist");
+		WriteUpdateText(dist / "install.json", Core::StringView("{\"product\": \"ied\", \"version\": \"2026.11.21-c38038d0\", \"commit\": \"c38038d0aa\", \"built\": \"2026-11-21T10:00:00+00:00\", \"dist\": {\"server\": \"http://gitea.lan:3000/\", \"owner\": \"alan\", \"platform\": \"windows-x64\"}}"));
+		Machines::InstallInfo release = Machines::ReadInstall(Core::StringView(dist.View()));
+		assert_true(release.m_Kind.View() == "dist" && release.m_Why.IsEmpty(), "a release can update");
+		assert_true(release.m_Server.View() == "http://gitea.lan:3000", "the server without its slash");
+		assert_eq(Machines::IsoTimeMs(Core::StringView("2026-11-21T10:00:00Z")), release.m_BuildMs, "built");
+		assert_true(Machines::InstallerUrl(release, true).View() == "http://gitea.lan:3000/api/packages/alan/generic/ied/latest/install.ps1", "Windows' installer");
+		assert_true(Machines::InstallerUrl(release, false).View().EndsWith(Core::StringView("/latest/install.sh")), "Linux's");
+
+		FS::Path gone = UpdateScratch("gone");
+		WriteUpdateText(gone / "install.json", Core::StringView("{\"source\": \"C:/no/such/checkout\", \"commit\": \"abc\", \"installedMs\": 5}"));
+		Machines::InstallInfo lost = Machines::ReadInstall(Core::StringView(gone.View()));
+		assert_true(lost.m_Kind.View() == "checkout" && lost.m_Why.View().Contains(Core::StringView("not one any more")), "a checkout that went away");
+
+		FS::Path nameless = UpdateScratch("nameless");
+		WriteUpdateText(nameless / "install.json", Core::StringView("{\"dist\": {\"platform\": \"linux-x64\"}}"));
+		assert_true(!Machines::ReadInstall(Core::StringView(nameless.View())).m_Why.IsEmpty(), "a release with no server");
+	}
+
+	[test("plans")]
+	public static void TestPlans() {
+		FS::Path home = UpdateScratch("plan");
+		FS::Path source = home / "checkout";
+		FS::MakeDirectories((source / ".git").CStr());
+		FS::MakeDirectories((source / "C4" / "C4Lib" / "src").CStr());
+		WriteUpdateText(source / "src" / "nuke.toml", Core::StringView("[project]\n"));
+		FS::Path install = home / "install";
+		Core::StringBuilder record;
+		record.Append("{\"source\": \"");
+		for (int64 i = 0; i < source.View().ByteLength(); ++i) record.AppendByte(source.View().ByteAt(i) == '\\' ? '/' : source.View().ByteAt(i));
+		record.Append("\", \"commit\": \"abc\", \"installedMs\": 7}");
+		WriteUpdateText(install / "install.json", record.View());
+		Machines::InstallInfo info = Machines::ReadInstall(Core::StringView(install.View()));
+		assert_true(info.m_Kind.View() == "checkout" && info.m_Why.IsEmpty(), "a checkout install can update");
+		Core::Array<Machines::UpdateStep> steps = Machines::PlanUpdate(info, Core::StringView(install.View()), true);
+		assert_eq(3, steps.Count(), "pull, install, relaunch");
+		assert_true(steps[0].m_Kind.View() == "pull" && HasWord(steps[0].m_Argv, Core::StringView("--ff-only")), "a fast-forward pull");
+		assert_true(steps[1].m_Kind.View() == "install" && steps[2].m_Kind.View() == "relaunch", "then the install build and the relaunch");
+
+		Machines::InstallInfo release;
+		release.m_Kind = Core::String("dist");
+		release.m_Server = Core::String("http://gitea.lan:3000");
+		release.m_Owner = Core::String("alan");
+		release.m_Product = Core::String("ied");
+		Core::Array<Machines::UpdateStep> windows = Machines::PlanUpdate(release, Core::StringView("C:/IED"), true);
+		assert_eq(2, windows.Count(), "the installer, then the relaunch");
+		assert_true(windows[0].m_Argv[0].View() == "powershell.exe" && windows[0].m_Argv[windows[0].m_Argv.Count() - 1].View().Contains(Core::StringView("install.ps1")), "Windows' installer");
+		assert_true(HasWord(windows[0].m_Env, Core::StringView("DIST_DIR=C:/IED")), "into this install's folder");
+		Core::Array<Machines::UpdateStep> linux = Machines::PlanUpdate(release, Core::StringView("/home/a/.local/opt/ied"), false);
+		assert_true(linux[0].m_Argv[0].View() == "sh" && linux[0].m_Argv[2].View().Contains(Core::StringView("install.sh")), "Linux's");
+
+		Machines::InstallInfo source2;
+		source2.m_Kind = Core::String("source");
+		source2.m_Why = Core::String("runs from its checkout");
+		assert_eq(0, Machines::PlanUpdate(source2, Core::StringView(""), true).Count(), "no steps for one that cannot update");
+	}
+
+	[test("iso")]
+	public static void TestIsoTime() {
+		assert_eq(0, Machines::IsoTimeMs(Core::StringView("1970-01-01T00:00:00Z")), "the epoch");
+		assert_eq(1763719200000, Machines::IsoTimeMs(Core::StringView("2025-11-21T10:00:00+00:00")), "an offset of zero");
+		assert_eq(1763719200000, Machines::IsoTimeMs(Core::StringView("2025-11-21T11:00:00+01:00")), "an hour east");
+		assert_eq(1763719200000, Machines::IsoTimeMs(Core::StringView("2025-11-21T10:00:00.250Z")), "fractions ignored");
+		assert_eq(951782400000, Machines::IsoTimeMs(Core::StringView("2000-02-29T00:00:00Z")), "a leap day");
+		assert_eq(-1, Machines::IsoTimeMs(Core::StringView("")), "nothing");
+		assert_eq(-1, Machines::IsoTimeMs(Core::StringView("2025-13-01T00:00:00Z")), "no 13th month");
+		assert_eq(-1, Machines::IsoTimeMs(Core::StringView("2025-11-21T10:00:00 junk")), "trailing text");
+	}
+
+	[test("newer")]
+	public static void TestNewer() {
+		Core::StringView list = Core::StringView("[{\"name\": \"desktop\", \"card\": {\"plugins\": {\"ied.machines\": {\"update\": {\"install\": \"checkout\", \"commit\": \"aaa\", \"buildMs\": 100}}}}}, {\"name\": \"laptop\", \"card\": {\"plugins\": {\"ied.machines\": {\"update\": {\"install\": \"checkout\", \"commit\": \"ccc\", \"buildMs\": 300}}}}}, {\"name\": \"nas-box\", \"card\": {\"plugins\": {\"ied.machines\": {\"update\": {\"install\": \"dist\", \"commit\": \"ddd\", \"buildMs\": 900}}}}}, {\"name\": \"old\", \"card\": {}}]");
+		assert_true(Machines::NewerBuildAnnounced(list, Core::StringView("desktop"), Core::StringView("checkout"), Core::StringView("aaa"), 100).View() == "laptop", "the newest of its kind");
+		assert_true(Machines::NewerBuildAnnounced(list, Core::StringView("laptop"), Core::StringView("checkout"), Core::StringView("ccc"), 300).IsEmpty(), "none newer: a release is another kind");
+		assert_true(Machines::NewerBuildAnnounced(list, Core::StringView("desktop"), Core::StringView("checkout"), Core::StringView("ccc"), 100).IsEmpty(), "the same commit is no newer build");
+		assert_true(Machines::NewerBuildAnnounced(list, Core::StringView("x"), Core::StringView("dist"), Core::StringView("zzz"), -1).IsEmpty(), "a build of unknown time compares with none");
+		assert_true(Machines::NewerBuildAnnounced(Core::StringView("not json"), Core::StringView("x"), Core::StringView("dist"), Core::StringView(""), 1).IsEmpty(), "a list that does not read");
+	}
+}

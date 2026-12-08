@@ -47,6 +47,10 @@ namespace Ai
 	// The scope of a search whose `path` is a folder - or one file, when `isFile` - and whose `glob` (under the folder) is
 	// given or empty; a file's search is that file alone, its glob left out.
 	SearchScope ScopeOfSearch(Core::StringView path, Core::StringView glob, bool isFile);
+	// The scope of a search whose `path` names in full a file or folder of a linked project's repository outside its project folders
+	// (its docs/, as fs_read reads them): the file alone, or the folder on the disk with its files shown by their full paths and
+	// `glob` under it. False for any other path, or one not there.
+	bool RepositoryScopeOf(const IED::Workspace& ws, Core::StringView path, Core::StringView glob, SearchScope& scope);
 	// search_text's error for a failed search; a broken regex says how to match its special characters as text.
 	Core::String SearchProblem(Core::StringView problem, bool regex);
 	// search_text's error for a `path` (from `root`, shown after `shown`) that names no file or folder, with what MissingPathHint
@@ -81,6 +85,9 @@ namespace Ai
 	// Starts `command` as RunToolCommand does without waiting for it (a background task reads it): the child, or null
 	// with `problem`.
 	Process::Child* StartToolCommand(const ToolInvocation& call, const ToolCommand& command, Core::String& problem);
+	// shell_run's error for a command cmd would cut short - it runs only the first of several lines, and says nothing of the
+	// rest -; "" for a command of one line (a line break at its end aside).
+	Core::String ShellLinesProblem(Core::StringView command);
 	// shell_run's command from its arguments: timeout_s, else `defaultSeconds`, at most `mostSeconds`.
 	ToolCommand ShellCommandOf(const ToolInvocation& call, int64 defaultSeconds, int64 mostSeconds);
 	// build_run: the task to its end, its errors and warnings as path:line; *call.cancelled stops it.

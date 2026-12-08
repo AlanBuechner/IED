@@ -23,7 +23,7 @@ and runs every gate suite in turn: C4Testing, TestCode (also with `-Incremental`
 | TestCode (e2e) | `assets/TestCode/` | one large C4 program covering the language end to end, run at `-O0` and `-O2` | `assets/TestCode/RunTests.ps1 [-DebugInfo] [-Partitions n] [-Incremental]` |
 | NegativeTest | `assets/NegativeTest/` | invalid programs fail with the exact, actionable diagnostic | `assets/NegativeTest/RunTests.ps1 [-Filter x] [-O2]` |
 | IsolatedTest | `assets/IsolatedTest/` | one folder = one feature or one historical bug, including interop | `assets/IsolatedTest/RunTests.ps1 [-Filter x] [-O2] [-DebugInfo] [-Partitions n]` |
-| RuntimeTest | `assets/RuntimeTest/` | small runtime behaviours (printf, struct-return ABI) compile and exit 0 | `assets/RuntimeTest/RunTests.ps1 [-Filter x]` |
+| RuntimeTest | `assets/RuntimeTest/` | small runtime behaviors (printf, struct-return ABI) compile and exit 0 | `assets/RuntimeTest/RunTests.ps1 [-Filter x]` |
 | StressTest | `assets/StressTest/Dx12Game/` | a large DX12 + Win32 game program compiles clean | `assets/StressTest/RunTests.ps1 [-Run]` |
 | ScaleTest | `assets/ScaleTest/` | a generated 60k-line, 401-file program (classes, templates, containers, strings, GC objects, cross-module calls) compiles at `-O0` and `-O2` and runs on several threads with every result matching the single-threaded one | `python assets/ScaleTest/run.py [--seconds n --threads n --modules n]` |
 | ScriptTest | `assets/ScriptTest/` | scripting end to end: per case, a host built with `--script-host` compiles, loads, calls and unloads its scripts, at `-O0` and `-O2`; with `-DebugScripts` every host is built `-g`, so its scripts are DLLs with PDBs; with `-Incremental` every host is built `--incremental` in 4 partitions (D-81) | `assets/ScriptTest/RunTests.ps1 [-Filter x] [-O2] [-DebugScripts] [-Incremental]` |
@@ -477,7 +477,7 @@ benchmarks (item 11) on their own.
 
 ## 10. Conventions
 
-- Every new behaviour lands with tests for the happy path, edge cases (empty, boundary values) and
+- Every new behavior lands with tests for the happy path, edge cases (empty, boundary values) and
   error paths. Every new diagnostic gets a NegativeTest.
 - One concept per test folder or file; name it after what it covers, never `MoreTests` or `Test2`.
 - C++ unit tests mirror the source subsystem layout (`C4Testing/src/Tests/<Subsystem>/`).

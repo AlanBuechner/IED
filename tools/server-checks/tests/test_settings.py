@@ -22,6 +22,9 @@ SCHEMA = {
 	}
 }
 APP_FILE = '{\n\t// my own tab width\n\t"sample.tabSize": 8 // wide\n}\n'
+# The host's own settings (shared/host-api/schemas/host-settings.v1.schema.json), in its order.
+with open(os.path.join(REPO, "shared", "host-api", "schemas", "host-settings.v1.schema.json"), encoding="utf-8") as _f:
+	HOST_SETTINGS = list(json.load(_f)["properties"])
 
 
 class SettingsTests(ServerTestCase):
@@ -71,8 +74,7 @@ class SettingsTests(ServerTestCase):
 
 	async def test_schema_defaults_and_tiers(self):
 		schema = (await self.client.request("settings.schema"))["settings"]
-		self.assertEqual(["lsp.idleStopMinutes", "workspaces.reopen", "keyboard.bindings", "configServer.url", "configServer.token", "configServer.certificate",
-			"sample.tabSize", "sample.theme", "sample.colors", "sample.paths"], list(schema), "the host's own first")
+		self.assertEqual(HOST_SETTINGS + ["sample.tabSize", "sample.theme", "sample.colors", "sample.paths"], list(schema), "the host's own first")
 		self.assertEqual((["app"], "replace", "Sample", "sample"), (schema["sample.theme"]["tiers"], schema["sample.theme"]["merge"], schema["sample.theme"]["page"], schema["sample.theme"]["plugin"]))
 		values, state = await self.values()
 		self.assertEqual((8, "app"), values["sample.tabSize"], "the app file's value")
@@ -152,11 +154,11 @@ class SettingsTests(ServerTestCase):
 
 	async def test_settings_go_with_their_plugin(self):
 		await self.client.request("plugins.setEnabled", {"id": "sample", "enabled": False})
-		self.assertEqual(["lsp.idleStopMinutes", "workspaces.reopen", "keyboard.bindings", "configServer.url", "configServer.token", "configServer.certificate"],
-			list((await self.client.request("settings.schema"))["settings"]), "only the host's own stay")
+		self.assertEqual(HOST_SETTINGS, list((await self.client.request("settings.schema"))["settings"]), "only the host's own stay")
 		values, state = await self.values()
 		self.assertEqual({"lsp.idleStopMinutes": (10, "default"), "workspaces.reopen": (True, "default"), "keyboard.bindings": ([], "default"), "configServer.url": ("", "default"),
-			"configServer.token": (None, "default"), "configServer.certificate": ("", "default")}, values)
+			"configServer.token": (None, "default"), "configServer.certificate": ("", "default"), "machines.enabled": (False, "default"),
+			"machines.projects": ([], "default")}, values)
 		self.assertEqual("unknown setting", state["tiers"]["app"]["problems"][0]["message"])
 		await self.client.request("plugins.setEnabled", {"id": "sample", "enabled": True})
 		self.assertEqual((8, "app"), (await self.values())[0]["sample.tabSize"])

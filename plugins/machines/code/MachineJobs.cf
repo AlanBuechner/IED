@@ -1,0 +1,262 @@
+include "MachineJobs.ch"
+
+namespace Machines
+{
+	class MachineJob
+	{
+		public Core::String m_Id;
+		public Core::String m_From;
+		public Core::String m_Folder;
+		public Process::Child* m_Child;
+		public Core::StringBuilder m_Output;   // the end of what it printed, from byte m_Base
+		public int64 m_Base;
+		public int64 m_Total;
+		public Core::String m_State;           // running, exited, stopped, timedout
+		public int64 m_ExitCode;
+		public int64 m_StartedNs;
+		public int64 m_EndedNs;
+		public int64 m_EndedMs;
+		public bool m_StopAsked;
+		public bool m_TimedOut;
+	}
+
+	class JobService
+	{
+		public IED::PluginContext* m_Context;
+		public Threading::Mutex m_Lock;
+		public Threading::ConditionVariable m_Changed;
+		public Core::HashMap<Core::String, MachineJob*> m_Jobs;
+		public int64 m_Next;
+	}
+
+	Core::String ExposedProject(Core::StringView settingJson, Core::StringView name, Core::String& names) {
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(settingJson, doc);
+		Core::StringBuilder listed;
+		if (!read.Ok() || read.root.Kind() != Serialization::DomKind::Array) {
+			names = Core::String();
+			return Core::String();
+		}
+		for (int64 i = 0; i < read.root.Count(); ++i) {
+			Serialization::DomNode entry = read.root.At(i);
+			Core::StringView path = entry.Member("path").AsView();
+			if (path.Trimmed().IsEmpty()) continue;
+			FS::Path folder = FS::Path(path).Normalized();
+			if (folder.Extension() == ".iedsln") folder = folder.Parent();
+			Core::String given = Core::String(entry.Member("name").AsView());
+			Core::String known = given.IsEmpty() ? Core::String(folder.FileName()) : given;
+			if (known.View() == name) return Core::String(folder.View());
+			if (!listed.IsEmpty()) listed.Append(", ");
+			listed.Append(known.View());
+		}
+		names = listed.ToString();
+		return Core::String();
+	}
+
+	Core::String OutputSlice(Core::StringView text, int64 from, int64 most, int64& next) {
+		if (from < 0) from = 0;
+		if (from > text.ByteLength()) from = text.ByteLength();
+		while (from < text.ByteLength() && (text.ByteAt(from) & 0xC0) == 0x80) from += 1;
+		int64 end = from + most < text.ByteLength() ? from + most : text.ByteLength();
+		while (end > from && end < text.ByteLength() && (text.ByteAt(end) & 0xC0) == 0x80) end -= 1;
+		next = end;
+		return Core::String(text.Substring(from, end - from));
+	}
+
+	static IED::Result JobRefusal(Core::StringView why) { return IED::Refusal(why); }
+
+	// What the job printed, kept to its last c_JobOutputBytes. The lock is held.
+	static void Keep(MachineJob* job, Core::StringView bytes) {
+		job->m_Output.Append(bytes);
+		job->m_Total += bytes.ByteLength();
+		const int64 held = job->m_Output.ByteLength();
+		if (held <= c_JobOutputBytes) return;
+		const int64 drop = held - c_JobOutputBytes / 2;
+		Core::String rest = Core::String(job->m_Output.View().Substring(drop, held - drop));
+		job->m_Output.Clear();
+		job->m_Output.Append(rest.View());
+		job->m_Base += drop;
+	}
+
+	static void ReadJob(JobService* service, MachineJob* job) {
+		Threading::Thread::SetCurrentName("ied-machine-job");
+		char[65536] buffer;
+		for (;;) {
+			const int64 got = job->m_Child->Read(Process::Stream::Output, (void*)&buffer[0], 65536);
+			if (got <= 0) break;
+			Threading::LockGuard guard(service->m_Lock);
+			Keep(job, Core::StringView(&buffer[0], got));
+			service->m_Changed.NotifyAll();
+		}
+		const int64 code = job->m_Child->Wait();
+		Threading::LockGuard guard(service->m_Lock);
+		job->m_ExitCode = code;
+		job->m_State = Core::String(job->m_TimedOut ? "timedout" : job->m_StopAsked ? "stopped" : "exited");
+		job->m_EndedNs = clock_now_ns();
+		job->m_EndedMs = Platform::UnixTimeNs() / 1000000;
+		service->m_Changed.NotifyAll();
+	}
+
+	static void WatchTime(JobService* service, MachineJob* job, int64 seconds) {
+		Threading::LockGuard guard(service->m_Lock);
+		const int64 deadline = job->m_StartedNs + seconds * 1000000000;
+		while (job->m_State.View() == "running") {
+			const int64 left = deadline - clock_now_ns();
+			if (left <= 0) {
+				job->m_TimedOut = true;
+				job->m_Child->Kill();
+				return;
+			}
+			service->m_Changed.WaitFor(service->m_Lock, left);
+		}
+	}
+
+	// Ended jobs no one asked about for c_JobKeptMs are forgotten. The lock is held.
+	static void Forget(JobService* service) {
+		const int64 now = Platform::UnixTimeNs() / 1000000;
+		Core::Array<Core::String> old;
+		for (const Core::KeyValue<Core::String, MachineJob*>& entry : service->m_Jobs)
+			if (entry.value->m_State.View() != "running" && now - entry.value->m_EndedMs > c_JobKeptMs) old.Push(entry.key);
+		for (const Core::String& id : old) service->m_Jobs.Remove(id);
+	}
+
+	// The folder a start names: a copy `from` sent, or a project this machine exposes; empty with `problem`.
+	static Core::String JobFolder(JobService* service, Core::StringView from, const Serialization::DomNode& params, Core::String& problem) {
+		Core::StringView project = params.Member("project").AsView();
+		Core::String folder;
+		if (!project.IsEmpty()) {
+			Core::String names;
+			folder = ExposedProject(service->m_Context->Setting(Core::StringView("machines.projects"), Core::StringView("")).View(), project, names);
+			if (folder.IsEmpty()) {
+				problem = names.IsEmpty() ? Core::String("this machine exposes no projects (machines.projects)") : ((Core::String("this machine exposes no project named ") + project) + "; it exposes " + names.View());
+				return folder;
+			}
+		}
+		else {
+			Core::StringView key = params.Member("key").AsView();
+			if (!IsCopyKey(key) || !IsCopyKey(from)) {
+				problem = Core::String("name a project this machine exposes, or the key of a copy sent to it");
+				return Core::String();
+			}
+			folder = CopyFolder(service->m_Context->StateFolder().View(), from, key);
+			if (!FS::IsDirectory(folder.CStr())) {
+				problem = Core::String("no copy of that key was sent to this machine: send it first");
+				return Core::String();
+			}
+		}
+		if (!FS::IsDirectory(folder.CStr())) {
+			problem = (Core::String("the project's folder ") + folder.View()) + " is not there";
+			return Core::String();
+		}
+		Core::StringView cwd = params.Member("cwd").AsView();
+		if (cwd.IsEmpty() || cwd == ".") return folder;
+		FS::Path inner = FS::Path(folder.View()) / cwd;
+		if (!IsCopyPath(cwd) || !FS::IsDirectory(inner.CStr())) {
+			problem = (Core::String("no folder ") + cwd) + " in it";
+			return Core::String();
+		}
+		return Core::String(inner.View());
+	}
+
+	static IED::Result StartJob(JobService* service, Core::StringView from, const Serialization::DomNode& params) {
+		Core::StringView command = params.Member("command").AsView();
+		if (command.Trimmed().IsEmpty()) return JobRefusal(Core::StringView("give a command"));
+		Core::String problem;
+		Core::String folder = JobFolder(service, from, params, problem);
+		if (folder.IsEmpty()) return JobRefusal(problem.View());
+		int64 seconds = params.Member("timeoutS").IsValid() ? params.Member("timeoutS").AsInt() : c_JobDefaultSeconds;
+		if (seconds < 1 || seconds > c_JobMostSeconds) seconds = c_JobMostSeconds;
+		Process::StartInfo info;
+		info.shellCommand = Core::String(command);
+		info.workingDirectory = folder;
+		info.input = Process::Redirect::Null;
+		info.output = Process::Redirect::Pipe;
+		info.errors = Process::Redirect::ToOutput;
+		Serialization::DomNode env = params.Member("env");
+		if (env.Kind() == Serialization::DomKind::Object)
+			for (int64 i = 0; i < env.Count(); ++i) info.environment.Push((Core::String(env.KeyAt(i)) + "=") + env.ValueAt(i).AsView());
+		info.environment.Push(Core::String("IED_MACHINE_FROM=") + from);
+		Process::Child started = Process::Child::Start(info);
+		if (!started.IsOpen()) return JobRefusal((Core::String("the command did not start: ") + started.Error()).View());
+		MachineJob* job = new MachineJob();
+		job->m_From = Core::String(from);
+		job->m_Folder = folder;
+		job->m_Child = new Process::Child(take(started));
+		job->m_State = Core::String("running");
+		job->m_StartedNs = clock_now_ns();
+		{
+			Threading::LockGuard guard(service->m_Lock);
+			Forget(service);
+			service->m_Next += 1;
+			Core::StringBuilder id;
+			id.Append("job-");
+			id.AppendInt(service->m_Next);
+			job->m_Id = id.ToString();
+			service->m_Jobs.At(job->m_Id) = job;
+		}
+		service->m_Context->Log((((Core::String("job ") + job->m_Id.View()) + " from " + from + " in ") + folder.View() + ": " + command).View());
+		Threading::Thread::Run([service, job]() { ReadJob(service, job); }).Detach();
+		Threading::Thread::Run([service, job, seconds]() { WatchTime(service, job, seconds); }).Detach();
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("job", job->m_Id.View());
+		json.Field("folder", folder.View());
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	static MachineJob* FindJob(JobService* service, Core::StringView from, const Serialization::DomNode& params) {
+		MachineJob** found = service->m_Jobs.Find(Core::String(params.Member("job").AsView()));
+		return found && (*found)->m_From.View() == from ? *found : nullptr;
+	}
+
+	static IED::Result WaitJob(JobService* service, Core::StringView from, const Serialization::DomNode& params) {
+		int64 waitMs = params.Member("waitMs").AsInt();
+		if (waitMs < 0) waitMs = 0;
+		if (waitMs > 50000) waitMs = 50000;
+		const int64 after = params.Member("after").AsInt();
+		Threading::LockGuard guard(service->m_Lock);
+		MachineJob* job = FindJob(service, from, params);
+		if (!job) return JobRefusal(Core::StringView("no such job of yours on this machine (an ended one is kept half an hour)"));
+		const int64 deadline = clock_now_ns() + waitMs * 1000000;
+		while (job->m_State.View() == "running" && job->m_Total <= after) {
+			const int64 left = deadline - clock_now_ns();
+			if (left <= 0) break;
+			service->m_Changed.WaitFor(service->m_Lock, left);
+		}
+		const int64 start = after < job->m_Base ? job->m_Base : after;
+		int64 next = 0;
+		Core::String output = OutputSlice(job->m_Output.View(), start - job->m_Base, c_JobSliceBytes, next);
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("state", job->m_State.View());
+		if (job->m_State.View() != "running") json.IntField("exitCode", job->m_ExitCode);
+		json.Field("output", output.View());
+		json.IntField("next", job->m_Base + next);
+		if (after < job->m_Base) json.IntField("dropped", job->m_Base - after);
+		json.IntField("ms", ((job->m_State.View() == "running" ? clock_now_ns() : job->m_EndedNs) - job->m_StartedNs) / 1000000);
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	static IED::Result StopJob(JobService* service, Core::StringView from, const Serialization::DomNode& params) {
+		Threading::LockGuard guard(service->m_Lock);
+		MachineJob* job = FindJob(service, from, params);
+		if (!job) return JobRefusal(Core::StringView("no such job of yours on this machine"));
+		if (job->m_State.View() == "running") {
+			job->m_StopAsked = true;
+			job->m_Child->Kill();
+		}
+		return IED::Answer(Core::StringView("{\"stopping\":true}"));
+	}
+
+	void ServeJobs(IED::PluginContext& context) {
+		JobService* service = new JobService();
+		service->m_Context = &context;
+		Core::String problem;
+		IED::Machines::Serve(Core::StringView("ied.machines/start"), [service](Core::StringView from, const Serialization::DomNode& params) -> IED::Result { return StartJob(service, from, params); }, problem);
+		IED::Machines::Serve(Core::StringView("ied.machines/wait"), [service](Core::StringView from, const Serialization::DomNode& params) -> IED::Result { return WaitJob(service, from, params); }, problem);
+		IED::Machines::Serve(Core::StringView("ied.machines/stop"), [service](Core::StringView from, const Serialization::DomNode& params) -> IED::Result { return StopJob(service, from, params); }, problem);
+		if (!problem.IsEmpty()) context.Log(problem.View());
+	}
+}

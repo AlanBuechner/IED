@@ -202,6 +202,27 @@ class DialectTests {
 		assert_true(calls[0].m_Arguments.View() == "{\"path\":\"src/a.cf\",\"offset\":10}", "a raw value is a string, a JSON one stays JSON");
 	}
 
+	// A value that quotes the tags it is cut by: a closing tag ends a value only when a parameter, the function's close or the
+	// body's end follows it. The source spells the tags in pieces, so it is no call itself.
+	[test("qwen_value_quotes_the_syntax")]
+	public static void TestQwenQuotedSyntax() {
+		Core::String quoted = Core::String(View("the tags are <"));
+		quoted.Append(View("parameter=note>, and a close is </"));
+		quoted.Append(View("parameter> with text after it"));
+		Core::String body = Core::String(View("<tool_call>\n<function=fs_write>\n<parameter=path>\na.cf\n</parameter>\n<parameter=content>\n"));
+		body.Append(quoted.View());
+		body.Append(View("\n</parameter>\n<parameter=tail>\n12\n</parameter>\n</function>\n</tool_call>"));
+		Core::String rest;
+		Core::Array<Ai::TextToolCall> calls = Ai::ParseTextToolCalls(body.View(), rest);
+		assert_eq((int64)1, calls.Count(), "one call");
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode args = Serialization::ReadJson(calls[0].m_Arguments.View(), *doc).root;
+		assert_true(args.Member("path").AsView() == View("a.cf"), "the parameter before it");
+		assert_true(args.Member("content").AsView() == quoted.View(), "the whole value, its quoted tags included");
+		assert_true(calls[0].m_Arguments.View().Contains(View("\"tail\":12")), "the parameter after it, still a number");
+		assert_true(rest.IsEmpty(), "nothing left over");
+	}
+
 	[test("mistral_list_and_args")]
 	public static void TestMistral() {
 		Core::String rest;

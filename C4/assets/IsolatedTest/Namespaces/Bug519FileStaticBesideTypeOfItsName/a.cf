@@ -1,0 +1,22 @@
+// BUG-519: this file names the type Shared::Value - in its signatures, in and out of the namespace - while b.cf has a static function
+// named Value in the same namespace: that function is b.cf's own and hides nothing here.
+include "types.ch"
+
+namespace Shared
+{
+	public bool Value::Equals(const Value& other) const { return m_X == other.m_X; }
+
+	static Value Made(int32 x) {
+		Value made;
+		made.m_X = x;
+		return made;
+	}
+
+	static int32 Twice(const Value& value) { return value.m_X * 2; }
+}
+
+int32 FromA() {
+	Shared::Value four = Shared::Made(4);
+	if (!(four == Shared::Made(4))) return -1;
+	return Shared::Twice(four);
+}

@@ -172,7 +172,12 @@ namespace Boards
 				}
 			}
 			if (best < 0) {
-				reader.m_Problem = (Core::String("a link '") + run) + "' with no end";
+				// A run of one link character is nearly always a '.' in an id ('a.nav'), which is a link character here.
+				if (run.ByteLength() <= 2 && !reader.Rest().IsEmpty()) {
+					reader.m_Problem = Core::String("a link '") + run
+						+ "' with no end: an id may not hold '.', '-', '>' or '=' (they spell a link), nor be the word 'end'";
+				}
+				else reader.m_Problem = (Core::String("a link '") + run) + "' with no end";
 				return false;
 			}
 			edge.m_Label = Unescape(rest.Substring(0, best));

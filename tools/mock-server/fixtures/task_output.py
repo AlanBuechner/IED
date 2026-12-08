@@ -63,8 +63,8 @@ def run_step():
 
 def _flood_lines(count):
 	for i in range(1, count + 1):
-		colour = YELLOW if i % 100 == 0 else ""
-		yield 0.0, "stdout", "%sflood line %06d lorem ipsum dolor sit amet, consectetur adipiscing elit%s\r\n" % (colour, i, RESET if colour else "")
+		color = YELLOW if i % 100 == 0 else ""
+		yield 0.0, "stdout", "%sflood line %06d lorem ipsum dolor sit amet, consectetur adipiscing elit%s\r\n" % (color, i, RESET if color else "")
 	return 0
 
 

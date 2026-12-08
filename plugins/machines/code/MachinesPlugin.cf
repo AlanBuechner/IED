@@ -1,0 +1,21 @@
+// The ied.machines plugin's entry (runtime.entry "Machines::Activate", docs/37): in the master, the methods the owner's
+// other machines call - a copy's files (MachineCopies.ch) and commands run in it or in an exposed project
+// (MachineJobs.ch); in a workspace server, the AI's tools (MachineTools.ch).
+
+include "MachineJobs.ch"
+include "MachineTools.ch"
+include "MachineUpdates.ch"
+
+namespace Machines
+{
+	void Activate(IED::PluginContext& context) {
+		if (context.Server() != "master") {
+			SetToolContext(&context);
+			context.OnDeactivate([]() { SetToolContext(nullptr); });
+			return;
+		}
+		ServeCopies(context);
+		ServeJobs(context);
+		ServeUpdates(context);
+	}
+}

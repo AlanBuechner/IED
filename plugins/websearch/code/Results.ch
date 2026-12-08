@@ -45,6 +45,9 @@ namespace WebSearch
 	Core::String UrlEncode(Core::StringView text);
 	// "/search?q=...&format=json&engines=a,b&pageno=1&safesearch=0" with time_range and language when given.
 	Core::String SearchTarget(const SearchRequest& request);
+	// A result's link as a fetch can follow it: one with no host - Brave's "/go/v1/..." redirect, which SearXNG gives as
+	// "http:///go/v1/..." - on the engine's own site; any other as it is.
+	Core::String HitUrl(Core::StringView url, Core::StringView engine);
 	// SearXNG's JSON answer into `results`; false with `error` when it is not one.
 	bool ParseResults(Core::StringView json, SearchResults& results, Core::String& error);
 	// Whether an engine's failure is its refusing this address (a CAPTCHA, access denied, too many requests) - which a

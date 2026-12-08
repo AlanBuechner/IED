@@ -45,6 +45,20 @@ class BoardOpsTests
 		assert_true(bad.m_Error.View().Contains(Core::StringView("unknown field 'colour'")), "a typo is refused by name");
 	}
 
+	[test("an_unknown_ref_names_the_refs_made_so_far")]
+	public static void UnknownRef() {
+		Boards::Board* board = BtBoard();
+		Boards::ChangeResult none = BtApply(*board, "[{\"op\":\"add\",\"type\":\"note\",\"x\":0,\"y\":0,\"text\":\"n\"},{\"op\":\"move\",\"ids\":[\"@n1\"],\"dx\":10,\"dy\":0}]", "ai");
+		assert_true(none.m_Error.View().Contains(Core::StringView("made none - an add names its element with \"ref\"")), none.m_Error.CStr());
+		Boards::ChangeResult some = BtApply(*board, "[{\"op\":\"add\",\"ref\":\"a\",\"type\":\"rect\",\"x\":0,\"y\":0,\"text\":\"A\"},{\"op\":\"move\",\"ids\":[\"@b\"],\"dx\":10,\"dy\":0}]", "ai");
+		assert_true(some.m_Error.View().Contains(Core::StringView("made @a")), some.m_Error.CStr());
+		BtApply(*board, "[{\"op\":\"add\",\"type\":\"rect\",\"x\":0,\"y\":0,\"text\":\"B\"}]", "owner");
+		Core::String id = board->m_Elements[board->m_Elements.Count() - 1]->m_Id;
+		Boards::ChangeResult named = BtApply(*board, ((Core::String("[{\"op\":\"update\",\"id\":\"") + id) + "\",\"ref\":\"b\",\"text\":\"C\"}]").CStr(), "ai");
+		assert_true(named.m_Error.IsEmpty(), named.m_Error.CStr());
+		assert_true(named.m_RefNames.Count() == 1 && named.m_RefNames[0] == "b", "an update's ref is listed with the change's refs");
+	}
+
 	[test("undo_is_by_author")]
 	public static void UndoByAuthor() {
 		Boards::Board* board = BtBoard();

@@ -220,8 +220,21 @@ namespace Ai
 		return path.StartsWith(under) && (under.EndsWith(Core::StringView("/")) || (path.ByteLength() > under.ByteLength() && path.ByteAt(under.ByteLength()) == '/'));
 	}
 
+	// The symbols a query names. A qualified one ("Ring::Push") is no name a language server's workspace/symbol matches:
+	// its last part is searched, and the symbols whose qualified name ends with the query are kept.
+	static Core::Array<CodeSymbol*> SearchNamed(CodeQuery& query, Core::StringView text) {
+		Core::Array<Core::String> parts = NameParts(text);
+		if (parts.Count() < 2) return query.Search(text);
+		Core::Array<CodeSymbol*> kept;
+		for (CodeSymbol* symbol : query.Search(parts[parts.Count() - 1].View()))
+			if (QualifiedMatches(symbol->Qualified().View(), text)) kept.Push(symbol);
+		return kept;
+	}
+
 	static ToolOutcome SearchRun(CodeQuery& query, Core::StringView text, Core::StringView kind, Core::StringView under) {
-		Core::Array<CodeSymbol*> found = query.Search(text);
+		Core::Array<CodeSymbol*> found = SearchNamed(query, text);
+		Core::Array<Core::String> asked = NameParts(text);
+		Core::String last = asked.IsEmpty() ? Core::String(text) : asked[asked.Count() - 1];
 		Core::Array<Core::String> words = NameWords(text);
 		const bool byWords = found.IsEmpty();
 		int64 others = 0;
@@ -229,7 +242,7 @@ namespace Ai
 		Core::Array<CodeSymbol*> shown;
 		for (int64 pass = 0; pass < 2; ++pass)
 			for (CodeSymbol* symbol : found) {
-				const bool exact = NameParts(symbol->m_Name.View()).Count() > 0 && NameParts(symbol->m_Name.View())[NameParts(symbol->m_Name.View()).Count() - 1].View() == text;
+				const bool exact = NameParts(symbol->m_Name.View()).Count() > 0 && NameParts(symbol->m_Name.View())[NameParts(symbol->m_Name.View()).Count() - 1].View() == last.View();
 				if (KindMatches(symbol, kind) && InFolder(symbol, under) && exact == (pass == 0)) shown.Push(symbol);
 			}
 		Core::StringBuilder out;
@@ -791,7 +804,7 @@ namespace Ai
 	}
 
 	void AddCodeNavTools(ToolRegistry& registry) {
-		ToolSpec* symbols = CodeToolSpec("code_symbols", "A file's symbols as a tree with kinds, signatures and line ranges (path; a folder: each of its files' symbols, 2 levels unless depth), or the workspace's symbols named like query (only a folder's when path is that folder; the only one, when short, with its source), from the workspace's language servers - only the languages it has one for (language_tools lists them): a file none serves - anything in a language the workspace has no server for (a shader, a config or data file, a script in Python or JavaScript with no server for it) - is read with fs_read and searched with search_text. Read code by symbol, not whole files. Example: code_symbols({\"path\": \"src/ring.cf\"}) or code_symbols({\"query\": \"Push\", \"kind\": \"method\"})",
+		ToolSpec* symbols = CodeToolSpec("code_symbols", "A file's symbols as a tree with kinds, signatures and line ranges (path; a folder: each of its files' symbols, 2 levels unless depth), or the workspace's symbols named like query - a name or a part of one (\"Push\"), or qualified (\"Ring::Push\": those of that type or namespace) - (only a folder's when path is that folder; the only one, when short, with its source), from the workspace's language servers - only the languages it has one for (language_tools lists them): a file none serves - anything in a language the workspace has no server for (a shader, a config or data file, a script in Python or JavaScript with no server for it) - is read with fs_read and searched with search_text. Read code by symbol, not whole files. Example: code_symbols({\"path\": \"src/ring.cf\"}) or code_symbols({\"query\": \"Push\", \"kind\": \"method\"})",
 			Core::StringView("{\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"query\": {\"type\": \"string\", \"minLength\": 1}, \"kind\": {\"type\": \"string\", \"description\": \"only symbols of this kind, as the server names them: class (not a struct), struct, method, function, field, variable, enum, ...\"}, \"depth\": {\"type\": \"integer\", \"minimum\": 1, \"description\": \"levels of an outline\"}}, \"additionalProperties\": false}"),
 			false);
 		symbols->m_Plan = [](const ToolInvocation& call) -> ToolPlan { return CodePlan(call, "List symbols of"); };

@@ -1,9 +1,11 @@
 // The owner's Claude Code CLI as a child process (docs/04 "The Claude Code provider"): where it is, and a running one spoken
 // to in stream-json, a JSON object a line each way. A reader thread splits what it prints into lines (its standard error
 // with its output; a line that is not JSON is kept as a note); whoever drives the process takes them in order with Next,
-// and a control request IED sends waits for its answer while the lines before it stay for Next.
+// and a control request IED sends waits for its answer while the lines before it stay for Next. The CLI may run on
+// another of the owner's machines instead (docs/37 "Chats across machines"): its lines then go through the config
+// server's relay both ways (ClaudeRelay.ch serves them there), and the process here is the same to whoever drives it.
 
-include "bedrock.ch"
+include "api/Plugin.ch"
 
 namespace Ai
 {
@@ -56,6 +58,29 @@ namespace Ai
 	// no MCP servers but IED's, no settings files or slash commands.
 	Core::Array<Core::String> ClaudeBaseArguments();
 
+	// The most of a CLI's input or output one relay call carries (a call and its answer are at most 1 MiB as JSON).
+	const int64 c_ClaudeRelayBytes = 262144;
+	const int64 c_ClaudeRelayReadMs = 20000;     // how long a read of the relay waits for output
+	const int64 c_ClaudeRelaySlackMs = 15000;    // how long past that the call waits for the relay's answer
+	const int64 c_ClaudeRelayLostMs = 60000;     // a relay that does not answer for this long is lost: the process ended
+	const int64 c_ClaudeRelayRetryNs = 1000000000;
+	// What the other machine's refusal of a channel it no longer has says (ClaudeRelay.cf).
+	const char* c_ClaudeNoChannel = "no Claude channel";
+
+	// Where a Claude Code CLI runs (docs/37 "Chats across machines"): this machine's - `m_Command`, FindClaude's - or
+	// another machine's, through the config server's relay (`m_Machine`), spoken to on threads of `m_Context`'s plugin.
+	class ClaudeHost
+	{
+		public Core::Array<Core::String> m_Command;
+		public Core::String m_Machine;
+		public IED::PluginContext* m_Context;
+
+		public bool Remote() const { return !m_Machine.IsEmpty(); }
+	}
+
+	// The length of `text`'s first `most` bytes or fewer, ending where a character starts.
+	int64 Utf8Cut(Core::StringView text, int64 most);
+
 	class ClaudeLine
 	{
 		public Serialization::DomDoc* m_Doc;
@@ -74,9 +99,20 @@ namespace Ai
 		// Starts `command` (the program, then its arguments) in `folder`, with `environment` ("NAME=value") added to the
 		// server's; false with `error`.
 		public bool Start(const Core::Array<Core::String>& command, Core::StringView folder, const Core::Array<Core::String>& environment, Core::String& error);
+		// Starts the CLI where `host` says with `arguments` after ClaudeBaseArguments: this machine's in `folder` with
+		// ClaudeEnvironment, or another machine's (StartOn). False with `error`.
+		public bool Launch(const ClaudeHost& host, const Core::Array<Core::String>& arguments, Core::StringView folder, Core::String& error);
+		// Starts the CLI of the machine `machine` through the relay (ied.chat/claude.start) with `arguments` - the file
+		// --system-prompt-file names goes with them - and relays its lines both ways on a thread of `context`'s. False with
+		// `error`, the other machine's refusal (no Claude there, not signed in).
+		public bool StartOn(IED::PluginContext* context, Core::StringView machine, const Core::Array<Core::String>& arguments, Core::String& error);
 		public bool Running() const;
+		// The machine its CLI runs on; empty for this one's.
+		public Core::StringView Machine() const { return m_Machine.View(); }
 		// One line to the CLI (a JSON object; the line break is added).
 		public bool Send(Core::StringView line);
+		// `text` to the CLI's input as it is (the relay's writes: lines and parts of lines).
+		public bool Write(Core::StringView text);
 		// The next line, waiting at most `waitMs`: null on a timeout, and once the process has ended and every line was
 		// taken (Ended() tells the two apart).
 		public ClaudeLine* Next(int32 waitMs);
@@ -94,8 +130,19 @@ namespace Ai
 
 		private void ReadLoop(Process::Child* process);
 		private void Take(Core::StringView text);
+		// What arrives - lines and parts of lines - taken line by line, `pending` keeping a line's start until its end comes.
+		private void TakeText(Core::String& pending, Core::StringView text);
+		// The relay's side: the CLI's output read until it ends, the relay is lost or the process stops.
+		private void RelayLoop();
+		private bool RelayWrite(Core::StringView text);
+		private void RelayStop();
 
 		private Process::Child* m_Child;
+		private Core::String m_Machine;             // the other machine its CLI runs on; empty: this one
+		private Core::String m_Channel;             // the relay's channel there
+		private IED::PluginContext* m_Context;      // whose threads speak to the relay
+		private int64 m_Sent;                       // the relay's writes, numbered (under m_Writing)
+		private bool m_Stopping;                    // Stop was asked (m_Mutex)
 		private Threading::Mutex m_Writing;         // one line at a time to its input
 		private Threading::Mutex m_Mutex;
 		private Threading::ConditionVariable m_Arrived;

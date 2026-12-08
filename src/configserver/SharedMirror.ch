@@ -88,6 +88,9 @@ namespace Ied
 	// The token a configServer.token value (JSON) names: {"env": "VAR"} the variable's value; {"secret": "<name>"} the
 	// value `secrets` keeps by that name (docs/11 "Secrets"; null: there is no store). Empty with `problem`.
 	Core::String MirrorToken(Core::StringView valueJson, SecretStore* secrets, Core::String& problem);
+	// The config server the app settings name, the token they point at and the CA certificates they add - what the mirror
+	// follows and the machines' link (docs/37) talks to. Takes the server lock.
+	MirrorTarget ConfigServerTarget(Server* server);
 	// What a mirror folder holds, as StatusJson's `served`: {settings: [{key, members?}], plugins: [id], skills: [name]} -
 	// each key of its settings.json, with an object value's member names (ai.models' profiles), and its plugins' and
 	// skills' folder names.

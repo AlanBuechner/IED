@@ -1,0 +1,157 @@
+include "messages/ProjectMessage.ch"
+include "TaskBoardService.ch"
+
+namespace TaskBoard
+{
+	static void RefuseMessage(Core::StringView why) { throw IED::RpcError(IED::ErrorCode::BadRequest, why); }
+
+	static bool ReadText(Core::StringView path, Core::String& text) {
+		FS::File file(Core::String(path).CStr(), "rb");
+		if (!file.IsOpen()) return false;
+		text = file.ReadText();
+		return true;
+	}
+
+	static bool WriteText(Core::StringView path, Core::StringView text) {
+		return FS::WriteFileAtomically(Core::String(path).CStr(), (const void*)text.Data(), text.ByteLength());
+	}
+
+	Core::String BoardFolderOf(Core::StringView projectRoot) {
+		Core::String at = Core::String(FS::Path(projectRoot).Normalized().View());
+		while (!at.IsEmpty()) {
+			const FS::Path here = FS::Path(at.View());
+			const FS::Path git = here / ".git";
+			if (FS::IsDirectory((here / ".ied").CStr()) || FS::IsDirectory(git.CStr()) || FS::FileExists(git.CStr())) return at;
+			Core::String up = Core::String(here.Parent().View());
+			if (up.ByteLength() >= at.ByteLength()) break;
+			at = up;
+		}
+		return Core::String(FS::Path(projectRoot).Normalized().View());
+	}
+
+	static Core::String ProjectRootOf(const IED::Workspace& ws, const IED::Project& project) {
+		if (!project.m_LinkRoot.IsEmpty()) return project.m_LinkRoot;
+		if (project.m_Folder.IsEmpty()) return ws.m_Root;
+		return Core::String((FS::Path(ws.m_Root.View()) / project.m_Folder.View()).View());
+	}
+
+	static bool IsOwnBoard(const IED::Workspace& ws, Core::StringView folder) {
+		Core::String relative;
+		return IED::RelativeTo(ws.m_Root.View(), folder, relative) && relative.IsEmpty();
+	}
+
+	MessageTarget FindMessageTarget(const IED::Workspace& ws, Core::StringView want) {
+		if (!ws.m_Trusted) RefuseMessage(Core::StringView("this workspace is not trusted: its projects' folders are out of reach until the owner trusts it"));
+		Core::StringView name = want.Trimmed();
+		if (name.StartsWith(Core::StringView("@"))) name = name.Substring(1, name.ByteLength() - 1);
+		if (name.IsEmpty()) RefuseMessage(Core::StringView("project: which one? project_list names this workspace's projects"));
+		Core::Array<Core::String> elsewhere;
+		for (const IED::Project& project : ws.m_Projects) {
+			Core::String folder = BoardFolderOf(ProjectRootOf(ws, project).View());
+			const bool own = IsOwnBoard(ws, folder.View());
+			if (project.m_Name.View() == name) {
+				if (own) RefuseMessage((project.m_Name + " is part of this workspace and shares its board: ticket_create puts the task there").View());
+				MessageTarget target;
+				target.m_Project = project.m_Name;
+				target.m_Folder = folder;
+				return target;
+			}
+			if (!own) elsewhere.Push(project.m_Name);
+		}
+		Core::StringBuilder why;
+		why.Append("no project ");
+		why.Append(name);
+		why.Append(" in this workspace");
+		if (elsewhere.IsEmpty()) why.Append("; none of its projects has a board of its own (a linked project, or a package clone with its own repository)");
+		else {
+			why.Append("; the projects with boards of their own:");
+			for (int64 i = 0; i < elsewhere.Count(); ++i) {
+				why.Append(i ? ", " : " ");
+				why.Append(elsewhere[i].View());
+			}
+		}
+		RefuseMessage(why.ToString().View());
+		return MessageTarget();
+	}
+
+	TicketBoard* ReadBoardAt(Core::StringView folder) {
+		TicketBoard* board = new TicketBoard();
+		DefaultColumns(board->m_Columns);
+		DefaultViews(board->m_Views);
+		board->m_NextId = 1;
+		const FS::Path tasks = FS::Path(folder) / c_Folder;
+		const FS::Path boardFile = tasks / "board.json";
+		Core::String text;
+		if (FS::FileExists(boardFile.CStr()) && (!ReadText(boardFile.View(), text) || !ReadBoardFile(text.View(), *board)))
+			RefuseMessage(((Core::String("cannot read ") + boardFile.View()) + ": its owner fixes it first").View());
+		if (!FS::IsDirectory(tasks.CStr())) return board;
+		for (FS::DirectoryEntry& entry : FS::Directory(tasks.CStr())) {
+			Core::StringView name = entry.name.View();
+			if (entry.kind != FS::EntryKind::File || !name.EndsWith(Core::StringView(".json"))) continue;
+			Core::StringView id = name.Substring(0, name.ByteLength() - 5);
+			if (TicketNumber(id) <= 0) continue;
+			board->m_NextId = Math::Max(board->m_NextId, TicketNumber(id) + 1);
+			Ticket* ticket = new Ticket();
+			Core::String problem;
+			if (ReadText((tasks / name).View(), text) && ReadTicket(text.View(), *ticket, problem) && ticket->m_Id.View() == id) board->m_Tickets.Push(ticket);
+		}
+		return board;
+	}
+
+	static Column* OpenColumnNamed(const TicketBoard& board, Core::StringView name) {
+		Column* column = name.IsEmpty() ? board.FirstOpen() : nullptr;
+		for (Column* each : board.m_Columns)
+			if (!column && (each->m_Id.View() == name || each->m_Title.View() == name)) column = each;
+		if (!column) RefuseMessage(((Core::String("no column ") + name) + " on that board").View());
+		if (column->m_Kind != ColumnKind::Open) RefuseMessage(Core::StringView("a new task goes to a column for planned work (backlog, todo); its owner marks it ready"));
+		return column;
+	}
+
+	Core::Array<Ticket*> AddMessage(TicketBoard& board, const Serialization::DomNode& fields, Core::StringView column, const IED::Workspace& from, int64 nowMs) {
+		Column* to = OpenColumnNamed(board, column);
+		Ticket* ticket = new Ticket();
+		Core::StringBuilder id;
+		id.Append("T-");
+		id.AppendInt(board.m_NextId);
+		ticket->m_Id = id.ToString();
+		SetFields(*ticket, fields);
+		if (ticket->m_Title.IsEmpty()) RefuseMessage(Core::StringView("a task needs a title"));
+		Core::StringBuilder description;
+		description.Append("From the workspace ");
+		description.Append(from.m_Name.View());
+		description.Append(" (");
+		description.Append(from.m_Root.View());
+		description.Append("), which uses this project:\n\n");
+		description.Append(ticket->m_Description.View());
+		ticket->m_Description = description.ToString();
+		ticket->m_CreatedMs = nowMs;
+		ticket->m_UpdatedMs = nowMs;
+		board.m_NextId += 1;
+		board.m_Tickets.Push(ticket);
+		return board.Place(ticket, to->m_Id.View(), Core::StringView(""));
+	}
+
+	Core::String FileMessage(const MessageTarget& target, const Serialization::DomNode& fields, const IED::Workspace& from, int64 nowMs) {
+		TicketBoard* board = ReadBoardAt(target.m_Folder.View());
+		Core::Array<Ticket*> changed = AddMessage(*board, fields, fields.Member("column").AsView(), from, nowMs);
+		const FS::Path tasks = FS::Path(target.m_Folder.View()) / c_Folder;
+		if (!FS::MakeDirectories(tasks.CStr())) throw IED::RpcError(IED::ErrorCode::Unavailable, (Core::String("cannot make ") + tasks.View()).View());
+		for (Ticket* ticket : changed) {
+			const FS::Path file = tasks / (ticket->m_Id + ".json").View();
+			if (!WriteText(file.View(), WriteTicket(*ticket).View()))
+				throw IED::RpcError(IED::ErrorCode::Unavailable, (Core::String("cannot write ") + file.View()).View());
+		}
+		Ticket* made = changed[0];
+		Core::StringBuilder out;
+		out.Append("Filed ");
+		out.Append(made->m_Id.View());
+		out.Append(" on ");
+		out.Append(target.m_Project.View());
+		out.Append("'s board (");
+		out.Append(tasks.View());
+		out.Append("), in ");
+		out.Append(board->Shown(*made)->m_Title.View());
+		out.Append(". Its owner sees it there; commit and push that repository's .ied/tasks for it to reach another machine.");
+		return out.ToString();
+	}
+}

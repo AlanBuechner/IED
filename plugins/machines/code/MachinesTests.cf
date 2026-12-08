@@ -1,0 +1,159 @@
+// ied.machines (docs/37): what a send lists and moves - paths a manifest may name, packs that carry files in segments
+// across packs, a copy written from them (kept, written, removed, a command's output left alone) - and what the tools
+// and jobs say: output slices, tails, copy keys, exposed projects.
+
+include "MachineJobs.ch"
+include "MachineTools.ch"
+
+static FS::Path MachinesPluginScratch(const char* name) {
+	Core::StringBuilder folder;
+	folder.Append(name);
+	folder.AppendInt(Platform::UnixTimeNs());
+	FS::Path root = FS::TempDirectory() / folder.View();
+	FS::MakeDirectories(root.CStr());
+	return root;
+}
+
+static void MachinesPluginWrite(const FS::Path& file, Core::StringView text) {
+	FS::MakeDirectories(file.Parent().CStr());
+	FS::WriteFileAtomically(file.CStr(), (const void*)text.Data(), text.ByteLength());
+}
+
+static Core::String MachinesPluginRead(const FS::Path& file) {
+	FS::File opened = FS::File(file.CStr(), "rb");
+	return opened.ReadText();
+}
+
+[test("server.machines.plugin")]
+class MachinesPluginTests {
+	[test("copy_paths")]
+	public static void TestCopyPaths() {
+		assert_true(Machines::IsCopyPath(Core::StringView("src/main.c")), "a plain path");
+		assert_true(!Machines::IsCopyPath(Core::StringView("../x")), "climbing out");
+		assert_true(!Machines::IsCopyPath(Core::StringView("a/../../x")), "climbing out inside");
+		assert_true(!Machines::IsCopyPath(Core::StringView("/etc/passwd")), "absolute");
+		assert_true(!Machines::IsCopyPath(Core::StringView("C:/x")), "a drive");
+		assert_true(!Machines::IsCopyPath(Core::StringView("a\\b")), "a backslash");
+		assert_true(!Machines::IsCopyPath(Core::StringView("a//b")), "an empty part");
+		assert_true(!Machines::IsCopyPath(Core::StringView("./a")), "a dot part");
+		assert_true(Machines::IsCopyKey(Core::StringView("Game-1a2b3c4d")), "a key");
+		assert_true(!Machines::IsCopyKey(Core::StringView("../x")), "a key is a plain name");
+		assert_true(!Machines::IsCopyKey(Core::StringView(".hidden")), "not hidden");
+	}
+
+	// A file larger than a pack goes in segments across packs; read back in order it is whole and checked.
+	[test("packs")]
+	public static void TestPacks() {
+		FS::Path root = MachinesPluginScratch("ied-machines-packs-");
+		Core::StringBuilder big;
+		for (int64 i = 0; big.ByteLength() < Machines::c_PackBytes + Machines::c_PackBytes / 2; ++i) {
+			big.AppendInt(i);
+			big.AppendByte('\n');
+		}
+		MachinesPluginWrite(root / "project" / "big.bin", big.View());
+		MachinesPluginWrite(root / "project" / "small.txt", Core::StringView("small\n"));
+		MachinesPluginWrite(root / "project" / "same.txt", Core::StringView("small\n"));
+		MachinesPluginWrite(root / "project" / "empty.txt", Core::StringView(""));
+		Core::Array<Machines::SentFile*> files;
+		Core::String problem;
+		assert_true(Machines::ListProjectFiles((root / "project").View(), files, problem), problem.CStr());
+		assert_eq((int64)4, files.Count(), "every file outside the excludes");
+		assert_true(files[0]->m_Path.View() == "big.bin" && files[3]->m_Path.View() == "small.txt", "in path order");
+		assert_true(Machines::HashFiles((root / "project").View(), files, (root / "hashes.json").View(), problem), problem.CStr());
+		assert_true(files[2]->m_Hash.View() == files[3]->m_Hash.View(), "the same bytes, the same hash");
+		Core::HashMap<Core::String, bool> wanted;
+		for (Machines::SentFile* file : files) wanted.At(file->m_Hash) = true;
+		Core::Array<Core::String> packs;
+		int64 bytes = 0;
+		assert_true(Machines::WritePacks((root / "project").View(), files, wanted, (root / "packs").View(), packs, bytes, problem), problem.CStr());
+		assert_eq((int64)2, packs.Count(), "the big file spans two packs");
+		assert_eq(big.ByteLength() + 6, bytes, "each hash once: the duplicate is not sent twice");
+		for (const Core::String& pack : packs) assert_true(Machines::ReadPack(pack.View(), (root / "objects").View(), problem), problem.CStr());
+		for (Machines::SentFile* file : files) assert_true(FS::FileExists((root / "objects" / file->m_Hash.View()).CStr()), file->m_Path.CStr());
+		assert_true(Machines::FileHash((root / "objects" / files[0]->m_Hash.View()).View()).View() == files[0]->m_Hash.View(), "the big file whole");
+		// A second hash reads the cache: the same hashes without reading the files.
+		Core::Array<Machines::SentFile*> again;
+		Machines::ListProjectFiles((root / "project").View(), again, problem);
+		assert_true(Machines::HashFiles((root / "project").View(), again, (root / "hashes.json").View(), problem), problem.CStr());
+		assert_true(again[0]->m_Hash.View() == files[0]->m_Hash.View(), "from the cache");
+		Core::String manifest = Machines::ManifestJson(files);
+		Core::Array<Machines::SentFile*> read;
+		assert_true(Machines::ReadManifest(manifest.View(), read, problem), problem.CStr());
+		assert_eq((int64)4, read.Count(), "the manifest reads back");
+		Core::Array<Machines::SentFile*> bad;
+		assert_true(!Machines::ReadManifest(Core::StringView("{\"files\":[{\"path\":\"../x\",\"size\":1,\"hash\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}]}"), bad, problem), "a path that climbs out is refused");
+	}
+
+	// A copy is written from the objects; the next send keeps what is unchanged, writes what changed, removes what the
+	// workspace no longer has - and leaves a file no send wrote (a build's output).
+	[test("apply")]
+	public static void TestApply() {
+		FS::Path root = MachinesPluginScratch("ied-machines-apply-");
+		FS::Path copy = root / "copy";
+		Core::String problem;
+		Core::Array<Machines::SentFile*> first;
+		MachinesPluginWrite(root / "a" / "keep.txt", Core::StringView("keep\n"));
+		MachinesPluginWrite(root / "a" / "change.txt", Core::StringView("one\n"));
+		MachinesPluginWrite(root / "a" / "gone.txt", Core::StringView("gone\n"));
+		Machines::ListProjectFiles((root / "a").View(), first, problem);
+		Machines::HashFiles((root / "a").View(), first, (root / "h1.json").View(), problem);
+		Core::Array<Core::String> missing = Machines::MissingHashes(copy.View(), first);
+		assert_eq((int64)3, missing.Count(), "an empty copy lacks everything");
+		Core::HashMap<Core::String, bool> wanted;
+		for (const Core::String& hash : missing) wanted.At(hash) = true;
+		Core::Array<Core::String> packs;
+		int64 bytes = 0;
+		Machines::WritePacks((root / "a").View(), first, wanted, (root / "packs1").View(), packs, bytes, problem);
+		for (const Core::String& pack : packs) Machines::ReadPack(pack.View(), (root / "objects1").View(), problem);
+		Machines::CopyCounts counts;
+		assert_true(Machines::ApplyCopy(copy.View(), first, (root / "objects1").View(), counts, problem), problem.CStr());
+		assert_eq((int64)3, counts.m_Written, "written");
+		assert_true(MachinesPluginRead(copy / "change.txt").View() == "one\n", "its bytes");
+		MachinesPluginWrite(copy / "build" / "out.o", Core::StringView("made there\n"));
+		// The workspace changes: one file changed, one gone, one moved under a new name with old bytes.
+		MachinesPluginWrite(root / "b" / "keep.txt", Core::StringView("keep\n"));
+		MachinesPluginWrite(root / "b" / "change.txt", Core::StringView("two\n"));
+		MachinesPluginWrite(root / "b" / "moved.txt", Core::StringView("gone\n"));
+		Core::Array<Machines::SentFile*> second;
+		Machines::ListProjectFiles((root / "b").View(), second, problem);
+		Machines::HashFiles((root / "b").View(), second, (root / "h2.json").View(), problem);
+		missing = Machines::MissingHashes(copy.View(), second);
+		assert_eq((int64)1, missing.Count(), "only the changed bytes are missing: the moved file's are there under its old name");
+		Core::HashMap<Core::String, bool> wanted2;
+		for (const Core::String& hash : missing) wanted2.At(hash) = true;
+		Core::Array<Core::String> packs2;
+		Machines::WritePacks((root / "b").View(), second, wanted2, (root / "packs2").View(), packs2, bytes, problem);
+		for (const Core::String& pack : packs2) Machines::ReadPack(pack.View(), (root / "objects2").View(), problem);
+		Machines::CopyCounts counts2;
+		assert_true(Machines::ApplyCopy(copy.View(), second, (root / "objects2").View(), counts2, problem), problem.CStr());
+		assert_eq((int64)1, counts2.m_Kept, "keep.txt unchanged");
+		assert_eq((int64)2, counts2.m_Written, "change.txt and moved.txt");
+		assert_eq((int64)1, counts2.m_Removed, "gone.txt");
+		assert_true(MachinesPluginRead(copy / "moved.txt").View() == "gone\n", "the moved file from the bytes the copy held");
+		assert_true(MachinesPluginRead(copy / "change.txt").View() == "two\n", "the change");
+		assert_true(!FS::FileExists((copy / "gone.txt").CStr()), "what the workspace no longer has is gone");
+		assert_true(FS::FileExists((copy / "build" / "out.o").CStr()), "what no send wrote stays");
+		// A file changed in the copy since a send wrote it is no longer counted as held.
+		MachinesPluginWrite(copy / "keep.txt", Core::StringView("edited there\n"));
+		missing = Machines::MissingHashes(copy.View(), second);
+		assert_eq((int64)1, missing.Count(), "an edited file's bytes are sent again");
+	}
+
+	[test("text")]
+	public static void TestText() {
+		int64 next = 0;
+		Core::String slice = Machines::OutputSlice(Core::StringView("ab\xC3\xA9" "cd"), 0, 3, next);
+		assert_true(slice.View() == "ab" && next == 2, "never inside a character");
+		slice = Machines::OutputSlice(Core::StringView("ab\xC3\xA9" "cd"), 3, 10, next);
+		assert_true(slice.View() == "cd" && next == 6, "nor starting inside one");
+		assert_true(Machines::TailText(Core::StringView("1\n2\n3\n4\n"), 2, 1000).View() == "...\n3\n4\n", Machines::TailText(Core::StringView("1\n2\n3\n4\n"), 2, 1000).CStr());
+		assert_true(Machines::TailText(Core::StringView("short"), 5, 1000).View() == "short", "all of it");
+		Core::String key = Machines::CopyKey(Core::StringView("My Game!"), Core::StringView("C:/Games/My Game"));
+		assert_true(key.View().StartsWith(Core::StringView("My-Game--")) && key.ByteLength() == 9 + 8 && Machines::IsCopyKey(key.View()), key.CStr());
+		Core::String names;
+		Core::String folder = Machines::ExposedProject(Core::StringView("[{\"path\":\"C:/Work/Tools\"},{\"path\":\"D:/IED/IED.iedsln\",\"name\":\"Ide\"}]"), Core::StringView("Ide"), names);
+		assert_true(folder.View() == "D:/IED", folder.CStr());
+		folder = Machines::ExposedProject(Core::StringView("[{\"path\":\"C:/Work/Tools\"}]"), Core::StringView("Nope"), names);
+		assert_true(folder.IsEmpty() && names.View() == "Tools", names.CStr());
+	}
+}

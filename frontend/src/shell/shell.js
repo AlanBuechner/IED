@@ -174,7 +174,7 @@ export class Shell {
 	// The server topic: workspaces, devices, notifications
 
 	serverSnapshot(data) {
-		this.server = { serverVersion: data.serverVersion, workspaces: data.workspaces || [], recent: data.recent || [], clients: data.clients || [], notifications: data.notifications || [], master: data.master || null, configServer: data.configServer || null, secrets: data.secrets || null };
+		this.server = { serverVersion: data.serverVersion, workspaces: data.workspaces || [], recent: data.recent || [], clients: data.clients || [], notifications: data.notifications || [], master: data.master || null, configServer: data.configServer || null, secrets: data.secrets || null, machines: data.machines || null };
 		if (this.client.setRoutes) this.client.setRoutes(data.routes);
 		this.serverChanged();
 		const shown = this.wsId ? this.server.workspaces.find((w) => w.wsId === this.wsId) : null;
@@ -202,6 +202,7 @@ export class Shell {
 		else if (kind === "recent.changed") s.recent = data.recent || [];
 		else if (kind === "routes.changed" && this.client.setRoutes) this.client.setRoutes(data.routes);
 		else if (kind === "configServer.changed") s.configServer = data;
+		else if (kind === "machines.changed") s.machines = data;
 		else if (kind === "secrets.changed") s.secrets = data;
 		this.serverChanged();
 		if (kind === "workspace.opened" && !this.wsId && !this.startPageAsked) this.showWorkspace(data.wsId);

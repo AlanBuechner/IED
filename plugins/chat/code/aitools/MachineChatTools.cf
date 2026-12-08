@@ -1,0 +1,301 @@
+include "api/Machines.ch"
+include "MachineChatTools.ch"
+include "ChatTools.ch"
+include "chats/MachineChats.ch"
+include "chats/Replies.ch"
+include "chats/Privacy.ch"
+include "run/Effort.ch"
+
+namespace Ai
+{
+	bool RemoteTarget(const ToolInvocation& call, Core::String& machine, Core::String& chatId) {
+		machine = Core::String(call.m_Args.Member("machine").AsView().Trimmed());
+		chatId = Core::String(call.m_Args.Member("chat").AsView());
+		Core::String named;
+		Core::String on;
+		if (SplitRemoteChatId(chatId.View(), named, on)) {
+			chatId = named;
+			if (machine.IsEmpty()) machine = on;
+		}
+		return !machine.IsEmpty();
+	}
+
+	static Core::String Answered(Core::StringView result, const char* member) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		return Core::String(Serialization::ReadJson(result, *doc).root.Member(member).AsView());
+	}
+
+	static void WriteFrom(IED::JsonWriter& json, const Chat* self) {
+		json.Key(Core::StringView("from"));
+		json.BeginObject();
+		json.Field("chat", self->m_ChatId.View());
+		json.Field("title", self->m_Title.View());
+		json.EndObject();
+	}
+
+	// `self` may be messaged from `machine` from now on: its master knows its workspace.
+	static bool Reachable(const Chat* self, const ToolInvocation& call, Core::String& problem) {
+		if (RouteChat(self->m_ChatId.View(), call.m_Ws.m_Root.View(), problem)) return true;
+		problem = Core::String("this machine's master did not take this chat's route: ") + problem.View();
+		return false;
+	}
+
+	ToolOutcome RemoteListRun(const ToolInvocation& call, Core::StringView machine) {
+		IED::JsonWriter params;
+		params.BeginObject();
+		params.Field("project", call.m_Args.Member("project").AsView());
+		params.EndObject();
+		Core::String result;
+		Core::String problem;
+		if (!AskMachineChats(machine, "chat.list", params.View(), result, problem)) return ToolError((Core::String("chat_list: ") + problem.View()).View());
+		Core::String text = Answered(result.View(), "text");
+		Core::StringBuilder out;
+		out.Append("The chats of the project ");
+		out.Append(Answered(result.View(), "project").View());
+		out.Append(" on ");
+		out.Append(machine);
+		out.Append(" (chat_read, chat_send and chat_wait take {\"machine\": \"");
+		out.Append(machine);
+		out.Append("\", \"chat\": ...}):\n");
+		out.Append(text.IsEmpty() ? Core::StringView("(none)\n") : text.View());
+		return ToolResult(out.View(), (Core::String("Chats on ") + machine).View());
+	}
+
+	ToolOutcome RemoteReadRun(Chat* self, const ToolInvocation& call, Core::StringView machine, Core::StringView chatId) {
+		IED::JsonWriter params;
+		params.BeginObject();
+		params.Field("chat", chatId);
+		params.IntField("turns", ReadTurnsArg(call.m_Args));
+		{
+			IED::HostLock guard(*call.m_Context);
+			WriteFrom(params, self);
+		}
+		params.EndObject();
+		Core::String result;
+		Core::String problem;
+		if (!AskMachineChats(machine, "chat.read", params.View(), result, problem)) return ToolError((Core::String("chat_read: ") + problem.View()).View());
+		Core::String text = (((Core::String("On ") + machine) + ": ") + Answered(result.View(), "text").View());
+		return ToolResult(text.View(), (((Core::String("Read ") + Answered(result.View(), "title").View()) + " on ") + machine).View());
+	}
+
+	ToolOutcome RemoteSendRun(Chats* chats, Chat* self, const ToolInvocation& call, Core::StringView machine, Core::StringView chatId) {
+		const Core::String remoteId = RemoteChatId(chatId, machine);
+		const bool requires = call.m_Args.Member("require_reply").AsBool();
+		bool debt = false;
+		bool answers = false;
+		bool questionBack = false;
+		bool paidQuestion = false;
+		int64 hops = 0;
+		IED::JsonWriter params;
+		{
+			IED::HostLock guard(*call.m_Context);
+			// As a send here (ChatTools.cf SendRun): a message to a chat this one owes pays the debt; one that asks nothing back
+			// is the reply, with the hops of the request it answers.
+			ReplyOwed* owed = DebtTo(self, remoteId.View());
+			debt = owed != nullptr;
+			answers = debt && !requires;
+			questionBack = debt && requires && !owed->m_Question;
+			paidQuestion = debt && owed->m_Question;
+			hops = answers ? owed->m_Hops : NextHops(self);
+			if (hops > c_ChatHopsMost) {
+				Core::String deep = (Core::String("chat_send: ") + TooDeep().View());
+				if (debt) deep = deep + "; send your reply without require_reply: a reply is outside the count";
+				return ToolError(deep.View());
+			}
+			params.BeginObject();
+			params.Field("chat", chatId);
+			params.Field("text", call.m_Args.Member("text").AsView());
+			params.IntField("hops", hops);
+			params.Field("reply", requires ? Core::StringView("required") : answers ? Core::StringView("answer") : Core::StringView(""));
+			params.BoolField("owe", requires);
+			params.BoolField("question", questionBack);
+			params.BoolField("paid", debt);
+			params.BoolField("paidQuestion", paidQuestion);
+			WriteFrom(params, self);
+			params.EndObject();
+		}
+		Core::String problem;
+		if (!Reachable(self, call, problem)) return ToolError((Core::String("chat_send: ") + problem.View()).View());
+		Core::String result;
+		if (!AskMachineChats(machine, "chat.send", params.View(), result, problem)) {
+			// A chat that is gone there is owed nothing any more.
+			if (debt && problem.View().Contains(Core::StringView("no chat "))) {
+				IED::HostLock guard(*call.m_Context);
+				chats->Pay(self, remoteId.View());
+				return ToolError((Core::String("chat_send: ") + problem.View() + " - so this chat no longer owes it a reply").View());
+			}
+			return ToolError((Core::String("chat_send: ") + problem.View()).View());
+		}
+		IED::HostLock guard(*call.m_Context);
+		if (debt) chats->Pay(self, remoteId.View());
+		if (requires) AwaitRemote(self, remoteId.View(), Answered(result.View(), "title").View(), hops, questionBack);
+		chats->Changed(self);
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		const bool started = Serialization::ReadJson(result.View(), *doc).root.Member("started").AsBool();
+		Core::StringBuilder said;
+		said.Append(answers ? "Sent your reply to " : "Sent to ");
+		said.Append(Answered(result.View(), "said").View());
+		said.Append(" on ");
+		said.Append(machine);
+		said.Append(started ? ": it started a turn for it." : ": its running turn gets it at its next step.");
+		if (answers) said.Append(" You no longer owe it a reply.");
+		else if (debt) said.Append(" It also pays the reply you owed it; once it answers your question, you owe it the reply again.");
+		if (requires) AppendRequired(said, hops);
+		else if (!answers) {
+			said.Append(" chat_wait with the machine returns its answer. It is ");
+			said.Append(SentNote(hops).View());
+			said.Append(".");
+		}
+		return ToolResult(said.View(), (((answers ? Core::String("Replied to ") : Core::String("Sent to ")) + chatId) + " on " + machine).View());
+	}
+
+	ToolOutcome RemoteCreateRun(Chats* chats, Chat* self, const ToolInvocation& call, Core::StringView machine) {
+		const bool requires = call.m_Args.Member("require_reply").AsBool();
+		int64 hops = 0;
+		IED::JsonWriter params;
+		{
+			IED::HostLock guard(*call.m_Context);
+			hops = NextHops(self);
+			if (hops > c_ChatHopsMost) return ToolError((Core::String("chat_create: ") + TooDeep().View()).View());
+			Core::StringView model = call.m_Args.Member("model").AsView();
+			Core::StringView effort = call.m_Args.Member("effort").AsView();
+			if (model.IsEmpty()) return ToolError(Core::StringView("chat_create: name the model the job needs, one step stronger"));
+			if (effort.IsEmpty() || (effort != "default" && !IsEffort(effort)))
+				return ToolError(Core::StringView("chat_create: name the effort the job needs, one step higher - low, medium, high, xhigh or max - or default for the model's own (ai_usage says it)"));
+			params.BeginObject();
+			params.Field("project", call.m_Args.Member("project").AsView());
+			params.Field("title", call.m_Args.Member("title").AsView());
+			params.Field("text", call.m_Args.Member("text").AsView());
+			params.Field("mode", call.m_Args.Member("mode").IsValid() ? call.m_Args.Member("mode").AsView() : Core::StringView(ChatModeName(self->m_Mode)));
+			params.Field("model", model);
+			params.Field("effort", effort);
+			params.IntField("hops", hops);
+			params.BoolField("requireReply", requires);
+			// The new chat keeps this one's privacy (Privacy.ch) there too.
+			params.Key(Core::StringView("privacy"));
+			WritePrivacy(params, PrivacyOf(call.m_Context, self));
+			WriteFrom(params, self);
+			params.EndObject();
+		}
+		Core::String problem;
+		if (!Reachable(self, call, problem)) return ToolError((Core::String("chat_create: ") + problem.View()).View());
+		Core::String result;
+		if (!AskMachineChats(machine, "chat.create", params.View(), result, problem)) return ToolError((Core::String("chat_create: ") + problem.View()).View());
+		Core::String made = Answered(result.View(), "chatId");
+		if (made.IsEmpty()) return ToolError((Core::String("chat_create: ") + machine + "'s answer names no chat: " + result.View()).View());
+		IED::HostLock guard(*call.m_Context);
+		if (requires) {
+			AwaitRemote(self, RemoteChatId(made.View(), machine).View(), Answered(result.View(), "title").View(), hops, false);
+			chats->Changed(self);
+		}
+		Core::StringBuilder said;
+		said.Append("Started ");
+		said.Append(Answered(result.View(), "said").View());
+		said.Append(" on ");
+		said.Append(machine);
+		said.Append(" - chat_send, chat_read and chat_wait reach it with {\"machine\": \"");
+		said.Append(machine);
+		said.Append("\", \"chat\": \"");
+		said.Append(made.View());
+		said.Append("\"}.");
+		if (requires) AppendRequired(said, hops);
+		else {
+			said.Append(" Its task is ");
+			said.Append(SentNote(hops).View());
+			said.Append(".");
+		}
+		return ToolResult(said.View(), (((Core::String("Started ") + made.View()) + " on ") + machine).View());
+	}
+
+	ToolOutcome RemoteWaitRun(Chat* self, const ToolInvocation& call, Core::StringView machine, Core::StringView chatId) {
+		int64 seconds = call.m_Args.Member("seconds").IsValid() ? call.m_Args.Member("seconds").AsInt() : c_ChatWaitDefaultSeconds;
+		seconds = seconds < 1 ? 1 : seconds > c_ChatWaitMostSeconds ? c_ChatWaitMostSeconds : seconds;
+		const int64 deadline = Platform::UnixTimeNs() + seconds * 1000000000;
+		IED::JsonWriter params;
+		params.BeginObject();
+		params.Field("chat", chatId);
+		{
+			IED::HostLock guard(*call.m_Context);
+			WriteFrom(params, self);
+		}
+		params.EndObject();
+		for (;;) {
+			Core::String result;
+			Core::String problem;
+			if (!AskMachineChats(machine, "chat.state", params.View(), result, problem)) return ToolError((Core::String("chat_wait: ") + problem.View()).View());
+			Serialization::DomDoc* doc = new Serialization::DomDoc();
+			Serialization::DomNode state = Serialization::ReadJson(result.View(), *doc).root;
+			if (!state.Member("running").AsBool() && state.Member("stop").IsValid()) {
+				Core::StringBuilder said;
+				said.Append(state.Member("said").AsView());
+				said.Append(" on ");
+				said.Append(machine);
+				said.Append(", its last turn ");
+				said.Append(state.Member("stop").AsView());
+				if (state.Member("reason").IsValid()) {
+					said.Append(" (");
+					said.Append(state.Member("reason").AsView());
+					said.Append(")");
+				}
+				said.Append(":\n\n");
+				Core::StringView answer = state.Member("answer").AsView();
+				said.Append(answer.IsEmpty() ? Core::StringView("(no answer)") : answer);
+				return ToolResult(said.View(), (Core::String("Answer from ") + chatId).View());
+			}
+			{
+				IED::HostLock guard(*call.m_Context);
+				if (WaitInterrupted(self)) return ToolResult(Core::StringView("Stopped waiting: a message came for this turn, and it follows now. That chat goes on; chat_wait again to wait more, or chat_read what it has so far."), Core::StringView("Stopped waiting: a message came"));
+			}
+			if (call.m_Cancelled && *call.m_Cancelled) return ToolError(Core::StringView("chat_wait: stopped"));
+			if (Platform::UnixTimeNs() >= deadline) {
+				Core::StringBuilder said;
+				said.Append("The chat on ");
+				said.Append(machine);
+				said.Append(" is still running after ");
+				said.AppendInt(seconds);
+				said.Append(" s; wait again, or chat_read what it has so far.");
+				return ToolResult(said.View(), Core::StringView("Still running"));
+			}
+			Threading::Thread::Sleep(c_RemoteWaitPollNs);
+		}
+	}
+
+	ToolOutcome MoveRun(Chats* chats, Chat* self, const ToolInvocation& call) {
+		Core::StringView machine = call.m_Args.Member("machine").AsView().Trimmed();
+		if (machine.IsEmpty()) return ToolError(Core::StringView("chat_move: name the machine (machine_list names them)"));
+		Core::String unknown;
+		Serialization::DomDoc* stateDoc = new Serialization::DomDoc();
+		if (Serialization::ReadJson(IED::Machines::StateJson(unknown).View(), *stateDoc).root.Member("name").AsView() == machine) return ToolError(Core::StringView("chat_move: that is this machine"));
+		{
+			IED::HostLock guard(*call.m_Context);
+			if (self->m_Endless) return ToolError(Core::StringView("chat_move: a chat that runs until stopped never ends its turn, and a chat moves once its turn ends"));
+			if (!self->m_Agent.IsEmpty()) return ToolError(Core::StringView("chat_move: a sub-agent's chat answers the chat that ran it here; it does not move"));
+		}
+		// The project there, asked now: the machine is online and exposes it.
+		IED::JsonWriter asked;
+		asked.BeginObject();
+		asked.Field("project", call.m_Args.Member("project").AsView());
+		asked.EndObject();
+		Core::String result;
+		Core::String problem;
+		if (!AskMachineChats(machine, "chat.list", asked.View(), result, problem)) return ToolError((Core::String("chat_move: ") + problem.View()).View());
+		Core::String project = Answered(result.View(), "project");
+		IED::JsonWriter ask;
+		ask.BeginObject();
+		ask.Field("machine", machine);
+		ask.Field("project", call.m_Args.Member("project").AsView());
+		ask.Field("text", call.m_Args.Member("text").AsView());
+		ask.EndObject();
+		IED::HostLock guard(*call.m_Context);
+		self->m_MoveTo = ask.ToString();
+		Core::StringBuilder said;
+		said.Append("This chat moves to ");
+		said.Append(machine);
+		said.Append(" - into its project ");
+		said.Append(project.View());
+		said.Append(" - once this turn ends: end it now (finish, with what you did here). There it goes on in a turn of its own, told where it is");
+		said.Append(call.m_Args.Member("text").AsView().Trimmed().IsEmpty() ? Core::StringView(".") : Core::StringView(" and given your text."));
+		said.Append(" The project there is that machine's own checkout: what you changed here is not in it unless it was pushed or sent (machine_run). Here the chat stays, named as moved.");
+		return ToolResult(said.View(), (Core::String("Moves to ") + machine).View());
+	}
+}

@@ -369,7 +369,7 @@ namespace TaskBoard
 
 	Ticket* TaskBoardService::TicketOf(TicketBoard* board, Core::StringView id) {
 		Ticket* ticket = board->Find(id);
-		if (!ticket) throw IED::RpcError(IED::ErrorCode::NotFound, (Core::String("no task ") + id).View());
+		if (!ticket) throw IED::RpcError(IED::ErrorCode::NotFound, board->MissingTaskText(id).View());
 		return ticket;
 	}
 

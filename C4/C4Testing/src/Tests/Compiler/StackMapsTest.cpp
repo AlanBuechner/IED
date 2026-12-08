@@ -905,6 +905,64 @@ namespace Testing
 		TEST_ASSERT(f.hasGC() && !module->getFunction("pure")->hasGC() && !module->getFunction("counts")->hasGC());
 	}
 
+	void StackMapsTest::AResultInSeveralRegistersHasNoRecord()
+	{
+		// BUG-512: a vector result wider than a vector register comes back in several, which LLVM's statepoint lowering
+		// cannot take (it crashed the compiler): such a call keeps no record, and its frame is read whole while it waits there.
+		// One register's worth keeps its record, a 32-byte vector too where the function has AVX.
+		llvm::LLVMContext context;
+		std::unique_ptr<llvm::Module> module = Parsed(context, R"(
+			declare <3 x double> @wide()
+			declare <4 x float> @narrow()
+			declare { i64, <4 x double> } @wideField()
+			define double @callsWide() {
+				%v = call <3 x double> @wide()
+				%x = extractelement <3 x double> %v, i32 1
+				ret double %x
+			}
+			define float @callsNarrow() {
+				%v = call <4 x float> @narrow()
+				%x = extractelement <4 x float> %v, i32 1
+				ret float %x
+			}
+			define i64 @callsWideField() {
+				%v = call { i64, <4 x double> } @wideField()
+				%x = extractvalue { i64, <4 x double> } %v, 0
+				ret i64 %x
+			}
+			define double @callsWideWithAvx() #0 {
+				%v = call <3 x double> @wide()
+				%x = extractelement <3 x double> %v, i32 1
+				ret double %x
+			}
+			attributes #0 = { "target-cpu"="x86-64" "target-features"="+avx,+sse2" }
+		)");
+		TEST_ASSERT(module != nullptr);
+		if (!module) return;
+		InsertStatepoints(*module, kOptimized);
+		TEST_ASSERT(Verified(*module));
+		TEST_ASSERT(RecordedCalls(*module->getFunction("callsWide"), "wide").empty());
+		TEST_ASSERT(RecordedCalls(*module->getFunction("callsWideField"), "wideField").empty());
+		TEST_ASSERT(RecordedCalls(*module->getFunction("callsNarrow"), "narrow").size() == 1);
+		TEST_ASSERT(RecordedCalls(*module->getFunction("callsWideWithAvx"), "wide").size() == 1);
+		TEST_ASSERT(ObjectOf(*module, TargetSystem::Windows, 2).has_value());
+		// A C4 function returning a `Math::DVector3` is called so by its reflection invoke thunk: optimized, every program with
+		// one crashed in code generation.
+		constexpr const char* kWide = R"(
+			include "math.ch"
+			Math::DVector3 Same(Math::DVector3 v) { return v; }
+			int32 main() { Math::DVector3 v = Same(Math::DVector3(1.0, 2.0, 3.0)); return (int32)v.y; }
+		)";
+		for (const TargetSystem system : { TargetSystem::Windows, TargetSystem::Linux })
+		{
+			Lowered wide = Lower(kWide, true, system);
+			if (!wide.errors.empty()) printf("%s\n", wide.errors.c_str());
+			TEST_ASSERT(wide.module != nullptr);
+			if (!wide.module) continue;
+			TEST_ASSERT(ObjectOf(*wide.module, system, 1).has_value());
+		}
+	}
+
 	void StackMapsTest::RecordsAreTheSameEveryTime()
 	{
 		// Each `make` has the values made before it live across it, and at -O0 each value goes through a slot of its own:

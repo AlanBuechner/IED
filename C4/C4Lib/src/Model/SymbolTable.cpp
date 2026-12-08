@@ -29,6 +29,14 @@ namespace C4Compiler
 			const Core::String tb = b.type ? b.type->ToString() : Core::String();
 			return ta < tb;
 		}
+
+		// Whether two declarations of one name can stand side by side in a layer: two statics are each their file's own symbol, and so
+		// is a set of file-static functions - its files' alone, which a lookup from any other file passes by (BUG-519).
+		bool StandsBeside(const SymbolInfo& a, const SymbolInfo& b)
+		{
+			if (a.isStatic && b.isStatic) return true;
+			return (a.kind == SymbolKind::Function && a.isStatic) || (b.kind == SymbolKind::Function && b.isStatic);
+		}
 	}
 
 	// --- Scope ---
@@ -49,13 +57,19 @@ namespace C4Compiler
 					// Overload set grows (doc 08): one name, many signatures. A set with one member
 					// behaves exactly like the old single-symbol case - nothing downstream branches.
 					if (fn) existing.functions.Push(fn);
+					if (!existing.isStatic || info.isStatic) return true;
+					// A function of external linkage joins a set of file statics: what stood beside the set as its files'
+					// own may clash now.
+					existing.isStatic = false;
+					for (auto& other : entries)
+						if (other.get() != &existing && !StandsBeside(*other, existing)) return false;
 					return true;
 				}
 			}
-			// Same-name non-function redeclaration: legal only when both are static (internal
-			// linkage keeps them distinct symbols). Anything else is a conflict the builder reports.
+			// Same-name redeclaration of another kind: legal only when both are static, or one is a set of file-static functions
+			// (internal linkage keeps them distinct symbols: StandsBeside). Anything else is a conflict the builder reports.
 			for (auto& e : entries)
-				if (!e->isStatic || !info.isStatic) return false;
+				if (!StandsBeside(*e, info)) return false;
 		}
 
 		auto stored = std::make_unique<SymbolInfo>(info);

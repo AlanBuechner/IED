@@ -2,7 +2,28 @@
 // the tokens as listed and which IEDs follow, a server plugin's code, token names, times.
 
 import { test, assertEqual } from "./harness.js";
-import { ago, codeLook, compact, following, readSettingsText, settingRows, tokenNameProblem, tokenRows } from "../config/configmodel.js";
+import { ago, codeLook, compact, following, machineRows, readSettingsText, settingRows, tokenNameProblem, tokenRows } from "../config/configmodel.js";
+
+test("config page: the machines, online first, and which are behind", () => {
+	const now = 10000000;
+	const card = (update, extra) => Object.assign({ host: "DESK", os: "windows", arch: "x64", cpus: 16, cores: 8, memoryMb: 32678, ied: { version: "0.9.0", install: "checkout", commit: "abcdef1234567" }, projects: [{ name: "Claymore", path: "C:/c" }], startedMs: now - 60000, plugins: { "ied.machines": { update } } }, extra || {});
+	const rows = machineRows([
+		{ name: "laptop", online: false, lastSeenMs: now - 180000, card: card({ install: "checkout", commit: "aaa", buildMs: 100 }, { os: "linux", plugins: { "ied.machines": { update: { install: "checkout", commit: "aaa", buildMs: 100 } }, "ied.chat": { claude: { signedIn: true } } } }) },
+		{ name: "desktop", online: true, card: card({ install: "checkout", commit: "bbb", buildMs: 200, job: { state: "running", step: "pull" } }) },
+	], now);
+	assertEqual(rows.map((r) => r.name), ["desktop", "laptop"], "online first");
+	assertEqual([rows[0].system, rows[0].processor, rows[0].memory], ["Windows x64", "8 cores, 16 threads", "31.9 GB"]);
+	assertEqual(rows[0].ied, "IED 0.9.0 \u00b7 checkout \u00b7 bbb");
+	assertEqual([rows[0].behind, rows[1].behind], [false, true], "the older checkout is behind");
+	assertEqual(rows[1].seen, "last seen 3 min ago");
+	assertEqual([rows[1].system, rows[1].claude], ["Linux x64", "signed in"]);
+	assertEqual(rows[0].job.step, "pull");
+	assertEqual(rows[0].projects, ["Claymore"]);
+	assertEqual([rows[0].startedMs > 0, rows[1].startedMs], [true, 0], "an offline machine's start is not said");
+	const release = machineRows([{ name: "r", online: true, card: card({ install: "dist", version: "2026.12.07-c0ffee12", commit: "c0ffee12", buildMs: 1 }) }], now);
+	assertEqual(release[0].ied, "IED 0.9.0 \u00b7 release \u00b7 2026.12.07-c0ffee12", "a release's whole version");
+	assertEqual(machineRows(null, now), []);
+});
 
 test("config page: where each setting comes from", () => {
 	const served = { "ai.models": { "a@lan": {}, "b@lan": {} }, "editor.fontSize": 13 };

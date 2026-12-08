@@ -151,6 +151,17 @@ class BoardToolOpsTests
 		assert_true(note != nullptr && note->m_About == api->m_Id && note->m_X > api->m_X + api->m_W, "the note back, beside its node");
 	}
 
+	// A layer the board lacks is refused with the layers it has, so the next call can name one of them.
+	[test("a_missing_layer_is_refused_naming_the_boards_layers")]
+	public static void MissingLayerNamesTheLayers() {
+		Boards::Board board;
+		Boards::InitBoard(board, Core::StringView("T"));
+		BtRun(board, "[{\"op\":\"add_layer\",\"name\":\"Sketch\"}]");
+		assert_se("L1 \"Layer 1\", L2 \"Sketch\"", board.LayerList().CStr(), "each layer's id and name");
+		Boards::ChangeResult result = BtRun(board, "[{\"op\":\"update_layer\",\"id\":\"Nope\",\"visible\":false}]");
+		assert_true(result.m_Error.View().Contains(Core::StringView("no layer 'Nope' (layers: L1 \"Layer 1\", L2 \"Sketch\")")), result.m_Error.CStr());
+	}
+
 	[test("dry_run_on_a_copy")]
 	public static void DryRun() {
 		Boards::Board board;

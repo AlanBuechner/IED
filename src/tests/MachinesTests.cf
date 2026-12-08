@@ -1,0 +1,232 @@
+// machines (docs/37): the config server's list of the owner's machines - presence by the inbox request, cards, calls
+// relayed to a machine's inbox and answered by its reply, a call nothing answers, a machine that goes offline, leaving,
+// what survives a restart - its blobs, and what a machine says of itself on its card.
+
+include "configserver/ConfigMachines.ch"
+include "configserver/ConfigApi.ch"
+include "configserver/MachineLink.ch"
+
+static FS::Path MachinesTestScratch(const char* name) {
+	Core::StringBuilder folder;
+	folder.Append(name);
+	folder.AppendInt(Platform::UnixTimeNs());
+	FS::Path root = FS::TempDirectory() / folder.View();
+	FS::MakeDirectories(root.CStr());
+	return root;
+}
+
+static void MachinesTestWrite(const FS::Path& file, const char* text) {
+	FS::MakeDirectories(file.Parent().CStr());
+	Core::StringView bytes = Core::StringView(text);
+	FS::WriteFileAtomically(file.CStr(), (const void*)bytes.Data(), bytes.ByteLength());
+}
+
+// The events the relay recorded, for the security log's checks.
+class MachinesTestLog
+{
+	public Threading::Mutex m_Lock;
+	public Core::Array<Core::String> m_Events;
+	public Core::Array<Core::String> m_Lines;
+}
+
+static Ied::ConfigMachines* MachinesTestRelay(const FS::Path& data, MachinesTestLog* log) {
+	return new Ied::ConfigMachines(data, [log](Core::StringView line) {
+		Threading::LockGuard guard(log->m_Lock);
+		log->m_Lines.Push(Core::String(line));
+	}, [log](const char* event, Core::StringView fields) {
+			Threading::LockGuard guard(log->m_Lock);
+			log->m_Events.Push((Core::String(event) + " ") + fields);
+	});
+}
+
+static Serialization::DomNode MachinesTestJson(Core::StringView text) {
+	Serialization::DomDoc* doc = new Serialization::DomDoc();
+	return Serialization::ReadJson(text, *doc).root;
+}
+
+static Serialization::DomNode MachinesTestEntry(Ied::ConfigMachines* relay, const char* name) {
+	Serialization::DomNode list = MachinesTestJson(relay->ListJson(Core::StringView("tester"), Core::StringView(""), 0).View()).Member("machines");
+	for (int64 i = 0; i < list.Count(); ++i)
+		if (list.At(i).Member("name").AsView() == name) return list.At(i);
+	return Serialization::DomNode();
+}
+
+// A call made on a thread of its own, its outcome kept for the test to read once the thread ends.
+class MachinesTestCall
+{
+	public Ied::ConfigOutcome m_Outcome;
+}
+
+[test("server.machines")]
+class MachinesTests {
+	// Online while an inbox request is open or ended less than 40 s ago.
+	[test("presence")]
+	public static void TestPresence() {
+		assert_true(Ied::MachineOnline(1, 0, 1000000), "an open inbox request is presence");
+		assert_true(Ied::MachineOnline(0, 1000000, 1000000 + 39000), "heard 39 s ago");
+		assert_true(!Ied::MachineOnline(0, 1000000, 1000000 + 41000), "heard 41 s ago");
+		assert_true(!Ied::MachineOnline(0, 0, 1000000), "never heard");
+	}
+
+	[test("names")]
+	public static void TestNames() {
+		assert_true(Ied::IsMachineMethod(Core::StringView("ied.machines/start")), "a plugin's method");
+		assert_true(Ied::IsMachineMethod(Core::StringView("machine.ping")), "the host's");
+		assert_true(!Ied::IsMachineMethod(Core::StringView("")), "empty");
+		assert_true(!Ied::IsMachineMethod(Core::StringView("a b")), "a space");
+		assert_true(!Ied::IsMachineMethod(Core::StringView("a?b")), "a query");
+		assert_true(Ied::IsBlobHash(Core::StringView("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")), "a SHA-256");
+		assert_true(!Ied::IsBlobHash(Core::StringView("E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855")), "uppercase");
+		assert_true(!Ied::IsBlobHash(Core::StringView("e3b0")), "short");
+		assert_true(Ied::IsMachinesPath(Core::StringView("machines")), "the list");
+		assert_true(Ied::IsMachinesPath(Core::StringView("machines/laptop/call")), "a call");
+		assert_true(Ied::IsMachinesPath(Core::StringView("machine/inbox")), "the inbox");
+		assert_true(Ied::IsMachinesPath(Core::StringView("blobs/missing")), "blobs");
+		assert_true(!Ied::IsMachinesPath(Core::StringView("machinery")), "only whole parts");
+		assert_true(!Ied::IsMachinesPath(Core::StringView("plugins/x/files")), "packages are not");
+	}
+
+	// A card lists the machine; a card that is no JSON object is refused; leaving takes it off; both are recorded.
+	[test("cards")]
+	public static void TestCards() {
+		MachinesTestLog* log = new MachinesTestLog();
+		Ied::ConfigMachines* relay = MachinesTestRelay(MachinesTestScratch("ied-machines-cards-"), log);
+		assert_eq((int32)400, relay->PutCard(Core::StringView("laptop"), Core::StringView("[1]")).m_Status, "a card is an object");
+		assert_eq((int32)400, relay->PutCard(Core::StringView("laptop"), Core::StringView("{")).m_Status, "and reads");
+		Core::String before = relay->Version();
+		assert_eq((int32)200, relay->PutCard(Core::StringView("laptop"), Core::StringView("{\"os\":\"linux\"}")).m_Status, "a card");
+		assert_true(relay->Version().View() != before.View(), "a new machine is a new version");
+		Serialization::DomNode entry = MachinesTestEntry(relay, "laptop");
+		assert_true(entry.IsValid() && entry.Member("online").AsBool(), "listed online once it put its card");
+		assert_true(entry.Member("card").Member("os").AsView() == "linux", "with its card");
+		Core::String same = relay->Version();
+		relay->PutCard(Core::StringView("laptop"), Core::StringView("{\"os\":\"linux\"}"));
+		assert_se(same.CStr(), relay->Version().CStr(), "the same card again changes nothing");
+		relay->Leave(Core::StringView("laptop"));
+		assert_true(!MachinesTestEntry(relay, "laptop").IsValid(), "gone once it left");
+		assert_eq((int64)2, log->m_Events.Count(), "joined and left are recorded");
+		assert_true(log->m_Events[0].View().StartsWith(Core::StringView("machine-joined")) && log->m_Events[0].View().Contains(Core::StringView("laptop")), log->m_Events[0].CStr());
+		assert_true(log->m_Events[1].View().StartsWith(Core::StringView("machine-left")), log->m_Events[1].CStr());
+	}
+
+	// A call waits in the callee's inbox; the callee's reply answers the caller; its id cannot be answered twice; the
+	// inbox drops what the callee took.
+	[test("call_and_reply")]
+	public static void TestCallAndReply() {
+		MachinesTestLog* log = new MachinesTestLog();
+		Ied::ConfigMachines* relay = MachinesTestRelay(MachinesTestScratch("ied-machines-call-"), log);
+		relay->PutCard(Core::StringView("laptop"), Core::StringView("{}"));
+		assert_eq((int32)409, relay->Inbox(Core::StringView("nobody"), 0, Core::StringView(""), 0).m_Status, "an inbox needs a card first");
+		assert_eq((int32)404, relay->Call(Core::StringView("desktop"), Core::StringView("nobody"), Core::StringView("{\"method\":\"machine.ping\"}")).m_Status, "no such machine");
+		assert_eq((int32)400, relay->Call(Core::StringView("desktop"), Core::StringView("laptop"), Core::StringView("{\"method\":\"a b\"}")).m_Status, "a method is a plain name");
+		MachinesTestCall* call = new MachinesTestCall();
+		Threading::Thread caller = Threading::Thread::Run([relay, call]() {
+			call->m_Outcome = relay->Call(Core::StringView("desktop"), Core::StringView("laptop"), Core::StringView("{\"method\":\"machine.ping\",\"params\":{\"n\":7},\"timeoutMs\":20000}"));
+		});
+		Serialization::DomNode message;
+		const int64 deadline = clock_now_ns() + 10000000000;
+		while (!message.IsValid() && clock_now_ns() < deadline) {
+			Ied::ConfigOutcome inbox = relay->Inbox(Core::StringView("laptop"), 0, relay->Version().View(), 2000);
+			assert_eq((int32)200, inbox.m_Status, inbox.m_Json.CStr());
+			Serialization::DomNode messages = MachinesTestJson(inbox.m_Json.View()).Member("messages");
+			if (messages.Count() > 0) message = messages.At(0);
+		}
+		assert_true(message.IsValid(), "the call reached the callee's inbox");
+		assert_true(message.Member("from").AsView() == "desktop", "from its caller, as the relay names it");
+		assert_true(message.Member("method").AsView() == "machine.ping", "its method");
+		assert_eq((int64)7, message.Member("params").Member("n").AsInt(), "its params");
+		Core::String id = Core::String(message.Member("id").AsView());
+		assert_eq((int32)404, relay->Reply(Core::StringView("desktop"), id.View(), Core::StringView("{\"result\":1}")).m_Status, "only the callee answers");
+		assert_eq((int32)400, relay->Reply(Core::StringView("laptop"), id.View(), Core::StringView("{\"nothing\":1}")).m_Status, "a reply is {result} or {error}");
+		assert_eq((int32)200, relay->Reply(Core::StringView("laptop"), id.View(), Core::StringView("{\"result\":{\"pong\":true}}")).m_Status, "the reply");
+		caller.Join();
+		assert_eq((int32)200, call->m_Outcome.m_Status, call->m_Outcome.m_Json.CStr());
+		assert_true(MachinesTestJson(call->m_Outcome.m_Json.View()).Member("result").Member("pong").AsBool(), call->m_Outcome.m_Json.CStr());
+		assert_eq((int32)404, relay->Reply(Core::StringView("laptop"), id.View(), Core::StringView("{\"result\":2}")).m_Status, "a call is answered once");
+		const int64 seq = message.Member("seq").AsInt();
+		Ied::ConfigOutcome after = relay->Inbox(Core::StringView("laptop"), seq, Core::StringView(""), 0);
+		assert_eq((int64)0, MachinesTestJson(after.m_Json.View()).Member("messages").Count(), "what the callee took is out of its inbox");
+	}
+
+	// A call no reply comes for ends as a timeout, and leaves the inbox; a machine not heard from for 40 s is offline,
+	// the calls in its inbox fail, and a call to it is refused at once.
+	[test("timeout_and_offline")]
+	public static void TestTimeoutAndOffline() {
+		MachinesTestLog* log = new MachinesTestLog();
+		Ied::ConfigMachines* relay = MachinesTestRelay(MachinesTestScratch("ied-machines-offline-"), log);
+		relay->PutCard(Core::StringView("laptop"), Core::StringView("{}"));
+		Ied::ConfigOutcome timedOut = relay->Call(Core::StringView("desktop"), Core::StringView("laptop"), Core::StringView("{\"method\":\"machine.ping\",\"timeoutMs\":1000}"));
+		assert_eq((int32)504, timedOut.m_Status, timedOut.m_Json.CStr());
+		assert_true(timedOut.m_Json.View().Contains(Core::StringView("did not answer machine.ping")), timedOut.m_Json.CStr());
+		Ied::ConfigOutcome inbox = relay->Inbox(Core::StringView("laptop"), 0, Core::StringView(""), 0);
+		assert_eq((int64)0, MachinesTestJson(inbox.m_Json.View()).Member("messages").Count(), "a call its caller gave up on is not handed out");
+		Core::String before = relay->Version();
+		relay->Sweep(Platform::UnixTimeNs() / 1000000 + 41000);
+		assert_true(relay->Version().View() != before.View(), "going offline is a new version");
+		assert_true(!MachinesTestEntry(relay, "laptop").Member("online").AsBool(), "offline after 40 s unheard");
+		Ied::ConfigOutcome refused = relay->Call(Core::StringView("desktop"), Core::StringView("laptop"), Core::StringView("{\"method\":\"machine.ping\"}"));
+		assert_eq((int32)409, refused.m_Status, refused.m_Json.CStr());
+		assert_true(refused.m_Json.View().Contains(Core::StringView("not online")), refused.m_Json.CStr());
+	}
+
+	// What a restart keeps: the machines, offline until heard from, with their cards.
+	[test("restart")]
+	public static void TestRestart() {
+		FS::Path data = MachinesTestScratch("ied-machines-restart-");
+		MachinesTestLog* log = new MachinesTestLog();
+		Ied::ConfigMachines* first = MachinesTestRelay(data, log);
+		first->PutCard(Core::StringView("laptop"), Core::StringView("{\"os\":\"linux\"}"));
+		Ied::ConfigMachines* second = MachinesTestRelay(data, log);
+		second->Start();
+		Serialization::DomNode entry = MachinesTestEntry(second, "laptop");
+		assert_true(entry.IsValid() && !entry.Member("online").AsBool(), "known, offline until it is heard from");
+		assert_true(entry.Member("card").Member("os").AsView() == "linux", "with its card");
+		second->Stop();
+	}
+
+	// Blobs are named by their SHA-256, which the bytes must have; the missing ones are said; a day after they were put
+	// they go.
+	[test("blobs")]
+	public static void TestBlobs() {
+		MachinesTestLog* log = new MachinesTestLog();
+		Ied::ConfigMachines* relay = MachinesTestRelay(MachinesTestScratch("ied-machines-blobs-"), log);
+		Core::String hash = Ied::BytesHash(Core::StringView("hello"));
+		Core::String other = Ied::BytesHash(Core::StringView("other"));
+		assert_eq((int32)400, relay->PutBlob(other.View(), Core::StringView("hello")).m_Status, "bytes of another hash");
+		assert_eq((int32)400, relay->PutBlob(Core::StringView("nothex"), Core::StringView("hello")).m_Status, "a name that is no SHA-256");
+		assert_eq((int32)200, relay->PutBlob(hash.View(), Core::StringView("hello")).m_Status, "a blob");
+		Core::String bytes;
+		assert_true(relay->GetBlob(hash.View(), bytes) && bytes.View() == "hello", "read back");
+		Ied::ConfigOutcome missing = relay->Missing(((((Core::String("[\"") + hash.View()) + "\",\"") + other.View()) + "\"]").View());
+		Serialization::DomNode list = MachinesTestJson(missing.m_Json.View()).Member("missing");
+		assert_eq((int64)1, list.Count(), missing.m_Json.CStr());
+		assert_true(list.At(0).AsView() == other.View(), "the one not held");
+		assert_eq((int32)400, relay->Missing(Core::StringView("[\"x\"]")).m_Status, "hashes only");
+		relay->ExpireBlobs(Platform::UnixTimeNs() / 1000000 + 2 * Ied::c_BlobLifeMs);
+		assert_true(!relay->GetBlob(hash.View(), bytes), "gone a day after it was put");
+	}
+
+	// The card's projects (machines.projects) and the install a home folder holds.
+	[test("card")]
+	public static void TestCard() {
+		Serialization::DomNode projects = MachinesTestJson(Ied::MachineProjectsJson(Core::StringView("[{\"path\":\"C:/Games/Claymore\"},{\"path\":\"D:/Work/IED/IED.iedsln\"},{\"path\":\"/home/a/ls\",\"name\":\"LS\"},{\"path\":\"  \"}]")).View());
+		assert_eq((int64)3, projects.Count(), "an empty path is no project");
+		assert_true(projects.At(0).Member("name").AsView() == "Claymore", "a folder's name");
+		assert_true(projects.At(1).Member("name").AsView() == "IED", "a solution's folder");
+		assert_true(projects.At(2).Member("name").AsView() == "LS", "a name given");
+		assert_eq((int64)0, MachinesTestJson(Ied::MachineProjectsJson(Core::StringView("null")).View()).Count(), "none");
+		FS::Path dist = MachinesTestScratch("ied-machines-dist-");
+		MachinesTestWrite(dist / "install.json", "{\"product\":\"ied\",\"commit\":\"abc123\",\"dist\":{\"server\":\"http://nas\"}}");
+		Core::String commit;
+		assert_se("dist", Ied::MachineInstall(dist.View(), commit).CStr(), "a release");
+		assert_se("abc123", commit.CStr(), "its commit");
+		FS::Path checkout = MachinesTestScratch("ied-machines-checkout-");
+		MachinesTestWrite(checkout / "install.json", "{\"source\":\"C:/GameDev/IED\",\"commit\":\"def456\"}");
+		assert_se("checkout", Ied::MachineInstall(checkout.View(), commit).CStr(), "an install from a checkout");
+		FS::Path source = MachinesTestScratch("ied-machines-source-");
+		FS::MakeDirectories((source / ".git").CStr());
+		MachinesTestWrite(source / "src" / "nuke.toml", "[project]\n");
+		assert_se("source", Ied::MachineInstall(source.View(), commit).CStr(), "the checkout itself");
+		assert_se("unknown", Ied::MachineInstall(MachinesTestScratch("ied-machines-none-").View(), commit).CStr(), "nothing says");
+	}
+}

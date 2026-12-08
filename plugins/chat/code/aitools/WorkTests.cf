@@ -131,6 +131,44 @@ class WorkToolsTests {
 		assert_true(skipped.m_Alone == "build/int" && skipped.m_Glob == "**/*.json", "a skipped folder: whole, its glob relative to it");
 	}
 
+	// A linked project's repository outside its project folders (its docs/) is in no workspace folder: a full path of a file or folder
+	// there is searched on the disk, as fs_read reads it; any other full path is not.
+	[test("search_scope_of_a_linked_repositorys_docs")]
+	public static void TestRepositoryScope() {
+		Core::StringBuilder folder;
+		folder.Append("ied-repository-scope-");
+		folder.AppendInt(Platform::UnixTimeNs());
+		FS::Path root = FS::TempDirectory() / folder.View();
+		FS::MakeDirectories((root / "Game").CStr());
+		FS::MakeDirectories((root / "Claymore/.git").CStr());
+		FS::MakeDirectories((root / "Claymore/Editor/src").CStr());
+		FS::MakeDirectories((root / "Claymore/docs/editor").CStr());
+		FS::WriteFileAtomically((root / "Claymore/docs/editor/editor.md").CStr(), (const void*)"x", 1);
+
+		IED::Workspace ws;
+		ws.m_Root = Core::String((root / "Game").View());
+		ws.m_Trusted = true;
+		IED::Project linked;
+		linked.m_Name = Core::String("Editor");
+		linked.m_Link = Core::String("@Editor");
+		linked.m_LinkRoot = Core::String((root / "Claymore/Editor").View());
+		ws.m_Projects.Push(linked);
+
+		const Core::String file = Core::String((root / "Claymore/docs/editor/editor.md").View());
+		Ai::SearchScope scope;
+		assert_true(Ai::RepositoryScopeOf(ws, file.View(), Core::StringView("*.md"), scope), "a file of the repository's docs");
+		assert_true(scope.m_File == file && scope.m_Disk.IsEmpty() && scope.m_Glob.IsEmpty(), "is searched alone, by its full path");
+		const Core::String docs = Core::String((root / "Claymore/docs").View());
+		assert_true(Ai::RepositoryScopeOf(ws, docs.View(), Core::StringView("**/*.md"), scope), "a folder of it");
+		assert_true(scope.m_Disk == docs && scope.m_Shown == docs + "/" && scope.m_Glob == "**/*.md", "is searched on the disk, its files shown by their full paths");
+		assert_true(!Ai::RepositoryScopeOf(ws, Core::String((root / "Claymore/docs/nope.md").View()).View(), Core::StringView(), scope), "what is not there is not searched");
+		assert_true(!Ai::RepositoryScopeOf(ws, Core::String((root / "Elsewhere/a.md").View()).View(), Core::StringView(), scope), "nor a path outside the repository");
+		assert_true(!Ai::RepositoryScopeOf(ws, Core::StringView("docs/editor/editor.md"), Core::StringView(), scope), "nor a workspace path");
+		ws.m_Trusted = false;
+		assert_true(!Ai::RepositoryScopeOf(ws, file.View(), Core::StringView(), scope), "an untrusted workspace links no repository");
+		FS::RemoveAll(root.CStr());
+	}
+
 	[test("search_one_files_text")]
 	public static void TestSearchFileText() {
 		IED::SearchQuery query;
@@ -220,5 +258,14 @@ class WorkToolsTests {
 		assert_true(Ai::SameNamedSearchFile(root, Core::StringView("Engine/EngineCore")).IsEmpty(), "a folder's name is not looked for as a file");
 		assert_true(Ai::SameNamedSearchFile(root, Core::StringView("Nowhere.ch")).IsEmpty(), "none of that name");
 		FS::RemoveAll(root.CStr());
+	}
+
+	[test("shell_lines")]
+	public static void TestShellLines() {
+		assert_true(Ai::ShellLinesProblem(Core::StringView("mkdir out && dir /b out")).IsEmpty(), "one line runs whole");
+		assert_true(Ai::ShellLinesProblem(Core::StringView("dir /b\r\n")).IsEmpty(), "a line break at its end cuts nothing");
+		Core::String two = Ai::ShellLinesProblem(Core::StringView("rmdir /s /q out\nmkdir out"));
+		assert_true(two.View().Contains(Core::StringView("runs only the first")) && two.View().Contains(Core::StringView("&&")), "two lines: refused, with the way to join them");
+		assert_true(!Ai::ShellLinesProblem(Core::StringView("echo a\r\necho b")).IsEmpty(), "Windows line breaks too");
 	}
 }

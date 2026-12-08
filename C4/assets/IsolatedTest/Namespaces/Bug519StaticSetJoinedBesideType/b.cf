@@ -1,0 +1,5 @@
+// BUG-519: a function of external linkage of the type's name is every file's: it clashes with the type, which the compiler says.
+namespace Shared
+{
+	int32 Value(float x) { return (int32)x; }
+}

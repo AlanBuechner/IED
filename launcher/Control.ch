@@ -8,7 +8,8 @@ namespace Launch
 	const int32 c_ConnectMs = 2000;
 	const int32 c_AnswerMs = 30000;
 
-	// A response: its result as JSON text, or why there is none.
+	// A response: the whole response line when it has a result (ResultField and the like read its `result`), or why
+	// there is none.
 	class Reply
 	{
 		public bool m_Ok;

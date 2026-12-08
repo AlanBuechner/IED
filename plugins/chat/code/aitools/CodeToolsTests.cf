@@ -71,6 +71,24 @@ class CodeToolsTests {
 		assert_true(Ai::NamedElsewhereSaid(Text("Begin"), found).IsEmpty(), "none named so: nothing said");
 	}
 
+	// WorldPartition::BakeOwnImpostors, a .cf's static function: its namespace's members leave it out, the search by its name
+	// finds it qualified as asked - that one is the answer, not a "named so elsewhere" beside "no symbol".
+	[test("a_files_own_function_is_found_by_its_qualified_name")]
+	public static void TestQualifiedExactly() {
+		Core::Array<Ai::CodeSymbol*> found;
+		const char*[3] containers = { "WorldPartition", "Procedural", "WorldPartition::Editor" };
+		for (int32 i = 0; i < 3; i += 1) {
+			Ai::CodeSymbol* symbol = new Ai::CodeSymbol();
+			symbol->m_Name = Core::String("BakeOwnImpostors");
+			symbol->m_Container = Core::String(containers[i]);
+			found.Push(symbol);
+		}
+		Core::Array<Ai::CodeSymbol*> exact = Ai::QualifiedExactly(Text("WorldPartition::BakeOwnImpostors"), found);
+		assert_true(exact.Count() == 1 && exact[0]->m_Container.View() == "WorldPartition", "the one qualified as asked");
+		assert_true(Ai::QualifiedExactly(Text("BakeOwnImpostors"), found).IsEmpty(), "a plain name: the usual search answers it");
+		assert_true(Ai::QualifiedExactly(Text("Terrain::BakeOwnImpostors"), found).IsEmpty(), "another qualifier: none");
+	}
+
 	[test("paths_given")]
 	public static void TestPaths() {
 		IED::Workspace ws;

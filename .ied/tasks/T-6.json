@@ -1,0 +1,12 @@
+{
+"format": "ied.task/1",
+"id": "T-6",
+"title": "we dont need the popup when you close a web tab",
+"column": "backlog",
+"rank": 6144,
+"files": [
+{"id":"f1","name":"pasted-20261206-131322.png","path":".ied/tasks/files/T-6/pasted-20261206-131322.png","mime":"image/png","bytes":8902}
+],
+"createdMs": 1796584432060,
+"updatedMs": 1796584432060
+}

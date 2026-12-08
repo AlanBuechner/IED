@@ -1,0 +1,670 @@
+include "MachineLink.ch"
+include "ConfigAccess.ch"
+include "host/Server.ch"
+include "web/Params.ch"
+
+namespace Ied
+{
+	static int64 LinkNowMs() { return Platform::UnixTimeNs() / 1000000; }
+
+	// --- What the card says --------------------------------------------------------------------------------------------
+
+	Core::String MachineHostName() {
+		Core::String name;
+#if defined(PLATFORM_LINUX)
+		if (Platform::TryGetEnvironmentVariable("HOSTNAME", name) && !name.IsEmpty()) return name;
+		FS::File opened = FS::File("/etc/hostname", "rb");
+		if (opened.IsOpen()) return Core::String(opened.ReadText().View().Trimmed());
+		return Core::String();
+#else
+		Platform::TryGetEnvironmentVariable("COMPUTERNAME", name);
+		return name;
+#endif
+	}
+
+	const char* MachineOs() {
+#if defined(PLATFORM_LINUX)
+		return "linux";
+#else
+		return "windows";
+#endif
+	}
+
+	const char* MachineArch() { return "x64"; }
+
+	Core::String MachineInstall(Core::StringView home, Core::String& commit) {
+		commit = Core::String();
+		if (home.IsEmpty()) return Core::String("unknown");
+		FS::Path root = FS::Path(home);
+		if (FS::IsDirectory((root / ".git").CStr()) && FS::FileExists((root / "src" / "nuke.toml").CStr())) return Core::String("source");
+		FS::Path record = root / "install.json";
+		if (!FS::FileExists(record.CStr())) return Core::String("unknown");
+		FS::File opened = FS::File(record.CStr(), "rb");
+		Core::String text = opened.ReadText();
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(text.View(), *doc);
+		if (!read.Ok()) return Core::String("unknown");
+		commit = Core::String(read.root.Member("commit").AsView());
+		if (read.root.Member("dist").Kind() == Serialization::DomKind::Object) return Core::String("dist");
+		if (!read.root.Member("source").AsView().IsEmpty()) return Core::String("checkout");
+		return Core::String("unknown");
+	}
+
+	Core::String MachineProjectsJson(Core::StringView settingJson) {
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(settingJson, doc);
+		JsonWriter json;
+		json.BeginArray();
+		if (read.Ok() && read.root.Kind() == Serialization::DomKind::Array) {
+			for (int64 i = 0; i < read.root.Count(); ++i) {
+				Serialization::DomNode entry = read.root.At(i);
+				Core::StringView path = entry.Kind() == Serialization::DomKind::String ? entry.AsView() : entry.Member("path").AsView();
+				if (path.Trimmed().IsEmpty()) continue;
+				Core::String name = Core::String(entry.Member("name").AsView());
+				if (name.IsEmpty()) {
+					FS::Path folder = FS::Path(path).Normalized();
+					if (folder.Extension() == ".iedsln") folder = folder.Parent();
+					name = Core::String(folder.FileName());
+				}
+				json.BeginObject();
+				json.Field("name", name.View());
+				json.Field("path", path);
+				json.EndObject();
+			}
+		}
+		json.EndArray();
+		return json.ToString();
+	}
+
+	// --- The link ------------------------------------------------------------------------------------------------------
+
+	void MachineLink::Init(Server* server) {
+		this.m_Server = server;
+		MachineLink* self = this;
+		server->m_Rpc.Register("machines.state", [self](Ied::Call& call, const Params& params) -> Core::String { return self->StateJson(); });
+		server->m_Rpc.Register("machines.retry", [self](Ied::Call& call, const Params& params) -> Core::String {
+			self->Wake();
+			return Core::String("{}");
+		});
+		// The host's own: whether a machine answers, and what it says it is.
+		Core::String problem;
+		Serve(Core::StringView("machine.ping"), Core::StringView(""), [self](Core::StringView from, const Serialization::DomNode& params) -> IED::Result {
+			JsonWriter json;
+			json.BeginObject();
+			json.BoolField("pong", true);
+			json.Field("from", from);
+			json.IntField("atMs", LinkNowMs());
+			json.RawField("echo", params.IsValid() ? NodeJson(params).View() : Core::StringView("null"));
+			json.RawField("card", self->CardJson().View());
+			json.EndObject();
+			return IED::Answer(json.View());
+		}, problem);
+	}
+
+	void MachineLink::Start() {
+		{
+			Threading::LockGuard guard(m_Lock);
+			m_State = Core::String("off");
+		}
+		MachineLink* self = this;
+		Threading::Thread::Run([self]() { self->Run(); }).Detach();
+	}
+
+	void MachineLink::Wake() {
+		Threading::LockGuard guard(m_Lock);
+		m_Woken = true;
+		m_Wake.NotifyAll();
+	}
+
+	void MachineLink::Sleep(int64 ms) {
+		Threading::LockGuard guard(m_Lock);
+		const int64 deadline = clock_now_ns() + ms * 1000000;
+		while (!m_Woken) {
+			const int64 left = deadline - clock_now_ns();
+			if (left <= 0) break;
+			m_Wake.WaitFor(m_Lock, left);
+		}
+		m_Woken = false;
+	}
+
+	Core::String MachineLink::StateJson() {
+		Threading::LockGuard guard(m_Lock);
+		JsonWriter json;
+		json.BeginObject();
+		json.BoolField("enabled", m_Enabled);
+		json.Field("state", m_State.IsEmpty() ? Core::StringView("off") : m_State.View());
+		if (!m_Name.IsEmpty()) json.Field("name", m_Name.View());
+		if (!m_Error.IsEmpty()) json.Field("error", m_Error.View());
+		if (!m_ListVersion.IsEmpty()) json.Field("version", m_ListVersion.View());
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(m_ListJson.View(), doc);
+		json.RawField("machines", read.Ok() && read.root.Member("machines").Kind() == Serialization::DomKind::Array ? NodeJson(read.root.Member("machines")).View() : Core::StringView("[]"));
+		json.EndObject();
+		return json.ToString();
+	}
+
+	void MachineLink::SetStatus(Core::StringView state, Core::StringView error) {
+		{
+			Threading::LockGuard guard(m_Lock);
+			if (m_State.View() == state && m_Error.View() == error) return;
+			m_State = Core::String(state);
+			m_Error = Core::String(error);
+		}
+		Core::StringBuilder line;
+		line.Append("machines: ");
+		line.Append(state);
+		if (!error.IsEmpty()) {
+			line.Append(" - ");
+			line.Append(error);
+		}
+		m_Server->Log(line.View());
+		Core::String status = StateJson();
+		Threading::LockGuard guard(m_Server->m_Lock);
+		m_Server->m_Hub.Publish(Core::StringView("server"), "machines.changed", status.View());
+	}
+
+	// Takes the server lock: never with it held.
+	bool MachineLink::Enabled() {
+		Core::String json;
+		{
+			Threading::LockGuard guard(m_Server->m_Lock);
+			json = m_Server->m_Settings->Effective(nullptr, Core::StringView(""), Core::StringView("machines.enabled"));
+		}
+		const bool enabled = json.View().Trimmed() == "true";
+		Threading::LockGuard guard(m_Lock);
+		m_Enabled = enabled;
+		return enabled;
+	}
+
+	Core::String MachineLink::CardJson() {
+		Core::String projects;
+		{
+			Threading::LockGuard guard(m_Server->m_Lock);
+			projects = m_Server->m_Settings->Effective(nullptr, Core::StringView(""), Core::StringView("machines.projects"));
+		}
+		Core::String commit;
+		Core::String install = MachineInstall(HomeFolder(m_Server->m_Config).View(), commit);
+		Platform::ProcessorInfo processor = Platform::GetProcessorInfo();
+		Platform::MemoryStatus memory = Platform::GetMemoryStatus();
+		JsonWriter json;
+		json.BeginObject();
+		json.Field("host", MachineHostName().View());
+		json.Field("os", MachineOs());
+		json.Field("arch", MachineArch());
+		json.IntField("cpus", processor.logicalProcessors);
+		json.IntField("cores", processor.cores);
+		json.IntField("memoryMb", memory.totalPhysicalBytes / 1048576);
+		json.Key(Core::StringView("ied"));
+		json.BeginObject();
+		json.Field("version", m_Server->m_Config.m_Version.View());
+		json.Field("install", install.View());
+		if (!commit.IsEmpty()) json.Field("commit", commit.View());
+		json.EndObject();
+		json.RawField("projects", MachineProjectsJson(projects.View()).View());
+		json.IntField("startedMs", m_Server->m_StartedMs);
+		json.Key(Core::StringView("plugins"));
+		json.BeginObject();
+		{
+			Threading::LockGuard guard(m_Lock);
+			for (const Core::KeyValue<Core::String, Core::String>& part : m_CardParts) {
+				json.Key(part.key.View());
+				json.Raw(part.value.View());
+			}
+		}
+		json.EndObject();
+		json.EndObject();
+		return json.ToString();
+	}
+
+	// --- Talking to the config server ------------------------------------------------------------------------------------
+
+	static Http::FetchResult AskMachines(const MirrorTarget& target, const char* method, Core::StringView path, Core::StringView body, int64 timeoutMs) {
+		Http::Request request;
+		request.method = Core::String(method);
+		request.headers.Set(Core::StringView("Authorization"), (Core::String("Bearer ") + target.m_Token.View()).View());
+		request.headers.Set(Core::StringView("User-Agent"), Core::StringView("ied-server"));
+		if (!body.IsEmpty() || Core::StringView(method) != "GET") {
+			request.headers.Set(Core::StringView("Content-Type"), Core::StringView("application/json"));
+			request.SetBody(body);
+		}
+		return Http::FetchUrl((target.m_Url + path).View(), request, target.m_Tls, (int32)timeoutMs);
+	}
+
+	// Why an answer is not the one asked for: the message of its JSON error body, else its status.
+	static Core::String MachineAnswerProblem(const Http::FetchResult& got) {
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(got.response.BodyText(), doc);
+		Core::StringView message = read.Ok() ? read.root.Member("message").AsView() : Core::StringView("");
+		if (!message.IsEmpty()) return Core::String(message);
+		Core::StringBuilder why;
+		why.Append("HTTP ");
+		why.AppendInt(got.response.status);
+		return why.ToString();
+	}
+
+	// The settings and the target this machine works with now: false (the status saying why) when it is not joined.
+	bool MachineLink::Ready(MirrorTarget& target, Core::String& problem) {
+		target = ConfigServerTarget(m_Server);
+		if (!Enabled()) {
+			problem = Core::String("this machine has not joined the machines: turn machines.enabled on (Settings > Environment > Machines, docs/37)");
+			return false;
+		}
+		if (target.m_Url.IsEmpty()) {
+			problem = Core::String("machines.enabled is on, but no config server is followed: set configServer.url (Settings > Environment > Config Server)");
+			return false;
+		}
+		problem = target.m_Problem;
+		return problem.IsEmpty();
+	}
+
+	void MachineLink::Run() {
+		Threading::Thread::SetCurrentName("ied-machines");
+		int64 backoffMs = 1000;
+		for (;;) {
+			MirrorTarget target;
+			Core::String problem;
+			if (!Ready(target, problem)) {
+				Core::String joined;
+				{
+					Threading::LockGuard guard(m_Lock);
+					joined = m_JoinedUrl;
+				}
+				if (!joined.IsEmpty() && joined.View() == target.m_Url.View() && target.m_Problem.IsEmpty()) Leave(target);
+				{
+					Threading::LockGuard guard(m_Lock);
+					m_JoinedUrl = Core::String();
+					m_CardSent = Core::String();
+				}
+				const bool refused = Enabled() && !target.m_Url.IsEmpty();
+				SetStatus(Core::StringView(refused ? "refused" : "off"), Core::StringView(Enabled() ? problem.View() : Core::StringView("")));
+				Sleep(5000);
+				continue;
+			}
+			bool fresh = false;
+			{
+				Threading::LockGuard guard(m_Lock);
+				if (m_JoinedUrl.View() != target.m_Url.View()) {
+					m_JoinedUrl = target.m_Url;
+					m_CardSent = Core::String();
+					m_After = 0;
+					m_ListVersion = Core::String();
+					m_ListJson = Core::String();
+					fresh = true;
+				}
+			}
+			if (fresh) SetStatus(Core::StringView("connecting"), Core::StringView(""));
+			if (Turn(target)) {
+				backoffMs = 1000;
+				continue;
+			}
+			Sleep(backoffMs);
+			backoffMs = backoffMs * 2 > c_MachineMostBackoffMs ? c_MachineMostBackoffMs : backoffMs * 2;
+		}
+	}
+
+	bool MachineLink::PutCard(const MirrorTarget& target, Core::StringView card) {
+		Http::FetchResult got = AskMachines(target, "PUT", Core::StringView("config/v1/machine"), card, 30000);
+		if (!got.ok) {
+			SetStatus(Core::StringView("unreachable"), got.error.View());
+			return false;
+		}
+		if (got.response.status == 401 || got.response.status == 403) {
+			SetStatus(Core::StringView("refused"), MachineAnswerProblem(got).View());
+			return false;
+		}
+		if (got.response.status != 200) {
+			SetStatus(Core::StringView("unreachable"), MachineAnswerProblem(got).View());
+			return false;
+		}
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(got.response.BodyText(), doc);
+		Threading::LockGuard guard(m_Lock);
+		m_CardSent = Core::String(card);
+		if (read.Ok()) m_Name = Core::String(read.root.Member("name").AsView());
+		return true;
+	}
+
+	void MachineLink::Leave(const MirrorTarget& target) {
+		Http::FetchResult got = AskMachines(target, "DELETE", Core::StringView("config/v1/machine"), Core::StringView(""), 10000);
+		if (!got.ok || got.response.status != 200) m_Server->Log((Core::String("machines: could not leave the list: ") + (got.ok ? MachineAnswerProblem(got).View() : got.error.View())).View());
+	}
+
+	// One inbox request and what it brought; false (the status saying why) when it failed, so the caller waits before it
+	// asks again.
+	bool MachineLink::Turn(const MirrorTarget& target) {
+		Core::String card = CardJson();
+		Core::String sent;
+		Core::StringBuilder path;
+		{
+			Threading::LockGuard guard(m_Lock);
+			sent = m_CardSent;
+			path.Append("config/v1/machine/inbox?after=");
+			path.AppendInt(m_After);
+			path.Append("&wait=");
+			path.AppendInt(c_MachineInboxWaitS);
+			path.Append("&machines=");
+			path.Append(m_ListVersion.View());
+		}
+		if (card.View() != sent.View() && !PutCard(target, card.View())) return false;
+		Http::FetchResult got;
+		if (!AskInbox(target, path.View(), got)) return true;
+		if (!got.ok) {
+			SetStatus(Core::StringView("unreachable"), got.error.View());
+			return false;
+		}
+		if (got.response.status == 401 || got.response.status == 403) {
+			SetStatus(Core::StringView("refused"), MachineAnswerProblem(got).View());
+			return false;
+		}
+		// The config server does not know this machine (it restarted, or a leave crossed the request): its card again.
+		if (got.response.status == 409) {
+			Threading::LockGuard guard(m_Lock);
+			m_CardSent = Core::String();
+			return true;
+		}
+		if (got.response.status != 200) {
+			SetStatus(Core::StringView("unreachable"), MachineAnswerProblem(got).View());
+			return false;
+		}
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(got.response.BodyText(), *doc);
+		if (!read.Ok() || read.root.Member("machines").AsView().IsEmpty()) {
+			SetStatus(Core::StringView("unreachable"), Core::StringView("its inbox answer is not a config server's (docs/37): is the config server older than this IED?"));
+			return false;
+		}
+		SetStatus(Core::StringView("online"), Core::StringView(""));
+		TakeInbox(target, read.root);
+		return true;
+	}
+
+	// An inbox request on a thread of its own, waited for here: true with its answer; false when a wake finds that this
+	// machine left, follows another server, has another token or a new card while it is out - it is left to end on its
+	// own, unheard (the calls it brings come again with the next request, which has not taken them).
+	bool MachineLink::AskInbox(const MirrorTarget& target, Core::StringView path, Http::FetchResult& got) {
+		MachineAsk* ask = new MachineAsk();
+		MachineLink* self = this;
+		MirrorTarget sent = target;
+		Core::String asked = Core::String(path);
+		Threading::Thread::Run([self, ask, sent, asked]() {
+			Http::FetchResult answer = AskMachines(sent, "GET", asked.View(), Core::StringView(""), c_MachineInboxWaitS * 1000 + c_MachineSlackMs);
+			Threading::LockGuard guard(self->m_Lock);
+			ask->m_Got = answer;
+			ask->m_Done = true;
+			self->m_Wake.NotifyAll();
+		}).Detach();
+		for (;;) {
+			{
+				Threading::LockGuard guard(m_Lock);
+				while (!ask->m_Done && !m_Woken) m_Wake.WaitFor(m_Lock, 1000000000);
+				if (ask->m_Done) {
+					got = ask->m_Got;
+					return true;
+				}
+				m_Woken = false;
+			}
+			MirrorTarget now = ConfigServerTarget(m_Server);
+			if (!Enabled() || now.m_Url.View() != target.m_Url.View() || now.m_Token.View() != target.m_Token.View() || !now.m_Problem.IsEmpty()) return false;
+			Core::String card = CardJson();
+			Threading::LockGuard guard(m_Lock);
+			if (card.View() != m_CardSent.View()) return false;
+		}
+	}
+
+	void MachineLink::TakeInbox(const MirrorTarget& target, const Serialization::DomNode& inbox) {
+		Core::StringView version = inbox.Member("machines").AsView();
+		Serialization::DomNode messages = inbox.Member("messages");
+		const int64 now = LinkNowMs();
+		bool listed;
+		{
+			Threading::LockGuard guard(m_Lock);
+			const int64 seq = inbox.Member("seq").AsInt();
+			if (seq > m_After) m_After = seq;
+			Core::Array<Core::String> old;
+			for (const Core::KeyValue<Core::String, int64>& taken : m_Taken)
+				if (now - taken.value > c_MachineTakenMs) old.Push(taken.key);
+			for (const Core::String& id : old) m_Taken.Remove(id);
+			for (int64 i = 0; i < messages.Count(); ++i) {
+				Serialization::DomNode message = messages.At(i);
+				Core::String id = Core::String(message.Member("id").AsView());
+				if (id.IsEmpty() || m_Taken.Find(id)) continue;
+				m_Taken.At(id) = now;
+				Core::String from = Core::String(message.Member("from").AsView());
+				Core::String method = Core::String(message.Member("method").AsView());
+				Core::String params = message.Member("params").IsValid() ? NodeJson(message.Member("params")) : Core::String("{}");
+				MachineLink* self = this;
+				MirrorTarget sent = target;
+				Threading::Thread::Run([self, sent, id, from, method, params]() { self->Dispatch(sent, id, from, method, params); }).Detach();
+			}
+			listed = version == m_ListVersion.View();
+		}
+		if (!listed) FetchList(target);
+	}
+
+	void MachineLink::FetchList(const MirrorTarget& target) {
+		Http::FetchResult got = AskMachines(target, "GET", Core::StringView("config/v1/machines"), Core::StringView(""), 30000);
+		if (!got.ok || got.response.status != 200) {
+			m_Server->Log((Core::String("machines: the list could not be read: ") + (got.ok ? MachineAnswerProblem(got).View() : got.error.View())).View());
+			return;
+		}
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(got.response.BodyText(), *doc);
+		if (!read.Ok()) return;
+		{
+			Threading::LockGuard guard(m_Lock);
+			m_ListJson = Core::String(got.response.BodyText());
+			m_ListVersion = Core::String(read.root.Member("version").AsView());
+			m_Name = Core::String(read.root.Member("you").AsView());
+		}
+		Core::String status = StateJson();
+		Threading::LockGuard guard(m_Server->m_Lock);
+		m_Server->m_Hub.Publish(Core::StringView("server"), "machines.changed", status.View());
+	}
+
+	// A call another machine made, answered on its own thread and the reply sent back.
+	void MachineLink::Dispatch(const MirrorTarget& target, Core::String id, Core::String from, Core::String method, Core::String params) {
+		Threading::Thread::SetCurrentName("ied-machine-call");
+		MachineHandler handler;
+		bool served = false;
+		{
+			Threading::LockGuard guard(m_Lock);
+			for (ServedMachineMethod* entry : m_Served)
+				if (entry->m_Method.View() == method.View()) {
+					handler = entry->m_Handler;
+					served = true;
+					break;
+				}
+		}
+		JsonWriter reply;
+		reply.BeginObject();
+		if (!served) {
+			reply.Key(Core::StringView("error"));
+			reply.BeginObject();
+			reply.Field("code", "not_found");
+			reply.Field("message", ((Core::String("nothing on this machine serves ") + method.View()) + " (is the plugin that serves it installed and enabled here?)").View());
+			reply.EndObject();
+		}
+		else {
+			Serialization::DomDoc* doc = new Serialization::DomDoc();
+			Serialization::ReadResult read = Serialization::ReadJson(params.View(), *doc);
+			IED::Result result = handler(from.View(), read.root);
+			if (result.Ok()) reply.RawField("result", result.m_Json.IsEmpty() ? Core::StringView("null") : result.m_Json.View());
+			else {
+				reply.Key(Core::StringView("error"));
+				reply.BeginObject();
+				reply.Field("code", "refused");
+				reply.Field("message", result.m_Error.View());
+				reply.EndObject();
+			}
+		}
+		reply.EndObject();
+		Http::FetchResult got = AskMachines(target, "POST", (Core::String("config/v1/machine/replies/") + id.View()).View(), reply.View(), 60000);
+		if (!got.ok || got.response.status != 200)
+			m_Server->Log((((Core::String("machines: the reply to ") + method.View()) + " from " + from.View() + " was not taken: ") + (got.ok ? MachineAnswerProblem(got).View() : got.error.View())).View());
+	}
+
+	// --- Calls and blobs -------------------------------------------------------------------------------------------------
+
+	bool MachineLink::Call(Core::StringView machine, Core::StringView method, Core::StringView paramsJson, int64 timeoutMs, Core::String& resultJson, Core::String& problem) {
+		MirrorTarget target;
+		if (!Ready(target, problem)) return false;
+		if (!IsConfigTokenName(machine)) {
+			problem = (Core::String("no machine is named ") + machine);
+			return false;
+		}
+		if (timeoutMs <= 0) timeoutMs = c_DefaultMachineCallMs;
+		if (timeoutMs > c_LongestMachineCallMs) timeoutMs = c_LongestMachineCallMs;
+		JsonWriter body;
+		body.BeginObject();
+		body.Field("method", method);
+		body.RawField("params", paramsJson.IsEmpty() ? Core::StringView("{}") : paramsJson);
+		body.IntField("timeoutMs", timeoutMs);
+		body.EndObject();
+		Core::String path = (Core::String("config/v1/machines/") + EscapeUrlPath(machine).View()) + "/call";
+		Http::FetchResult got = AskMachines(target, "POST", path.View(), body.View(), timeoutMs + c_MachineSlackMs);
+		if (!got.ok) {
+			problem = (Core::String("the config server cannot be reached: ") + got.error.View());
+			return false;
+		}
+		if (got.response.status != 200) {
+			problem = MachineAnswerProblem(got);
+			return false;
+		}
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(got.response.BodyText(), *doc);
+		if (!read.Ok()) {
+			problem = Core::String("the config server's answer to the call does not read");
+			return false;
+		}
+		if (read.root.Member("error").IsValid()) {
+			problem = ((Core::String(machine) + ": ") + read.root.Member("error").Member("message").AsView());
+			return false;
+		}
+		resultJson = NodeJson(read.root.Member("result"));
+		return true;
+	}
+
+	bool MachineLink::Serve(Core::StringView method, Core::StringView plugin, MachineHandler handler, Core::String& problem) {
+		if (!IsMachineMethod(method)) {
+			problem = Core::String("a machine method's name is 1 to 200 letters, digits and . _ - /");
+			return false;
+		}
+		Threading::LockGuard guard(m_Lock);
+		for (ServedMachineMethod* entry : m_Served)
+			if (entry->m_Method.View() == method) {
+				problem = ((Core::String("the machine method ") + method) + " is served already") + (entry->m_Plugin.IsEmpty() ? Core::String(" by IED") : Core::String(" by the plugin ") + entry->m_Plugin.View());
+				return false;
+			}
+		ServedMachineMethod* entry = new ServedMachineMethod();
+		entry->m_Method = Core::String(method);
+		entry->m_Plugin = Core::String(plugin);
+		entry->m_Handler = handler;
+		m_Served.Push(entry);
+		return true;
+	}
+
+	void MachineLink::DropPlugin(Core::StringView plugin) {
+		bool card = false;
+		{
+			Threading::LockGuard guard(m_Lock);
+			for (int64 i = m_Served.Count() - 1; i >= 0; --i)
+				if (m_Served[i]->m_Plugin.View() == plugin) m_Served.RemoveAt(i);
+			card = m_CardParts.Remove(Core::String(plugin));
+		}
+		if (card) Wake();
+	}
+
+	bool MachineLink::SetCardPart(Core::StringView plugin, Core::StringView json, Core::String& problem) {
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(json, doc);
+		if (!read.Ok()) {
+			problem = Core::String("a card's part is a JSON value");
+			return false;
+		}
+		{
+			Threading::LockGuard guard(m_Lock);
+			if (read.root.Kind() == Serialization::DomKind::Null) m_CardParts.Remove(Core::String(plugin));
+			else m_CardParts.At(Core::String(plugin)) = NodeJson(read.root);
+		}
+		Wake();
+		return true;
+	}
+
+	bool MachineLink::PutFile(Core::StringView path, Core::String& hash, Core::String& problem) {
+		MirrorTarget target;
+		if (!Ready(target, problem)) return false;
+		const int64 size = FS::FileSize(Core::String(path).CStr());
+		if (size < 0) {
+			problem = (Core::String("no file ") + path);
+			return false;
+		}
+		if (size > c_MostBlobBytes) {
+			problem = (Core::String(path) + " is larger than a blob may be (16 MiB)");
+			return false;
+		}
+		FS::File opened = FS::File(Core::String(path).CStr(), "rb");
+		Core::String bytes = opened.ReadText();
+		hash = BytesHash(bytes.View());
+		Http::FetchResult got = AskMachines(target, "PUT", (Core::String("config/v1/blobs/") + hash.View()).View(), bytes.View(), 300000);
+		if (!got.ok) {
+			problem = (Core::String("the config server cannot be reached: ") + got.error.View());
+			return false;
+		}
+		if (got.response.status != 200) {
+			problem = MachineAnswerProblem(got);
+			return false;
+		}
+		return true;
+	}
+
+	bool MachineLink::GetFile(Core::StringView hash, Core::StringView path, Core::String& problem) {
+		MirrorTarget target;
+		if (!Ready(target, problem)) return false;
+		if (!IsBlobHash(hash)) {
+			problem = (Core::String("not a SHA-256: ") + hash);
+			return false;
+		}
+		Http::FetchResult got = AskMachines(target, "GET", (Core::String("config/v1/blobs/") + hash).View(), Core::StringView(""), 300000);
+		if (!got.ok) {
+			problem = (Core::String("the config server cannot be reached: ") + got.error.View());
+			return false;
+		}
+		if (got.response.status != 200) {
+			problem = MachineAnswerProblem(got);
+			return false;
+		}
+		Core::StringView bytes = got.response.BodyText();
+		if (BytesHash(bytes).View() != hash) {
+			problem = (Core::String("the blob ") + hash) + " came with other bytes";
+			return false;
+		}
+		FS::Path file = FS::Path(path);
+		FS::MakeDirectories(file.Parent().CStr());
+		if (!FS::WriteFileAtomically(file.CStr(), (const void*)bytes.Data(), bytes.ByteLength())) {
+			problem = (Core::String("cannot write ") + path);
+			return false;
+		}
+		return true;
+	}
+
+	bool MachineLink::Missing(Core::StringView hashesJson, Core::String& missingJson, Core::String& problem) {
+		MirrorTarget target;
+		if (!Ready(target, problem)) return false;
+		Http::FetchResult got = AskMachines(target, "POST", Core::StringView("config/v1/blobs/missing"), hashesJson, 60000);
+		if (!got.ok) {
+			problem = (Core::String("the config server cannot be reached: ") + got.error.View());
+			return false;
+		}
+		if (got.response.status != 200) {
+			problem = MachineAnswerProblem(got);
+			return false;
+		}
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(got.response.BodyText(), doc);
+		if (!read.Ok() || read.root.Member("missing").Kind() != Serialization::DomKind::Array) {
+			problem = Core::String("the config server's answer does not read");
+			return false;
+		}
+		missingJson = NodeJson(read.root.Member("missing"));
+		return true;
+	}
+}

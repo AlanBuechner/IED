@@ -1,0 +1,390 @@
+include "MachineFiles.ch"
+
+namespace Machines
+{
+	// --- Which files -----------------------------------------------------------------------------------------------------
+
+	static Core::Array<Core::String> SplitNul(Core::StringView text) {
+		Core::Array<Core::String> parts;
+		int64 start = 0;
+		for (int64 i = 0; i <= text.ByteLength(); ++i) {
+			if (i < text.ByteLength() && text.ByteAt(i) != 0) continue;
+			if (i > start) parts.Push(Core::String(text.Substring(start, i - start)));
+			start = i + 1;
+		}
+		return parts;
+	}
+
+	static Process::Output RunGit(Core::StringView root, Core::Array<Core::String> words) {
+		Process::StartInfo info;
+		info.program = Core::String("git");
+		info.arguments = words;
+		info.workingDirectory = Core::String(root);
+		info.errors = Process::Redirect::Pipe;
+		return Process::Run(info, 300000);
+	}
+
+	// The local state folder (.ied/local) is this machine's: never sent.
+	static bool IsLocalState(Core::StringView path) { return path == ".ied/local" || path.StartsWith(Core::StringView(".ied/local/")); }
+
+	static void AddFile(Core::StringView root, Core::StringView path, bool exec, Core::HashMap<Core::String, SentFile*>& byPath) {
+		if (path.IsEmpty() || IsLocalState(path) || !IsCopyPath(path) || byPath.Find(Core::String(path))) return;
+		FS::Path full = FS::Path(root) / path;
+		FS::FileInfo info;
+		if (!FS::GetInfo(full.CStr(), info, false) || info.kind != FS::EntryKind::File) return;
+		SentFile* file = new SentFile();
+		file->m_Path = Core::String(path);
+		file->m_Size = info.size;
+		file->m_ModifiedNs = info.modifiedNs;
+		file->m_Exec = exec;
+		byPath.At(file->m_Path) = file;
+	}
+
+	static bool ListGitFiles(Core::StringView root, Core::HashMap<Core::String, SentFile*>& byPath, Core::String& problem) {
+		Process::Output tracked = RunGit(root, Core::Array<Core::String>({ Core::String("ls-files"), Core::String("-s"), Core::String("-z"), Core::String("--recurse-submodules") }));
+		if (tracked.exitCode != 0) {
+			problem = (Core::String("git ls-files failed: ") + (tracked.errors.IsEmpty() ? tracked.error.View() : tracked.errors.View().Trimmed()));
+			return false;
+		}
+		// "<mode> <object> <stage>\t<path>": the mode says an executable (100755); a submodule (160000) is its files' own.
+		for (const Core::String& entry : SplitNul(tracked.output.View())) {
+			const int64 tab = entry.View().IndexOf('\t', 0);
+			if (tab < 0) continue;
+			Core::StringView mode = entry.View().Substring(0, 6);
+			AddFile(root, entry.View().Substring(tab + 1, entry.ByteLength() - tab - 1), mode == "100755", byPath);
+		}
+		Process::Output untracked = RunGit(root, Core::Array<Core::String>({ Core::String("ls-files"), Core::String("-o"), Core::String("--exclude-standard"), Core::String("-z") }));
+		if (untracked.exitCode != 0) {
+			problem = (Core::String("git ls-files failed: ") + untracked.errors.View().Trimmed());
+			return false;
+		}
+		for (const Core::String& path : SplitNul(untracked.output.View())) AddFile(root, path.View(), false, byPath);
+		return true;
+	}
+
+	static bool Excluded(Core::StringView path, const Core::Array<Core::String>& excludes) {
+		if (IsLocalState(path)) return true;
+		for (const Core::String& pattern : excludes)
+			if (IED::GlobMatch(pattern.View(), path)) return true;
+		return false;
+	}
+
+	static void WalkFiles(Core::StringView root, Core::StringView under, const Core::Array<Core::String>& excludes, Core::HashMap<Core::String, SentFile*>& byPath) {
+		FS::Path folder = under.IsEmpty() ? FS::Path(root) : FS::Path(root) / under;
+		FS::Directory listing = FS::Directory(folder.CStr());
+		for (const FS::DirectoryEntry& entry : listing) {
+			Core::String path = under.IsEmpty() ? entry.name : (Core::String(under) + "/") + entry.name.View();
+			if (Excluded(path.View(), excludes)) continue;
+			if (entry.kind == FS::EntryKind::Directory) WalkFiles(root, path.View(), excludes, byPath);
+			else if (entry.kind == FS::EntryKind::File) AddFile(root, path.View(), false, byPath);
+		}
+	}
+
+	bool ListProjectFiles(Core::StringView root, Core::Array<SentFile*>& files, Core::String& problem) {
+		Core::HashMap<Core::String, SentFile*> byPath;
+		if (FS::IsDirectory((FS::Path(root) / ".git").CStr()) || FS::FileExists((FS::Path(root) / ".git").CStr())) {
+			if (!ListGitFiles(root, byPath, problem)) return false;
+		}
+		else WalkFiles(root, Core::StringView(""), IED::DefaultExcludes(), byPath);
+		Core::Array<Core::String> paths;
+		for (const Core::KeyValue<Core::String, SentFile*>& entry : byPath) paths.Push(entry.key);
+		paths.SortBy([](const Core::String& a, const Core::String& b) -> bool { return a.View() < b.View(); });
+		files.Clear();
+		for (const Core::String& path : paths) files.Push(*byPath.Find(path));
+		return true;
+	}
+
+	bool IsCopyPath(Core::StringView path) {
+		if (path.IsEmpty() || path.ByteLength() > 4096 || path.StartsWith(Core::StringView("/")) || path.IndexOf('\\', 0) >= 0 || path.IndexOf(':', 0) >= 0) return false;
+		int64 start = 0;
+		for (int64 i = 0; i <= path.ByteLength(); ++i) {
+			if (i < path.ByteLength() && path.ByteAt(i) != '/') {
+				if (path.ByteAt(i) < 32) return false;
+				continue;
+			}
+			Core::StringView part = path.Substring(start, i - start);
+			if (part.IsEmpty() || part == "." || part == "..") return false;
+			start = i + 1;
+		}
+		return true;
+	}
+
+	// --- Hashes ----------------------------------------------------------------------------------------------------------
+
+	Core::String FileHash(Core::StringView path) {
+		FS::File opened = FS::File(Core::String(path).CStr(), "rb");
+		if (!opened.IsOpen()) return Core::String();
+		Crypto::Sha256Builder digest;
+		Core::Array<uint8> buffer;
+		buffer.Resize(1048576);
+		for (;;) {
+			const int64 got = opened.Read((void*)&buffer[0], buffer.Count());
+			if (got < 0) return Core::String();
+			if (got == 0) break;
+			digest.Add((const void*)&buffer[0], got);
+		}
+		return digest.Finish().ToHex();
+	}
+
+	bool HashFiles(Core::StringView root, Core::Array<SentFile*>& files, Core::StringView cacheFile, Core::String& problem) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode cached;
+		if (FS::FileExists(Core::String(cacheFile).CStr())) {
+			FS::File opened = FS::File(Core::String(cacheFile).CStr(), "rb");
+			Serialization::ReadResult read = Serialization::ReadJson(opened.ReadText().View(), *doc);
+			if (read.Ok() && read.root.Member("version").AsInt() == 1) cached = read.root.Member("files");
+		}
+		Core::Array<SentFile*> kept;
+		for (SentFile* file : files) {
+			Serialization::DomNode known = cached.IsValid() ? cached.Member(file->m_Path.CStr()) : Serialization::DomNode();
+			if (known.Count() == 3 && known.At(0).AsInt() == file->m_Size && known.At(1).AsInt() == file->m_ModifiedNs) file->m_Hash = Core::String(known.At(2).AsView());
+			else file->m_Hash = FileHash((FS::Path(root) / file->m_Path.View()).View());
+			if (!file->m_Hash.IsEmpty()) kept.Push(file);
+		}
+		files = kept;
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.IntField("version", 1);
+		json.Key(Core::StringView("files"));
+		json.BeginObject();
+		for (SentFile* file : files) {
+			json.Key(file->m_Path.View());
+			json.BeginArray();
+			json.Int(file->m_Size);
+			json.Int(file->m_ModifiedNs);
+			json.String(file->m_Hash.View());
+			json.EndArray();
+		}
+		json.EndObject();
+		json.EndObject();
+		FS::Path cache = FS::Path(cacheFile);
+		FS::MakeDirectories(cache.Parent().CStr());
+		if (!FS::WriteFileAtomically(cache.CStr(), (const void*)json.View().Data(), json.View().ByteLength())) {
+			problem = (Core::String("cannot write ") + cacheFile);
+			return false;
+		}
+		return true;
+	}
+
+	// --- Manifests -------------------------------------------------------------------------------------------------------
+
+	Core::String ManifestJson(const Core::Array<SentFile*>& files) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("files"));
+		json.BeginArray();
+		for (SentFile* file : files) {
+			json.BeginObject();
+			json.Field("path", file->m_Path.View());
+			json.IntField("size", file->m_Size);
+			json.Field("hash", file->m_Hash.View());
+			if (file->m_Exec) json.BoolField("exec", true);
+			json.EndObject();
+		}
+		json.EndArray();
+		json.EndObject();
+		return json.ToString();
+	}
+
+	static bool IsHash(Core::StringView hash) {
+		if (hash.ByteLength() != 64) return false;
+		for (int64 i = 0; i < 64; ++i) {
+			const int32 c = hash.ByteAt(i);
+			if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+		}
+		return true;
+	}
+
+	bool ReadManifest(Core::StringView json, Core::Array<SentFile*>& files, Core::String& problem) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(json, *doc);
+		if (!read.Ok() || read.root.Member("files").Kind() != Serialization::DomKind::Array) {
+			problem = Core::String("the manifest does not read");
+			return false;
+		}
+		Serialization::DomNode list = read.root.Member("files");
+		for (int64 i = 0; i < list.Count(); ++i) {
+			Serialization::DomNode entry = list.At(i);
+			SentFile* file = new SentFile();
+			file->m_Path = Core::String(entry.Member("path").AsView());
+			file->m_Size = entry.Member("size").AsInt();
+			file->m_Hash = Core::String(entry.Member("hash").AsView());
+			file->m_Exec = entry.Member("exec").AsBool();
+			if (!IsCopyPath(file->m_Path.View()) || !IsHash(file->m_Hash.View()) || file->m_Size < 0) {
+				problem = (Core::String("the manifest names a file it may not: ") + file->m_Path.View());
+				return false;
+			}
+			files.Push(file);
+		}
+		return true;
+	}
+
+	// --- Packs -----------------------------------------------------------------------------------------------------------
+
+	// The pack being filled: its segments and bytes, written out when full.
+	class PackWriter
+	{
+		public Core::Array<PackSegment> m_Segments;
+		public Core::StringBuilder m_Bytes;
+	}
+
+	static bool FlushPack(PackWriter& pack, Core::StringView folder, Core::Array<Core::String>& packs, Core::String& problem) {
+		if (pack.m_Segments.IsEmpty()) return true;
+		IED::JsonWriter header;
+		header.BeginObject();
+		header.Key(Core::StringView("segments"));
+		header.BeginArray();
+		for (const PackSegment& segment : pack.m_Segments) {
+			header.BeginObject();
+			header.Field("hash", segment.m_Hash.View());
+			header.IntField("offset", segment.m_Offset);
+			header.IntField("length", segment.m_Length);
+			header.IntField("size", segment.m_Size);
+			header.EndObject();
+		}
+		header.EndArray();
+		header.EndObject();
+		Core::StringBuilder text;
+		text.Append(c_PackMagic);
+		text.AppendByte('\n');
+		text.Append(header.View());
+		text.AppendByte('\n');
+		text.Append(pack.m_Bytes.View());
+		Core::StringBuilder name;
+		name.Append("pack-");
+		name.AppendInt(packs.Count());
+		FS::Path file = FS::Path(folder) / name.View();
+		if (!FS::WriteFileAtomically(file.CStr(), (const void*)text.View().Data(), text.View().ByteLength())) {
+			problem = (Core::String("cannot write ") + file.View());
+			return false;
+		}
+		packs.Push(Core::String(file.View()));
+		pack.m_Segments.Clear();
+		pack.m_Bytes.Clear();
+		return true;
+	}
+
+	bool WritePacks(Core::StringView root, const Core::Array<SentFile*>& files, const Core::HashMap<Core::String, bool>& wanted, Core::StringView folder, Core::Array<Core::String>& packs, int64& bytes, Core::String& problem) {
+		FS::MakeDirectories(Core::String(folder).CStr());
+		Core::HashMap<Core::String, bool> packed;
+		PackWriter pack;
+		Core::Array<uint8> buffer;
+		buffer.Resize(c_PackBytes);
+		bytes = 0;
+		for (SentFile* file : files) {
+			if (!wanted.Find(file->m_Hash) || packed.Find(file->m_Hash)) continue;
+			packed.At(file->m_Hash) = true;
+			FS::File opened = FS::File((FS::Path(root) / file->m_Path.View()).CStr(), "rb");
+			if (!opened.IsOpen()) {
+				problem = (Core::String("cannot read ") + file->m_Path.View());
+				return false;
+			}
+			int64 offset = 0;
+			// An empty file is one segment of nothing.
+			do {
+				int64 room = c_PackBytes - pack.m_Bytes.View().ByteLength();
+				if (room <= 0) {
+					if (!FlushPack(pack, folder, packs, problem)) return false;
+					room = c_PackBytes;
+				}
+				const int64 got = file->m_Size - offset < room ? file->m_Size - offset : room;
+				const int64 read = got > 0 ? opened.ReadAll((void*)&buffer[0], got) : 0;
+				if (read != got) {
+					problem = (Core::String(file->m_Path) + " changed while it was sent: send again");
+					return false;
+				}
+				PackSegment segment;
+				segment.m_Hash = file->m_Hash;
+				segment.m_Offset = offset;
+				segment.m_Length = got;
+				segment.m_Size = file->m_Size;
+				pack.m_Segments.Push(segment);
+				pack.m_Bytes.AppendBytes((const char*)&buffer[0], got);
+				offset += got;
+				bytes += got;
+			} while (offset < file->m_Size);
+		}
+		return FlushPack(pack, folder, packs, problem);
+	}
+
+	bool ReadPack(Core::StringView packPath, Core::StringView objects, Core::String& problem) {
+		FS::File opened = FS::File(Core::String(packPath).CStr(), "rb");
+		if (!opened.IsOpen()) {
+			problem = (Core::String("cannot read the pack ") + packPath);
+			return false;
+		}
+		Core::String text = opened.ReadText();
+		Core::StringView all = text.View();
+		const int64 first = all.IndexOf('\n', 0);
+		const int64 second = first < 0 ? -1 : all.IndexOf('\n', first + 1);
+		if (first < 0 || second < 0 || all.Substring(0, first) != c_PackMagic) {
+			problem = Core::String("a pack that is not one");
+			return false;
+		}
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(all.Substring(first + 1, second - first - 1), *doc);
+		if (!read.Ok()) {
+			problem = Core::String("a pack whose header does not read");
+			return false;
+		}
+		Serialization::DomNode segments = read.root.Member("segments");
+		int64 at = second + 1;
+		FS::MakeDirectories(Core::String(objects).CStr());
+		for (int64 i = 0; i < segments.Count(); ++i) {
+			Serialization::DomNode segment = segments.At(i);
+			Core::StringView hash = segment.Member("hash").AsView();
+			const int64 offset = segment.Member("offset").AsInt();
+			const int64 length = segment.Member("length").AsInt();
+			const int64 size = segment.Member("size").AsInt();
+			if (!IsHash(hash) || length < 0 || at + length > all.ByteLength()) {
+				problem = Core::String("a pack whose segments are not its bytes");
+				return false;
+			}
+			FS::Path whole = FS::Path(objects) / hash;
+			if (!FS::FileExists(whole.CStr())) {
+				FS::Path part = FS::Path(objects) / (Core::String(hash) + ".part").View();
+				const int64 have = offset == 0 ? 0 : FS::FileSize(part.CStr());
+				if (have != offset) {
+					problem = (Core::String("a pack's piece of ") + hash) + " came out of order";
+					return false;
+				}
+				FS::File out = FS::File(part.CStr(), offset == 0 ? "wb" : "ab");
+				const bool wrote = out.IsOpen() && (length == 0 || out.Write((const void*)all.Substring(at, length).Data(), length) == length);
+				if (!wrote) {
+					problem = (Core::String("cannot write ") + part.View());
+					return false;
+				}
+				out.Close();
+				if (offset + length == size) {
+					if (FileHash(part.View()).View() != hash) {
+						FS::RemoveFile(part.CStr());
+						problem = (Core::String("the file ") + hash) + " came with other bytes";
+						return false;
+					}
+					FS::Rename(part.CStr(), whole.CStr());
+				}
+			}
+			at += length;
+		}
+		return true;
+	}
+
+	Core::String SizeText(int64 bytes) {
+		Core::StringBuilder text;
+		if (bytes >= 1048576) {
+			text.AppendInt(bytes / 1048576);
+			text.AppendByte('.');
+			text.AppendInt((bytes % 1048576) * 10 / 1048576);
+			text.Append(" MB");
+		}
+		else if (bytes >= 1024) {
+			text.AppendInt(bytes / 1024);
+			text.Append(" KB");
+		}
+		else {
+			text.AppendInt(bytes);
+			text.Append(" bytes");
+		}
+		return text.ToString();
+	}
+}

@@ -1,0 +1,9 @@
+include "types.ch"
+
+int32 FromA();
+
+int32 main() {
+	Shared::Value value;
+	value.m_X = FromA();
+	return value.m_X == 15 ? 0 : 1;
+}

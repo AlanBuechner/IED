@@ -144,6 +144,8 @@ namespace Ied
 		instance->m_Topics.Clear();
 		for (PluginWatch* watch : instance->m_Watches) watch->m_Stopped = true;
 		instance->m_Watches.Clear();
+		// The methods it served the other machines, and its part of this machine's card (docs/37).
+		if (m_Server->m_MachineLink) m_Server->m_MachineLink->DropPlugin(instance->m_PluginId.View());
 	}
 
 	void CodeRuntime::QueueWatched(CodeInstance* instance, PluginWatch* watch, func<void(const Core::Array<Core::String>&)> handler, const Core::Array<Core::String>& paths) {

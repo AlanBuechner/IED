@@ -8,7 +8,7 @@ namespace C4LSP::Server { class CompilationSession; }
 namespace C4LSP::Features
 {
 	/// Semantic-token kinds emitted by the C4 LSP. The set and ordering mirror the standard
-	/// "c++-like" token taxonomy used by Visual Studio / clangd so that a client's C++ colouring
+	/// "c++-like" token taxonomy used by Visual Studio / clangd so that a client's C++ coloring
 	/// (e.g. VS Code's built-in C++ TextMate grammar or its semantic-token theme) applies to C4
 	/// sources unchanged, plus extension kinds (`controlFlow`, `preprocessor`) appended at the END of the list: LSP
 	/// token kinds are positional, so appending keeps every pre-existing index stable for any client

@@ -1,0 +1,61 @@
+// Machines (docs/37): the owner's computers working together through the config server they follow. A project's files
+// sent to another machine and commands run there - in a copy of this workspace, or in a project that machine exposes -
+// for the AI (machine_list, machine_run) and the owner. Its code (code/) is compiled into the server and runs in the
+// master (the methods other machines call: ied.machines/*) and in each workspace server (the AI's tools).
+{
+	"manifestVersion": 1,
+	"id": "ied.machines",
+	"name": "Machines",
+	"version": "0.1.0",
+	"description": "Work across your computers: send a project to another machine and run commands there, see every machine of the config server.",
+	"publisher": "IED",
+	"ied": { "api": "^1" },
+	"runtime": { "kind": "builtin", "entry": "Machines::Activate", "servers": ["master", "workspace"] },
+	"permissions": ["process.spawn", "fs.read", "fs.write", "ai.tools", "machines", "server.relaunch"],
+	"contributes": {
+		"skills": ["skills"],
+		"settings": { "schema": "settings.schema.json", "page": "Environment" },
+		"bindings": {
+			"consumes": [
+				{ "name": "ied.developer.install", "version": "1.0.0", "optional": true }
+			]
+		},
+		"toolCalls": [
+			{
+				"name": "machine_list",
+				"description": "The owner's machines - every IED that follows the same config server and joined (docs/37): each one's name, whether it is online, its system and processor, cores and memory, its IED build, the projects it exposes and whether Claude runs there; this machine marked. Start here before machine_run.",
+				"class": "read",
+				"group": "machines",
+				"inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+				"function": "Machines::ListTool",
+				"ownThread": true,
+				"timeoutSeconds": 60,
+				"resultBudgetTokens": 2000
+			},
+			{
+				"name": "machine_run",
+				"description": "Run a shell command on another of the owner's machines (machine_list names them) and wait for it: another operating system, slower or faster hardware, a long build off this machine. Without project, this workspace's files are sent first - git's tracked and untracked-but-not-ignored files (only what changed since the last send moves) - into a copy on that machine, and the command runs there; with project, it runs in that machine's own checkout of a project it exposes, as it is there. cmd on Windows, sh elsewhere; cwd is relative to the copy or project. Answers the exit code, the time, what was sent and the output's end. Example: machine_run({\"machine\": \"laptop\", \"command\": \"nuke build && nuke test\"}).",
+				"class": "exec",
+				"group": "machines",
+				"inputSchema": {
+					"type": "object",
+					"properties": {
+						"machine": { "type": "string", "description": "The machine's name, as machine_list gives it." },
+						"command": { "type": "string" },
+						"project": { "type": "string", "description": "A project the machine exposes (machine_list), run as it is there; absent: a copy of this workspace, sent first." },
+						"cwd": { "type": "string", "description": "A folder relative to the copy or the project." },
+						"env": { "type": "object", "additionalProperties": { "type": "string" } },
+						"timeout_s": { "type": "integer", "minimum": 1, "maximum": 1750, "description": "Default 1200; the files' send counts too." }
+					},
+					"required": ["machine", "command"],
+					"additionalProperties": false
+				},
+				"function": "Machines::RunTool",
+				"plan": "Machines::RunPlan",
+				"ownThread": true,
+				"timeoutSeconds": 1800,
+				"resultBudgetTokens": 4000
+			}
+		]
+	}
+}

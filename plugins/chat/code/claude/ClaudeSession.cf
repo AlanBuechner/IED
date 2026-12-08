@@ -9,9 +9,8 @@ namespace Ai
 		return call->m_Root.Member("request").Member("message").Member("params").Member("_meta").Member("claudecode/toolUseId").AsView();
 	}
 
-	bool ClaudeSession::Start(const Core::Array<Core::String>& command, Core::StringView folder, Core::StringView systemFile, Core::String& error) {
-		Core::Array<Core::String> argv = command;
-		for (const Core::String& argument : ClaudeBaseArguments()) argv.Push(argument);
+	bool ClaudeSession::Start(const ClaudeHost& host, Core::StringView folder, Core::StringView systemFile, Core::String& error) {
+		Core::Array<Core::String> argv;
 		const char*[8] fixed = { "--permission-prompt-tool", "stdio", "--allowedTools", "mcp__ied", "--system-prompt-snapshot", "off", "--system-prompt-file", "--model" };
 		for (int64 i = 0; i < 7; ++i) argv.Push(Core::String(fixed[i]));
 		argv.Push(Core::String(systemFile));
@@ -27,7 +26,7 @@ namespace Ai
 		}
 		ClaudeProcess* process = new ClaudeProcess();
 		m_Process = process;
-		if (!process->Start(argv, folder, ClaudeEnvironment(), error)) {
+		if (!process->Launch(host, argv, folder, error)) {
 			m_Process = null;
 			return false;
 		}

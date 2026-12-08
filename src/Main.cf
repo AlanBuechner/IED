@@ -308,6 +308,8 @@ int32 main(int32 argc, char8** argv) {
 	}
 	// Following a config server never holds the start up: it runs on a thread of its own (docs/35 "The client").
 	if (server->m_SharedMirror) server->m_SharedMirror->Start();
+	// Nor does joining the owner's machines (docs/37).
+	if (server->m_MachineLink) server->m_MachineLink->Start();
 	AnnounceStart(server);
 	server->m_LogFile.Write((Core::String("listening: ") + ListeningUrl(config, server->m_Port).View()).View());
 	RefreshGeneratedSolutions(server);

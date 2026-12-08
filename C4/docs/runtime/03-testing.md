@@ -144,6 +144,6 @@ See [tools/02-nuke.md](../tools/02-nuke.md#3-tests).
 
 ## 6. Testing culture
 
-The project's rule (AGENTS.md, LongTermPlan item 2): every behaviour gets tests, including edge cases,
+The project's rule (AGENTS.md, LongTermPlan item 2): every behavior gets tests, including edge cases,
 error paths and feature interactions, with no duplicate tests; a failing test is fixed, never deleted
 or weakened. See [tools/05-test-suites.md](../tools/05-test-suites.md) for the compiler's own suites.

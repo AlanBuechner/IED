@@ -22,6 +22,7 @@ namespace Ied
 	private:
 		private void Route(ConfigServer* config, Core::StringView rest, ConfigRole role, Core::StringView who, bool cookie, const Http::Request& request, Http::Response& response);
 		private void Package(ConfigServer* config, Core::StringView rest, ConfigRole role, Core::StringView who, const Http::Request& request, Http::Response& response);
+		private void Machines(ConfigMachines* machines, Core::StringView rest, Core::StringView who, const Http::Request& request, Http::Response& response);
 		private void Tokens(ConfigServer* config, Core::StringView name, ConfigRole role, Core::StringView who, bool cookie, const Http::Request& request, Http::Response& response);
 		private void Session(ConfigServer* config, ConfigRole role, Core::StringView who, bool cookie, const Http::Request& request, Http::Response& response);
 		private void Page(ConfigServer* config, Core::StringView file, const Http::Request& request, Http::Response& response);
@@ -46,4 +47,6 @@ namespace Ied
 	Core::String WebTokenName(Core::StringView device, Core::StringView suffix);
 	// A /config/ page file's name: lowercase letters, digits, '-' and '.', ending .html, .js, .css or .svg.
 	bool IsConfigPageFile(Core::StringView file);
+	// Whether a path after /config/v1/ is the machines' (docs/37): machines, machine or blobs, alone or with more after '/'.
+	bool IsMachinesPath(Core::StringView rest);
 }

@@ -81,7 +81,7 @@ unreachable, never in the middle of it:
 **Implemented** - conservative, non-moving mark-sweep (D-47) over every thread that runs C4 code (D-48): a heap
 past 16 MiB live is marked mostly concurrently (D-79), a smaller one stop-the-world. Windows x64.
 
-| Aspect | Behaviour |
+| Aspect | Behavior |
 |---|---|
 | Heap | 64 MiB arenas from the OS (huge objects get a run of contiguous arenas). A two-level map from address to arena gives the span of any 8 KiB page in O(1). A mapping's first page holds no object: a word that only looks like an address - a value with its low bits clear, such as the 64 MiB boundary a mapping starts at, which C and OS code leave in memory read whole - reaches none (BUG-504: libc's start frame held one; IsolatedTest `MemoryGC/MappingStart`). |
 | Objects | No headers. Objects up to 32 KiB live in slots of 72 size classes (16-byte steps to 256, then 8 steps per doubling; at most 1/8 of a slot wasted); larger ones, and alignments above 64, get pages of their own. A span's bitmaps record which slots hold objects and which are marked. Alignment: any power of two up to 8192. |

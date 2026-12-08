@@ -1,0 +1,242 @@
+include "api/Machines.ch"
+include "ClaudeRelay.ch"
+include "ClaudeCli.ch"
+
+namespace Ai
+{
+	static int64 RelayClockMs() { return Platform::UnixTimeNs() / 1000000; }
+
+	// The flags a session (ClaudeSession::Start) or a usage check sends, and whether each takes a value.
+	static bool KnownRelayFlag(Core::StringView flag, bool& takesValue) {
+		const char*[7] valued = { "--permission-prompt-tool", "--allowedTools", "--system-prompt-snapshot", "--system-prompt-file", "--model", "--effort", "--resume" };
+		for (int64 i = 0; i < 7; ++i)
+			if (flag == valued[i]) {
+				takesValue = true;
+				return true;
+			}
+		takesValue = false;
+		return flag == "--no-session-persistence";
+	}
+
+	bool RelayArguments(const Core::Array<Core::String>& arguments, Core::String& problem) {
+		for (int64 i = 0; i < arguments.Count(); ++i) {
+			bool takesValue = false;
+			if (!KnownRelayFlag(arguments[i].View(), takesValue)) {
+				problem = (Core::String("the relay does not run Claude Code with ") + arguments[i].View());
+				return false;
+			}
+			if (takesValue && i + 1 >= arguments.Count()) {
+				problem = (Core::String("the relay's ") + arguments[i].View()) + " has no value";
+				return false;
+			}
+			if (takesValue) i += 1;
+		}
+		return true;
+	}
+
+	// A machine's name as a folder's: letters, digits, '.', '-' and '_' kept, anything else '_'.
+	static Core::String FolderName(Core::StringView name) {
+		Core::StringBuilder out;
+		for (int64 i = 0; i < name.ByteLength(); ++i) {
+			const int32 c = name.ByteAt(i);
+			const bool kept = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+			out.AppendByte(kept ? c : '_');
+		}
+		return out.IsEmpty() ? Core::String("machine") : out.ToString();
+	}
+
+	void ClaudeRelay::Init(IED::PluginContext* context, ClaudeAccount* account) {
+		this.m_Context = context;
+		this.m_Account = account;
+	}
+
+	void ClaudeRelay::Serve() {
+		ClaudeRelay* self = this;
+		Core::String problem;
+		bool served = IED::Machines::Serve(Core::StringView("ied.chat/claude.start"), [self](Core::StringView from, const Serialization::DomNode& params) -> IED::Result { return self->Start(from, params); }, problem)
+			&& IED::Machines::Serve(Core::StringView("ied.chat/claude.write"), [self](Core::StringView from, const Serialization::DomNode& params) -> IED::Result { return self->Write(from, params); }, problem)
+			&& IED::Machines::Serve(Core::StringView("ied.chat/claude.read"), [self](Core::StringView from, const Serialization::DomNode& params) -> IED::Result { return self->Read(from, params); }, problem)
+			&& IED::Machines::Serve(Core::StringView("ied.chat/claude.stop"), [self](Core::StringView from, const Serialization::DomNode& params) -> IED::Result { return self->Stop(from, params); }, problem)
+			&& IED::Machines::Serve(Core::StringView("ied.chat/claude.account"), [self](Core::StringView from, const Serialization::DomNode& params) -> IED::Result { return self->Account(params); }, problem);
+		if (!served) m_Context->Log((Core::String("Claude for the other machines is not served: ") + problem.View()).View());
+	}
+
+	ClaudeChannel* ClaudeRelay::Find(Core::StringView from, Core::StringView id) {
+		for (ClaudeChannel* channel : m_Channels)
+			if (channel->m_Id.View() == id && channel->m_From.View() == from) return channel;
+		return nullptr;
+	}
+
+	static IED::Result NoChannel(Core::StringView id) { return IED::Refusal((((Core::String(c_ClaudeNoChannel) + " ") + id) + " here: it ended or was stopped").View()); }
+
+	IED::Result ClaudeRelay::Start(Core::StringView from, const Serialization::DomNode& params) {
+		Core::Array<Core::String> arguments;
+		Serialization::DomNode list = params.Member("arguments");
+		for (int64 i = 0; list.Kind() == Serialization::DomKind::Array && i < list.Count(); ++i) arguments.Push(Core::String(list.At(i).AsView()));
+		Core::String problem;
+		if (!RelayArguments(arguments, problem)) return IED::Refusal(problem.View());
+		Core::Array<Core::String> command = FindClaude(ClaudeCommandSetting(m_Context->Setting(Core::StringView("ai.claude.command"), Core::StringView("")).View()));
+		if (command.IsEmpty()) return IED::Refusal(Core::StringView("Claude Code is not installed on this machine"));
+		FS::Path folder = FS::Path(m_Context->StateFolder().View()) / "relay" / FolderName(from).CStr();
+		FS::MakeDirectories(folder.CStr());
+		bool signedIn = false;
+		Core::String method = ClaudeAuthMethod(command, folder.View(), signedIn);
+		{
+			IED::HostLock guard(*m_Context);
+			m_Account->TookAuth(signedIn, method.View());
+		}
+		if (!signedIn || !IsSubscriptionAuth(method.View())) return IED::Refusal((Core::String("on this machine: ") + NotSubscription(signedIn ? method.View() : Core::StringView("")).View()).View());
+		ClaudeChannel* channel = new ClaudeChannel();
+		channel->m_From = Core::String(from);
+		{
+			Threading::LockGuard guard(m_Lock);
+			m_Counter += 1;
+			Core::StringBuilder id;
+			id.Append("r");
+			id.AppendInt(RelayClockMs());
+			id.Append("-");
+			id.AppendInt(m_Counter);
+			channel->m_Id = id.ToString();
+		}
+		// The system message the asker sent, in a file of the channel's: --system-prompt-file names it here.
+		for (int64 i = 0; i + 1 < arguments.Count(); ++i) {
+			if (arguments[i] != "--system-prompt-file") continue;
+			FS::Path file = folder / (channel->m_Id + "-system.md").CStr();
+			Core::StringView system = params.Member("system").AsView();
+			if (!FS::WriteFileAtomically(file.CStr(), (const void*)system.Data(), system.ByteLength())) return IED::Refusal(Core::StringView("the system message cannot be written here"));
+			channel->m_SystemFile = Core::String(file.View());
+			arguments[i + 1] = channel->m_SystemFile;
+		}
+		Core::Array<Core::String> argv = command;
+		for (const Core::String& argument : ClaudeBaseArguments()) argv.Push(argument);
+		for (const Core::String& argument : arguments) argv.Push(argument);
+		channel->m_Process = new ClaudeProcess();
+		if (!channel->m_Process->Start(argv, folder.View(), ClaudeEnvironment(), problem)) {
+			if (!channel->m_SystemFile.IsEmpty()) FS::RemoveFile(channel->m_SystemFile.CStr());
+			return IED::Refusal(problem.View());
+		}
+		channel->m_ReadMs = RelayClockMs();
+		{
+			Threading::LockGuard guard(m_Lock);
+			m_Channels.Push(channel);
+		}
+		m_Context->Log((((Core::String("Claude Code runs for ") + from) + " (channel ") + channel->m_Id.View() + ")").View());
+		ClaudeRelay* self = this;
+		m_Context->StartThread([self, channel]() { self->Pump(channel); });
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("channel", channel->m_Id.View());
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	void ClaudeRelay::Pump(ClaudeChannel* channel) {
+		ClaudeProcess* process = channel->m_Process;
+		for (;;) {
+			ClaudeLine* line = process->Next(c_RelayPumpMs);
+			Threading::LockGuard guard(m_Lock);
+			if (line) {
+				channel->m_Out.Append(line->m_Text.View());
+				channel->m_Out.Append("\n");
+				m_Arrived.NotifyAll();
+				continue;
+			}
+			if (process->Ended() || channel->m_Stopped) {
+				channel->m_Ended = true;
+				m_Arrived.NotifyAll();
+				return;
+			}
+		}
+	}
+
+	IED::Result ClaudeRelay::Write(Core::StringView from, const Serialization::DomNode& params) {
+		ClaudeProcess* process = nullptr;
+		{
+			Threading::LockGuard guard(m_Lock);
+			ClaudeChannel* channel = Find(from, params.Member("channel").AsView());
+			if (!channel || channel->m_Stopped) return NoChannel(params.Member("channel").AsView());
+			const int64 seq = params.Member("seq").AsInt();
+			if (seq <= channel->m_Written) return IED::Answer(Core::StringView("{}"));
+			channel->m_Written = seq;
+			channel->m_ReadMs = RelayClockMs();
+			process = channel->m_Process;
+		}
+		if (!process->Write(params.Member("text").AsView())) return IED::Refusal(Core::StringView("Claude Code here took no more input: it ended"));
+		return IED::Answer(Core::StringView("{}"));
+	}
+
+	IED::Result ClaudeRelay::Read(Core::StringView from, const Serialization::DomNode& params) {
+		int64 waitMs = params.Member("waitMs").AsInt();
+		waitMs = waitMs < 0 ? 0 : waitMs > c_RelayLongestReadMs ? c_RelayLongestReadMs : waitMs;
+		const int64 after = params.Member("after").AsInt();
+		Threading::LockGuard guard(m_Lock);
+		ClaudeChannel* channel = Find(from, params.Member("channel").AsView());
+		if (!channel) return NoChannel(params.Member("channel").AsView());
+		channel->m_ReadMs = RelayClockMs();
+		// What the asker has read past goes.
+		const int64 total = channel->m_OutBase + channel->m_Out.ByteLength();
+		const int64 taken = (after > total ? total : after) - channel->m_OutBase;
+		if (taken > 0) {
+			channel->m_Out = Core::String(channel->m_Out.View().Substring(taken, channel->m_Out.ByteLength() - taken));
+			channel->m_OutBase += taken;
+		}
+		const int64 deadline = clock_now_ns() + waitMs * 1000000;
+		while (channel->m_Out.IsEmpty() && !channel->m_Ended) {
+			const int64 left = deadline - clock_now_ns();
+			if (left <= 0) break;
+			m_Arrived.WaitFor(m_Lock, left);
+		}
+		const int64 length = Utf8Cut(channel->m_Out.View(), c_ClaudeRelayBytes);
+		const int64 next = channel->m_OutBase + length;
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Field("text", channel->m_Out.View().Substring(0, length));
+		json.IntField("next", next);
+		json.BoolField("ended", channel->m_Ended && length == channel->m_Out.ByteLength());
+		json.EndObject();
+		return IED::Answer(json.View());
+	}
+
+	void ClaudeRelay::Drop(ClaudeChannel* channel) {
+		channel->m_Stopped = true;
+		channel->m_Process->Stop();
+		if (!channel->m_SystemFile.IsEmpty()) FS::RemoveFile(channel->m_SystemFile.CStr());
+		for (int64 i = 0; i < m_Channels.Count(); ++i)
+			if (m_Channels[i] == channel) {
+				m_Channels.RemoveAt(i);
+				break;
+			}
+		m_Arrived.NotifyAll();
+	}
+
+	IED::Result ClaudeRelay::Stop(Core::StringView from, const Serialization::DomNode& params) {
+		Threading::LockGuard guard(m_Lock);
+		ClaudeChannel* channel = Find(from, params.Member("channel").AsView());
+		if (channel) Drop(channel);
+		return IED::Answer(Core::StringView("{}"));
+	}
+
+	IED::Result ClaudeRelay::Account(const Serialization::DomNode& params) {
+		if (params.Member("refresh").AsBool()) m_Account->RefreshHere(params.Member("force").AsBool());
+		IED::HostLock guard(*m_Context);
+		return IED::Answer(m_Account->StateJson().View());
+	}
+
+	void ClaudeRelay::Sweep() {
+		Threading::LockGuard guard(m_Lock);
+		const int64 now = RelayClockMs();
+		Core::Array<ClaudeChannel*> idle;
+		for (ClaudeChannel* channel : m_Channels)
+			if (now - channel->m_ReadMs > c_RelayIdleMs) idle.Push(channel);
+		for (ClaudeChannel* channel : idle) {
+			m_Context->Log((((Core::String("Claude Code for ") + channel->m_From.View()) + " stopped: no read for ") + "two minutes (channel " + channel->m_Id.View() + ")").View());
+			Drop(channel);
+		}
+	}
+
+	void ClaudeRelay::StopAll() {
+		Threading::LockGuard guard(m_Lock);
+		Core::Array<ClaudeChannel*> all = m_Channels;
+		for (ClaudeChannel* channel : all) Drop(channel);
+	}
+}

@@ -11,6 +11,7 @@ include "aitools/Catalog.ch"
 include "run/Probe.ch"
 include "claude/ClaudeAccount.ch"
 include "claude/ClaudeSession.ch"
+include "claude/ClaudeRelay.ch"
 include "run/Resume.ch"
 include "context/ContextMeter.ch"
 
@@ -28,7 +29,6 @@ namespace Ai
 		public Core::String m_Tools;
 		public int64 m_ToolsBytes;   // of the tool definitions as a request lists them
 		public Core::String m_Effort;
-		public Core::Array<Core::String> m_Command;
 	}
 
 	class Chats
@@ -125,6 +125,9 @@ namespace Ai
 		public void TellCreditors(Chat* debtor);
 		// `debtor` is deleted: its creditors are told no reply will come.
 		public void DebtorGone(Chat* debtor);
+		// A chat whose folder was just put among `ws`'s chats - it moved here from another machine (MachineChats.ch) - read,
+		// listed, given its topic and announced (chat.created). Null with `problem`. Inside the host lock.
+		public Chat* Admit(const IED::Workspace& ws, Core::StringView chatId, Core::String& problem);
 
 		// Background tasks (Background.cf, docs/04 "Background tasks"); inside the host lock. A new running task of
 		// `chat`, published.
@@ -244,14 +247,17 @@ namespace Ai
 	// a probe's shape.
 	Core::String ProbeClaude(ClaudeAccount* account, IED::PluginContext* context, const ModelProfile& profile);
 
-	// The master's account keeper's state: stopping once the plugin stops.
+	// The master's account keeper's state: stopping once the plugin stops; the relay whose idle channels it stops.
 	class AccountKeeper
 	{
 		public bool m_Stopping;
+		public ClaudeRelay* m_Relay;
 	}
 
 	// The master's account kept current (docs/04 "Usage"): the CLI asked every ai.claude.usageRefreshMinutes while
-	// Claude is set up, and asked for a sign-in while it is not; on a thread of the plugin's, until `keeper` stops.
+	// Claude is set up, and asked for a sign-in while it is not - once soon after the start, so this machine's card says
+	// whether Claude is signed in here (docs/37) - and the relay's idle channels stopped; on a thread of the plugin's,
+	// until `keeper` stops.
 	void KeepAccount(IED::PluginContext* context, ClaudeAccount* account, AccountKeeper* keeper);
 	// The workspace `wsId` the plugin is loaded for; throws not_found.
 	IED::Workspace OpenWorkspace(Core::StringView wsId);

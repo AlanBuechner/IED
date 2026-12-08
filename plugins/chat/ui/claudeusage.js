@@ -307,7 +307,7 @@ export class ClaudePage {
 	// The page's other settings as the settings window draws them.
 	settingRows() {
 		if (typeof this.settings.row !== "function") return null;
-		return h("div.claude-settings", null, h("div.set-sub", null, "Settings"), this.settings.row("ai.claude.command"), this.settings.row("ai.claude.usageRefreshMinutes"));
+		return h("div.claude-settings", null, h("div.set-sub", null, "Settings"), this.settings.row("ai.claude.command"), this.settings.row("ai.claude.machine"), this.settings.row("ai.claude.usageRefreshMinutes"));
 	}
 
 	async write(key, value) {
@@ -330,7 +330,8 @@ export class ClaudePage {
 		const usage = claude.usage || {};
 		return h("div.set-model.claude-cli", null,
 			h("div.set-model-head", null, h("b", null, "Claude Code"), h("span.chip" + (state[0] ? "." + state[0] : ""), null, state[1]),
-				usage.plan ? h("span.chip", null, usage.plan + " plan") : null, h("span.grow"),
+				usage.plan ? h("span.chip", null, usage.plan + " plan") : null,
+				cli.machine ? h("span.chip", { title: "This machine's chats run Claude Code on " + cli.machine + " through the config server (ai.claude.machine)" }, "on " + cli.machine) : null, h("span.grow"),
 				h("button.btn", { disabled: this.refreshing || claude.refreshing, on: { click: () => this.refresh() } }, icon(this.refreshing || claude.refreshing ? "loading" : "refresh", this.refreshing || claude.refreshing ? "spin" : null), "Refresh")),
 			h("div.set-model-facts", null,
 				cli.path ? h("span.mono", { title: cli.path }, cli.path) : cli.asked === false ? null : h("span", null, "no claude.exe on PATH, in %USERPROFILE%\\.local\\bin, WinGet's links or the Claude desktop app"),

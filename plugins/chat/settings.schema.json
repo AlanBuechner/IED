@@ -242,6 +242,13 @@
 			"x-ied-tiers": ["app"],
 			"description": "The Claude Code CLI's program and leading arguments. Empty: claude.exe on PATH, then the native installer's (%USERPROFILE%\\.local\\bin), WinGet's link, then the newest the Claude desktop app keeps (the app from Anthropic's installer or the Microsoft Store). Sign in to it with your Claude subscription (Settings > AI > Claude > Sign in, or claude auth login in a terminal of your own): IED never handles Claude credentials and never runs Claude on an API key."
 		},
+		"ai.claude.machine": {
+			"type": "string",
+			"default": "auto",
+			"x-ied-tiers": ["app"],
+			"x-ied-shared": false,
+			"description": "Which of your machines runs Claude Code for this machine's chats (docs/37 Chats across machines): auto - another machine only when Claude Code is not installed and signed in to your subscription here (the first online machine whose card says it is); a machine's name - that machine's always; empty - this machine's only. Through another machine, only the model's process runs there: the chat, its tools and its permissions stay here, and its lines go through the config server (machines.enabled on both)."
+		},
 		"ai.claude.usageRefreshMinutes": {
 			"type": "integer",
 			"minimum": 0,

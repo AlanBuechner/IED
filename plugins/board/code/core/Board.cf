@@ -53,6 +53,18 @@ namespace Boards
 		return true;
 	}
 
+	Core::String Board::LayerList() const {
+		Core::StringBuilder known;
+		for (const Layer& each : m_Layers) {
+			if (!known.IsEmpty()) known.Append(Core::StringView(", "));
+			known.Append(each.m_Id.View());
+			known.Append(Core::StringView(" \""));
+			known.Append(each.m_Name.View());
+			known.AppendByte('"');
+		}
+		return known.ToString();
+	}
+
 	Layer* Board::LayerNamed(Core::StringView idOrName) {
 		Layer* layer = FindLayer(idOrName);
 		if (layer) return layer;

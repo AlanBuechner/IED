@@ -1,4 +1,8 @@
 {
+  "Namespaces/Bug519StaticSetJoinedBesideType": {
+    "expect": ["types.ch (4:2) error: redefinition of type 'Value': it is already a function (a.cf:4)"],
+    "reason": "BUG-519: a file-static function stands beside another file's type of its name, but once a function of external linkage joins its set the name is every file's, and the type clashes with it"
+  },
   "Calls/Bug423MethodOnVoidPointer": {
     "expect": ["main.cf (5:9) error: 'void' has no method 'Get': a void* points at no type in particular; cast it to the type whose method 'Get' is"],
     "reason": "BUG-423: a void* has no methods; the call used to find some type's extension method of the name through the hidden prelude's lookup walking into the root, and passed the void* as its this"

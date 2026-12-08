@@ -1,6 +1,7 @@
 include "ChatStore.ch"
 include "Drafts.ch"
 include "Models.ch"
+include "Replies.ch"
 
 namespace Ai
 {
@@ -126,6 +127,13 @@ namespace Ai
 			json.Key(Core::StringView("owes"));
 			WriteReplies(json, chat->m_Owes);
 		}
+		// The replies chats of other machines owe it (docs/37): no debtor here to make them again from.
+		Core::Array<ReplyOwed*> remote = RemoteAwaits(chat);
+		if (!remote.IsEmpty()) {
+			json.Key(Core::StringView("awaitsRemote"));
+			WriteReplies(json, remote);
+		}
+		if (!chat->m_MovedTo.IsEmpty()) json.Field("movedTo", chat->m_MovedTo.View());
 		if (chat->m_State == ChatState::Suspended) json.Field("suspended", chat->m_StateReason.View());
 		json.EndObject();
 		WriteWhole(ChatFolder(state, chat->m_ChatId.View()) / "chat.json", json.View());
@@ -244,7 +252,7 @@ namespace Ai
 		chat->m_ToldMode = Core::String(header.Member("toldMode").AsView());
 		chat->m_Privacy = ReadPrivacy(header.Member("privacy"));
 		chat->m_StartedBy = Core::String(header.Member("startedBy").AsView());
-		chat->m_ClaudeSession =Core::String(header.Member("claude").Member("session").AsView());
+		chat->m_ClaudeSession = Core::String(header.Member("claude").Member("session").AsView());
 		Serialization::DomNode claudeTurns = header.Member("claude").Member("turns");
 		for (int64 i = 0; i < claudeTurns.Count(); ++i) chat->m_ClaudeTurns.Push(Core::String(claudeTurns.At(i).AsView()));
 		if (header.Member("context").Kind() == Serialization::DomKind::Object) {
@@ -323,6 +331,13 @@ namespace Ai
 			owed->Read(owes.At(i));
 			chat->m_Owes.Push(owed);
 		}
+		Serialization::DomNode awaited = header.Member("awaitsRemote");
+		for (int64 i = 0; i < awaited.Count(); ++i) {
+			ReplyOwed* owed = new ReplyOwed();
+			owed->Read(awaited.At(i));
+			chat->m_Awaits.Push(owed);
+		}
+		chat->m_MovedTo = Core::String(header.Member("movedTo").AsView());
 		// A chat that suspended stays so until something wakes it; a turn a restart cut off (running.json) makes it paused.
 		if (header.Member("suspended").IsValid()) {
 			chat->m_State = ChatState::Suspended;

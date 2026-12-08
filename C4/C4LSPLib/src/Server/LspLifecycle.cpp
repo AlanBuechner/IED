@@ -155,7 +155,7 @@ namespace C4LSP::Server
 		capabilities.SetMember("foldingRangeProvider", foldingOptions);
 
 		// Semantic tokens: full-document, with the standard C++-like legend so a client's C++
-		// colouring applies to C4 sources.
+		// coloring applies to C4 sources.
 		Json::Value semanticTokensOptions = Json::Value::MakeObject();
 		semanticTokensOptions.SetMember("legend", Protocol::LspJson::SemanticTokensLegend());
 		semanticTokensOptions.SetMember("full", Json::Value::Bool(true));

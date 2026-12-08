@@ -35,6 +35,8 @@ namespace WebFetch
 	int32 Cp1252High(int32 byte);
 	// Whether the page is a bot check (Cloudflare's "Just a moment...", a CAPTCHA) rather than what was asked for.
 	bool IsBotCheck(const FetchedPage& page);
+	// The error for a PDF the parser could not read (`parserError`); one `cut` off at `maxBytes` is said to be too large instead.
+	Core::String PdfFailure(Core::StringView url, Core::StringView parserError, bool cut, int64 maxBytes);
 	// What the model reads: the page's header, characters [start, start + count) of its text, and how to read on.
 	Core::String WindowText(const FetchedPage& page, int64 start, int64 count);
 

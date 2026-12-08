@@ -155,6 +155,9 @@ part of the language today.
 A file-scope `static` function has internal linkage: two files may each define `static void Probe()`
 and they are distinct functions, and a call in each file reaches its own. The same holds inside a namespace, which
 every file that opens it shares: `namespace N { static int32 Pick(int32 x); }` in two files is two functions (BUG-289).
+It hides nothing in another file either: a type another file declares in the namespace under the same name (`N::Pick`
+in a header) stands beside it, each file finding its own - only a function of external linkage of that name clashes with
+the type (BUG-519).
 
 ```c4
 // a.cf

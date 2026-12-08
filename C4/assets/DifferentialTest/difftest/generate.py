@@ -1,4 +1,4 @@
-"""A random program without undefined behaviour, as one tree that renders to C4 and to C.
+"""A random program without undefined behavior, as one tree that renders to C4 and to C.
 
 Rules that keep C defined (so any difference is a C4 bug): signed +, -, * run on the unsigned type of the same
 width; division goes through helpers that reject zero and MIN / -1; shift amounts are masked to the promoted

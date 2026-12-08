@@ -220,7 +220,7 @@ static void Buckets() {
 | `std::cin`, `getline` | `Platform::InputLines lines; Core::String line; while (lines.Next(line)) { ... }` (no line break in `line`), or `Platform::ReadAllInput(builder)` |
 | `T& r = c ? a : b;` to pick one of two objects | `?:` on objects makes a copy: pick through pointers, `T* r = c ? &a : &b;` |
 | `p->x` on an object, `o.x` through a pointer | `.` on objects and references, `->` through pointers only |
-| a helper, `const` or variable with the same name in two `.cf` files | one program: the second is a redefinition unless both are `static` (private to their file); give a shared name one home (a header) |
+| a helper, `const` or variable with the same name in two `.cf` files | one program: the second is a redefinition unless both are `static` (private to their file) - a `static` function stands beside another file's type of its name too; give a shared name one home (a header) |
 
 ## 3. Bedrock every day
 
@@ -258,7 +258,8 @@ All files of a project compile together as one program (no per-file object and l
   file includes. The error says which: `no type named Widget is visible here: it is declared in widgets.ch, which
   this file does not include`. Two headers that name each other declare the other's type ahead (`struct Widget;`)
   instead. Members (`widget.Size()`) need no include of their own. The names still share the program: two files may
-  not define the same function, type or `const` unless both are `static` (private to their file).
+  not define the same function, type or `const` unless both are `static` (private to their file), or the function is: a
+  file's `static` function hides nothing in another file.
 - A `static` variable in a `.ch` is defined there (the header is a source file); templates and their methods may be
   defined in a `.cf`.
 

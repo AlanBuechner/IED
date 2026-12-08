@@ -1,4 +1,5 @@
 include "api/Plugin.ch"
+include "api/Machines.ch"
 include "ClaudeCli.ch"
 include "ClaudeWire.ch"
 
@@ -175,7 +176,7 @@ namespace Ai
 		const char*[6] billed = { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY" };
 		for (int64 i = 0; i < 6; ++i) environment.Push(Core::String(billed[i]));
 		for (int64 i = 0; i < c_ClaudeSessionVariableCount; ++i) environment.Push(Core::String(c_ClaudeSessionVariables[i]));
-		const char*[8] off ={ "CLAUDE_MDS", "AUTO_MEMORY", "BUNDLED_SKILLS", "BACKGROUND_TASKS", "CRON", "WORKFLOWS", "ADVISOR_TOOL", "FILE_CHECKPOINTING" };
+		const char*[8] off = { "CLAUDE_MDS", "AUTO_MEMORY", "BUNDLED_SKILLS", "BACKGROUND_TASKS", "CRON", "WORKFLOWS", "ADVISOR_TOOL", "FILE_CHECKPOINTING" };
 		for (int64 i = 0; i < 8; ++i) environment.Push((Core::String("CLAUDE_CODE_DISABLE_") + off[i]) + "=1");
 		return environment;
 	}
@@ -253,15 +254,29 @@ namespace Ai
 		return true;
 	}
 
-	bool ClaudeProcess::Running() const { return m_Child != nullptr && !m_Ended; }
+	bool ClaudeProcess::Launch(const ClaudeHost& host, const Core::Array<Core::String>& arguments, Core::StringView folder, Core::String& error) {
+		if (host.Remote()) return StartOn(host.m_Context, host.m_Machine.View(), arguments, error);
+		if (host.m_Command.IsEmpty()) return Start(host.m_Command, folder, ClaudeEnvironment(), error);
+		Core::Array<Core::String> argv = host.m_Command;
+		for (const Core::String& argument : ClaudeBaseArguments()) argv.Push(argument);
+		for (const Core::String& argument : arguments) argv.Push(argument);
+		return Start(argv, folder, ClaudeEnvironment(), error);
+	}
+
+	bool ClaudeProcess::Running() const { return (m_Child != nullptr || !m_Channel.IsEmpty()) && !m_Ended; }
 
 	bool ClaudeProcess::Send(Core::StringView line) {
-		Threading::LockGuard guard(m_Writing);
-		if (!m_Child || m_Ended) return false;
 		Core::StringBuilder text;
 		text.Append(line);
 		text.AppendByte('\n');
-		return m_Child->WriteText(text.View(), c_ClaudeWriteMs);
+		return Write(text.View());
+	}
+
+	bool ClaudeProcess::Write(Core::StringView text) {
+		Threading::LockGuard guard(m_Writing);
+		if (m_Ended) return false;
+		if (!m_Channel.IsEmpty()) return RelayWrite(text);
+		return m_Child && m_Child->WriteText(text, c_ClaudeWriteMs);
 	}
 
 	void ClaudeProcess::ReadLoop(Process::Child* process) {
@@ -270,20 +285,24 @@ namespace Ai
 		for (;;) {
 			const int64 got = process->Read(Process::Stream::Output, (void*)&buffer[0], c_ClaudeReadBytes);
 			if (got <= 0) break;
-			pending.Append(Core::StringView(&buffer[0], got));
-			int64 start = 0;
-			for (;;) {
-				const int64 end = pending.View().IndexOf('\n', start);
-				if (end < 0) break;
-				Take(pending.View().Substring(start, end - start));
-				start = end + 1;
-			}
-			if (start > 0) pending = Core::String(pending.View().Substring(start, pending.ByteLength() - start));
+			TakeText(pending, Core::StringView(&buffer[0], got));
 		}
 		if (!pending.View().Trimmed().IsEmpty()) Take(pending.View());
 		Threading::LockGuard guard(m_Mutex);
 		m_Ended = true;
 		m_Arrived.NotifyAll();
+	}
+
+	void ClaudeProcess::TakeText(Core::String& pending, Core::StringView text) {
+		pending.Append(text);
+		int64 start = 0;
+		for (;;) {
+			const int64 end = pending.View().IndexOf('\n', start);
+			if (end < 0) break;
+			Take(pending.View().Substring(start, end - start));
+			start = end + 1;
+		}
+		if (start > 0) pending = Core::String(pending.View().Substring(start, pending.ByteLength() - start));
 	}
 
 	void ClaudeProcess::Take(Core::StringView text) {
@@ -377,7 +396,164 @@ namespace Ai
 	}
 
 	void ClaudeProcess::Stop() {
+		if (!m_Channel.IsEmpty()) {
+			RelayStop();
+			return;
+		}
 		Threading::LockGuard guard(m_Writing);
 		if (m_Child) m_Child->Kill();
+	}
+
+	// --- A CLI on another machine (docs/37 "Chats across machines") -------------------------------------------------------
+
+	int64 Utf8Cut(Core::StringView text, int64 most) {
+		if (text.ByteLength() <= most) return text.ByteLength();
+		int64 cut = most;
+		while (cut > 0 && (text.ByteAt(cut) & 0xC0) == 0x80) cut -= 1;
+		return cut;
+	}
+
+	static int64 RelayNowMs() { return Platform::UnixTimeNs() / 1000000; }
+
+	// The session's arguments as the other machine takes them: {arguments, system?} - the system message the file
+	// --system-prompt-file names, read here.
+	static bool RelayStartParams(const Core::Array<Core::String>& arguments, Core::String& params, Core::String& error) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("arguments"));
+		json.BeginArray();
+		for (const Core::String& argument : arguments) json.String(argument.View());
+		json.EndArray();
+		for (int64 i = 0; i + 1 < arguments.Count(); ++i) {
+			if (arguments[i] != "--system-prompt-file") continue;
+			FS::File file = FS::File(arguments[i + 1].CStr(), "rb");
+			if (!file.IsOpen()) {
+				error = Core::String("the system message cannot be read: ") + arguments[i + 1].View();
+				return false;
+			}
+			json.Field("system", file.ReadText().View());
+			file.Close();
+		}
+		json.EndObject();
+		params = json.ToString();
+		return true;
+	}
+
+	bool ClaudeProcess::StartOn(IED::PluginContext* context, Core::StringView machine, const Core::Array<Core::String>& arguments, Core::String& error) {
+		Core::String params;
+		if (!RelayStartParams(arguments, params, error)) return false;
+		if (params.ByteLength() > c_ClaudeRelayBytes * 3) {
+			error = Core::String("the system message is too long to send to another machine");
+			return false;
+		}
+		Core::String result;
+		if (!IED::Machines::Call(machine, Core::StringView("ied.chat/claude.start"), params.View(), IED::Machines::c_CallWaitMs, result, error)) {
+			error = ((Core::String("Claude Code on ") + machine) + " did not start: ") + error.View();
+			return false;
+		}
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Core::StringView channel = Serialization::ReadJson(result.View(), *doc).root.Member("channel").AsView();
+		if (channel.IsEmpty()) {
+			error = (Core::String("Claude Code on ") + machine) + " did not start: its answer names no channel";
+			return false;
+		}
+		m_Machine = Core::String(machine);
+		m_Channel = Core::String(channel);
+		m_Context = context;
+		ClaudeProcess* self = this;
+		context->StartThread([self]() { self->RelayLoop(); });
+		return true;
+	}
+
+	// A read's answer: {text, next, ended}.
+	void ClaudeProcess::RelayLoop() {
+		int64 after = 0;
+		Core::String pending;
+		int64 failingSinceMs = 0;
+		Core::String lost;
+		for (;;) {
+			{
+				Threading::LockGuard guard(m_Mutex);
+				if (m_Stopping) break;
+			}
+			IED::JsonWriter params;
+			params.BeginObject();
+			params.Field("channel", m_Channel.View());
+			params.IntField("after", after);
+			params.IntField("waitMs", c_ClaudeRelayReadMs);
+			params.EndObject();
+			Core::String result;
+			Core::String problem;
+			if (!IED::Machines::Call(m_Machine.View(), Core::StringView("ied.chat/claude.read"), params.View(), c_ClaudeRelayReadMs + c_ClaudeRelaySlackMs, result, problem)) {
+				const int64 now = RelayNowMs();
+				if (failingSinceMs == 0) failingSinceMs = now;
+				if (problem.View().Contains(Core::StringView(c_ClaudeNoChannel)) || now - failingSinceMs > c_ClaudeRelayLostMs) {
+					lost = problem;
+					break;
+				}
+				Threading::Thread::Sleep(c_ClaudeRelayRetryNs);
+				continue;
+			}
+			failingSinceMs = 0;
+			Serialization::DomDoc* doc = new Serialization::DomDoc();
+			Serialization::DomNode read = Serialization::ReadJson(result.View(), *doc).root;
+			TakeText(pending, read.Member("text").AsView());
+			if (read.Member("next").AsInt() > after) after = read.Member("next").AsInt();
+			if (read.Member("ended").AsBool()) break;
+		}
+		if (!pending.View().Trimmed().IsEmpty()) Take(pending.View());
+		if (!lost.IsEmpty()) Take(((Core::String("the relay to Claude Code on ") + m_Machine.View()) + " was lost: " + lost.View()).View());
+		Threading::LockGuard guard(m_Mutex);
+		m_Ended = true;
+		m_Arrived.NotifyAll();
+	}
+
+	// `text` written in parts of at most kClaudeRelayBytes, each numbered: a part the other machine took already (its
+	// answer was lost and it is sent again) is skipped there. Under m_Writing.
+	bool ClaudeProcess::RelayWrite(Core::StringView text) {
+		int64 at = 0;
+		while (at < text.ByteLength()) {
+			Core::StringView rest = text.Substring(at, text.ByteLength() - at);
+			int64 length = Utf8Cut(rest, c_ClaudeRelayBytes);
+			if (length <= 0) length = rest.ByteLength();
+			m_Sent += 1;
+			IED::JsonWriter params;
+			params.BeginObject();
+			params.Field("channel", m_Channel.View());
+			params.IntField("seq", m_Sent);
+			params.Field("text", rest.Substring(0, length));
+			params.EndObject();
+			const int64 since = RelayNowMs();
+			for (;;) {
+				Core::String result;
+				Core::String problem;
+				if (IED::Machines::Call(m_Machine.View(), Core::StringView("ied.chat/claude.write"), params.View(), IED::Machines::c_CallWaitMs, result, problem)) break;
+				if (problem.View().Contains(Core::StringView(c_ClaudeNoChannel)) || RelayNowMs() - since > c_ClaudeRelayLostMs) return false;
+				Threading::Thread::Sleep(c_ClaudeRelayRetryNs);
+			}
+			at += length;
+		}
+		return true;
+	}
+
+	// The other machine told to stop the CLI, on a thread of its own (Stop may be called inside the host lock, where no
+	// machine is called); the relay's reader ends at its next answer.
+	void ClaudeProcess::RelayStop() {
+		{
+			Threading::LockGuard guard(m_Mutex);
+			if (m_Stopping) return;
+			m_Stopping = true;
+		}
+		Core::String machine = m_Machine;
+		IED::JsonWriter params;
+		params.BeginObject();
+		params.Field("channel", m_Channel.View());
+		params.EndObject();
+		Core::String sent = params.ToString();
+		m_Context->StartThread([machine, sent]() {
+			Core::String result;
+			Core::String problem;
+			IED::Machines::Call(machine.View(), Core::StringView("ied.chat/claude.stop"), sent.View(), IED::Machines::c_CallWaitMs, result, problem);
+		});
 	}
 }

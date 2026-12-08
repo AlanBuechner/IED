@@ -33,7 +33,8 @@ namespace C4Compiler
 	/// waits in it only while another thread collects), a call in a funclet, inline assembly, a variadic call (a
 	/// statepoint loses what the convention does for one), one that never returns (a throw), one in tail position (it
 	/// keeps its sibling-call optimization), one that passes an aggregate on the stack (that copy is in the caller's
-	/// outgoing area, which no record names). Code generated at `level` None records every value through a slot of its
+	/// outgoing area, which no record names), one whose result is a vector wider than a vector register (it comes back in
+	/// several, which LLVM's statepoint lowering cannot take: BUG-512). Code generated at `level` None records every value through a slot of its
 	/// own (its register allocator cannot spill a statepoint's register operands, and runs out of registers at a call many
 	/// values live across), and a plain call by a stackmap after it (Compiler/StackMapRecords). A function with records
 	/// gets `gc "c4"`. Does nothing to a module not marked.

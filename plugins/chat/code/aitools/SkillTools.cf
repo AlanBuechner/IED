@@ -4,8 +4,7 @@ include "prompts/Contributed.ch"
 
 namespace Ai
 {
-	static Core::Array<Skill*> WorkspaceSkills(const ToolInvocation& call) {
-		Core::Array<Core::String> problems;
+	static Core::Array<Skill*> WorkspaceSkills(const ToolInvocation& call, Core::Array<Core::String>& problems) {
 		return SkillsOf(call.m_Context, call.m_Ws, problems);
 	}
 
@@ -16,7 +15,8 @@ namespace Ai
 	}
 
 	static ToolOutcome SearchRun(const ToolInvocation& call) {
-		Core::Array<Skill*> found = SearchSkills(WorkspaceSkills(call), call.m_Args.Member("query").AsView(), c_SkillSearchMost);
+		Core::Array<Core::String> problems;
+		Core::Array<Skill*> found = SearchSkills(WorkspaceSkills(call, problems), call.m_Args.Member("query").AsView(), c_SkillSearchMost);
 		Core::StringBuilder out;
 		for (Skill* skill : found) {
 			out.Append(skill->m_Name.View());
@@ -27,6 +27,7 @@ namespace Ai
 			out.Append("\n");
 		}
 		if (found.IsEmpty()) out.Append("[no skill matches; try other words]\n");
+		out.Append(UnreadSkillsNote(problems).View());
 		Core::StringBuilder preview;
 		preview.AppendInt(found.Count());
 		preview.Append(found.Count() == 1 ? " skill" : " skills");
@@ -73,7 +74,8 @@ namespace Ai
 	}
 
 	static ToolOutcome ReadRun(const ToolInvocation& call) {
-		Core::Array<Skill*> skills = WorkspaceSkills(call);
+		Core::Array<Core::String> problems;
+		Core::Array<Skill*> skills = WorkspaceSkills(call, problems);
 		Skill* skill = SkillNamed(skills, call.m_Args.Member("name").AsView());
 		if (!skill) {
 			Core::StringBuilder names;
@@ -81,7 +83,9 @@ namespace Ai
 				if (names.ByteLength() > 0) names.Append(", ");
 				names.Append(each->m_Name.View());
 			}
-			return ToolError(((Core::String("skill_read: there is no skill ") + call.m_Args.Member("name").AsView()) + "; the skills are: " + names.View()).View());
+			return ToolError(((Core::String("skill_read: there is no skill ") + call.m_Args.Member("name").AsView()) + "; the skills are: " + names.View()
+				+ ". A skill of another repository - a developed package's clone, whose AGENTS.md names its .ied/skills - is not loaded here: read its SKILL.md with shell_run (type)"
+				+ UnreadSkillsNote(problems).View()).View());
 		}
 		Core::StringView relative = call.m_Args.Member("file").AsView();
 		if (relative.IsEmpty() || relative == "SKILL.md") return ToolResult((SkillBody(skill) + SkillPlace(skill).View()).View(), skill->m_Description.View());

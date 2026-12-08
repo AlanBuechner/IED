@@ -488,8 +488,11 @@ in a dead slot or register of the frame keeps nothing alive. The runtime's side 
     funclet (its slots are the parent frame's), inline assembly, a variadic call (a statepoint loses Windows' variadic
     double in both registers), a call that never returns, one that may become a sibling call (marked `tail`, and the
     function returns nothing or what it returns, through no-op casts and a branch to a block that only returns, which
-    code generation copies back), `returns_twice`, and one passing a `byval` aggregate (its copy is in the caller's
-    outgoing area, which no record names). Invokes have records, with landing pads and with funclets. The Bedrock benchmark
+    code generation copies back), `returns_twice`, one passing a `byval` aggregate (its copy is in the caller's
+    outgoing area, which no record names), and one whose result is a vector wider than a vector register by the
+    function's processor features (16 bytes, 32 with AVX, 64 with AVX-512F; a field of a result too): it comes back in
+    several registers, which LLVM's statepoint lowering cannot take (`Math::DVector3` without AVX; every function's
+    reflection invoke thunk calls its function that way). Invokes have records, with landing pads and with funclets. The Bedrock benchmark
     has 4450 records at `-O0` (9009 when every call had one) and 4903 at `-O2` (5327).
 - **Objects.** Code generation writes the records in C4's own format (`Compiler/StackMapFormat`: the `c4` strategy's
   `GCMetadataPrinter`), not LLVM's, whose 12 bytes a location (three of them a listed slot, at every call that lists it)

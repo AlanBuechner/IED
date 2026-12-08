@@ -1,5 +1,7 @@
 #include "LinkArgumentsTest.h"
 #include "Compiler/BuildUtils.h"
+#include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -42,6 +44,20 @@ namespace Testing
 		TEST_ASSERT_EQ(LinuxLinkerArgument("-lC:\\libs\\foreign.a"), std::string("C:\\libs\\foreign.a"));
 		TEST_ASSERT_EQ(LinuxLinkerArgument("-L/opt/lib"), std::string("-L/opt/lib"));
 		TEST_ASSERT_EQ(LinuxLinkerArgument("/int/a.o"), std::string("/int/a.o"));
+		TEST_PASSED();
+	}
+
+	void LinkArgumentsTest::AFailedToolSaysWhyOnTheCompilersErrors()
+	{
+		const std::string clang = ClangPath();
+		TEST_ASSERT(!clang.empty());
+		std::ostringstream said;
+		std::streambuf* kept = std::cerr.rdbuf(said.rdbuf());
+		const bool ran = RunTool({ clang, "--c4-no-such-option" });
+		std::cerr.rdbuf(kept);
+		TEST_ASSERT(!ran);
+		TEST_ASSERT(said.str().find("--c4-no-such-option") != std::string::npos);   // clang's own words: an unknown argument
+		TEST_ASSERT(said.str().find("failed with exit code") != std::string::npos);
 		TEST_PASSED();
 	}
 } // namespace Testing

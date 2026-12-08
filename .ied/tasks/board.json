@@ -1,0 +1,17 @@
+{
+"format": "ied.taskboard/1",
+"nextId": 16,
+"columns": [
+{"id":"backlog","title":"Backlog","kind":"open"},
+{"id":"todo","title":"To Do","kind":"open"},
+{"id":"ready","title":"Ready","kind":"ready"},
+{"id":"active","title":"In Progress","kind":"active"},
+{"id":"review","title":"Review","kind":"review"},
+{"id":"done","title":"Done","kind":"done"}
+],
+"views": [
+{"id":"board","name":"Board","kind":"board"},
+{"id":"list","name":"List","kind":"list"},
+{"id":"calendar","name":"Calendar","kind":"calendar"}
+]
+}

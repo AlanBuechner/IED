@@ -1,4 +1,5 @@
 include "PdfDocument.ch"
+include "PdfFilters.ch"
 
 namespace WebFetch
 {
@@ -416,19 +417,15 @@ namespace WebFetch
 		const PdfValue* parameters = object.m_Value.Get(Core::StringView("DecodeParms"));
 		const PdfValue* predictor = parameters != null ? parameters->Get(Core::StringView("Predictor")) : null;
 		if (predictor != null && predictor->m_Kind == PdfKind::Number && predictor->m_Number > 1.0) return false;   // images and xref streams only
+		const PdfValue* early = parameters != null ? parameters->Get(Core::StringView("EarlyChange")) : null;
+		const int32 earlyChange = early != null && early->m_Kind == PdfKind::Number && early->m_Number == 0.0 ? 0 : 1;
 		Core::Array<uint8> data;
 		data.Resize(object.m_StreamLength);
 		for (int64 i = 0; i < object.m_StreamLength; ++i) data[i] = (uint8)m_Data.ByteAt(object.m_StreamStart + i);
 		for (const Core::String& name : filters) {
-			if (name.View() != "FlateDecode" && name.View() != "Fl") return false;
-			Core::Array<uint8> inflated;
-			if (!Compression::ZlibDecompress(data.Data(), data.Count(), inflated).ok && data.Count() > 2) {
-				// A wrong checksum or header still leaves the data: take what the DEFLATE stream gives.
-				inflated.Clear();
-				Compression::Inflate(data.Data() + 2, data.Count() - 2, inflated);
-			}
-			if (inflated.IsEmpty() && !data.IsEmpty()) return false;
-			data = inflated;
+			Core::Array<uint8> decoded;
+			if (!PdfDecodeFilter(name.View(), data, earlyChange, decoded)) return false;
+			data = decoded;
 		}
 		object.m_Data = data;
 		return true;

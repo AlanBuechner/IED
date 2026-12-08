@@ -97,7 +97,8 @@ namespace C4Compiler
 	inline bool HasCode(const FunctionRecord& rec) { return HasBody(rec) || rec.isLinked || rec.isHostDefined; }
 
 	/// One declaration of a name in one scope layer. A name can have SEVERAL entries in the same
-	/// layer only when they are `static` (internal linkage: each file's is its own symbol).
+	/// layer only when they are `static` (internal linkage: each file's is its own symbol) - a set of file-static
+	/// functions beside a declaration of any kind (BUG-519).
 	/// Functions carry their whole overload set; a set with one member behaves exactly like the
 	/// old single-symbol case - nothing downstream branches on "is this overloaded".
 	struct SymbolInfo
@@ -107,7 +108,7 @@ namespace C4Compiler
 		const Scope* scope = nullptr;                        // Namespace kind: the scope this name opens
 		Core::Vector<const FunctionRecord*> functions;       // Function kind (overload set)
 		bool isConst = false;                                // Variable kind: compile-time constant
-		bool isStatic = false;                               // Variable/Function: internal linkage / static member
+		bool isStatic = false;                               // Variable/Function: internal linkage / static member; a function set: every one a file static
 		uint32 definingUnit = 0;                             // visibility domain (0 = builtin, sees all)
 		const AstNode* declNode = nullptr;                   // the declaration node (LSP/DAP)
 		const AstNode* initializer = nullptr;                // Variable kind: the initializer expression (folding input)
@@ -181,8 +182,9 @@ namespace C4Compiler
 		Scope* GetParent() const { return m_Parent; }
 
 		/// Register a declaration in THIS layer. Function kind appends to the overload set (doc 08).
-		/// A same-name non-function redeclaration is allowed only when both are static (internal
-		/// linkage keeps them distinct symbols); the model builder reports true conflicts as errors.
+		/// A same-name redeclaration of another kind is allowed only when both are static, or one is a set of
+		/// file-static functions (internal linkage keeps them distinct symbols, BUG-519); the model builder
+		/// reports true conflicts as errors.
 		bool Register(const Core::String& name, const SymbolInfo& info, const FunctionRecord* fn = nullptr);
 
 		/// Re-point a function name's VISIBILITY unit to `unit`. A declaration makes the symbol visible to

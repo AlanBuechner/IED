@@ -31,6 +31,8 @@ export class BoardView {
 		this.images = new Map();
 		this.activeLayerId = null;
 		this.local = {};
+		this.localApplied = false;
+		this.cameraSaveTimer = null;
 		this.statusText = h("span.board-status.muted");
 		this.stage = h("div.board-stage");
 		this.toolbar = h("div.board-toolbar", { role: "toolbar", "aria-label": "Board tools" });
@@ -64,6 +66,7 @@ export class BoardView {
 
 	dispose() {
 		document.removeEventListener("paste", this.paste);
+		if (this.cameraSaveTimer) this.flushCamera();
 		this.panels.plan.save();
 		this.disposed = true;
 		removeBoard(this);
@@ -121,6 +124,7 @@ export class BoardView {
 		this.toolChanged();
 		this.styleChanged();
 		this.canvas.overlays.push(() => this.updateZoom());
+		this.canvas.overlays.push(() => this.watchCamera());
 	}
 
 	// The board's settings: board.snap (docs/32 "Snapping").
@@ -312,16 +316,37 @@ export class BoardView {
 		const local = await this.model.request("ied.board/local", {}).catch(() => null);
 		this.local = local || {};
 		this.localLoaded();
+		this.localApplied = true;
 		if (this.local.camera) {
-			this.canvas.camera = this.local.camera;
+			this.canvas.camera = { ...this.local.camera };
 			this.canvas.request();
 		}
-		else this.canvas.show(this.canvas.contentBox(), 1);
+		else this.canvas.showWhenReady(() => this.canvas.contentBox(), 1);
 	}
 
 	saveLocal(fields) {
 		Object.assign(this.local, fields);
 		this.model.request("ied.board/local", { set: this.local });
+	}
+
+	// Saves the camera (pan, zoom) a short while after it stops changing, once the board's local state is loaded (so a
+	// frame drawn before it arrives can never overwrite a saved viewport with the camera's startup default). Framing the
+	// content the first time a board is opened (restoreLocal, above) ends here too: the result becomes what it opens to
+	// next time.
+	watchCamera() {
+		if (!this.localApplied) return;
+		const c = this.canvas.camera;
+		const saved = this.local.camera;
+		if (saved && saved.x === c.x && saved.y === c.y && saved.zoom === c.zoom) return;
+		clearTimeout(this.cameraSaveTimer);
+		this.cameraSaveTimer = setTimeout(() => this.flushCamera(), 600);
+	}
+
+	flushCamera() {
+		clearTimeout(this.cameraSaveTimer);
+		this.cameraSaveTimer = null;
+		const c = this.canvas.camera;
+		this.saveLocal({ camera: { x: c.x, y: c.y, zoom: c.zoom } });
 	}
 
 	// --- images ----------------------------------------------------------------------------------------------------

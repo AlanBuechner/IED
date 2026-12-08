@@ -1,0 +1,526 @@
+include "ConfigMachines.ch"
+include "web/Params.ch"
+
+namespace Ied
+{
+	static int64 MachinesNowMs() { return Platform::UnixTimeNs() / 1000000; }
+
+	static Core::String MachinesRandomHex(int32 bytes) {
+		uint8[16] random;
+		if (bytes > 16 || !Platform::RandomBytes((void*)&random[0], bytes)) return Core::String();
+		Core::StringBuilder text;
+		for (int32 i = 0; i < bytes; ++i) text.AppendUIntBase((uint64)random[i], 16, 2);
+		return text.ToString();
+	}
+
+	static ConfigOutcome MachinesAnswer(int32 status, Core::StringView json) {
+		ConfigOutcome outcome;
+		outcome.m_Status = status;
+		outcome.m_Json = Core::String(json);
+		return outcome;
+	}
+
+	static ConfigOutcome MachinesRefusal(int32 status, const char* code, Core::StringView message) {
+		JsonWriter json;
+		json.BeginObject();
+		json.Field("error", code);
+		json.Field("message", message);
+		json.EndObject();
+		return MachinesAnswer(status, json.View());
+	}
+
+	static Core::String MachineFields(Core::StringView name) {
+		JsonWriter json;
+		json.BeginObject();
+		json.Field("name", name);
+		json.EndObject();
+		Core::StringView members = json.View();
+		return Core::String(members.Substring(1, members.ByteLength() - 2));
+	}
+
+	bool MachineOnline(int32 waiting, int64 lastSeenMs, int64 nowMs) { return waiting > 0 || (lastSeenMs > 0 && nowMs - lastSeenMs < c_MachineOnlineMs); }
+
+	bool IsMachineMethod(Core::StringView method) {
+		if (method.IsEmpty() || method.ByteLength() > 200) return false;
+		for (int64 i = 0; i < method.ByteLength(); ++i) {
+			const int32 c = method.ByteAt(i);
+			const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '/';
+			if (!plain) return false;
+		}
+		return true;
+	}
+
+	bool IsBlobHash(Core::StringView hash) {
+		if (hash.ByteLength() != 64) return false;
+		for (int64 i = 0; i < 64; ++i) {
+			const int32 c = hash.ByteAt(i);
+			if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+		}
+		return true;
+	}
+
+	void ConfigMachines::Init(const FS::Path& dataFolder, MachineLog log, MachineRecord record) {
+		this.m_Data = dataFolder;
+		this.m_Log = log;
+		this.m_Record = record;
+		this.m_Epoch = MachinesRandomHex(6);
+	}
+
+	void ConfigMachines::Start() {
+		FS::MakeDirectories((m_Data / "machine-blobs").CStr());
+		{
+			Threading::LockGuard guard(m_Lock);
+			Load();
+		}
+		ExpireBlobs(MachinesNowMs());
+		ConfigMachines* self = this;
+		Threading::Thread::Run([self]() { self->SweepLoop(); }).Detach();
+	}
+
+	void ConfigMachines::Stop() {
+		Threading::LockGuard guard(m_Lock);
+		m_Stopping = true;
+		m_Changed.NotifyAll();
+	}
+
+	Core::String ConfigMachines::Version() {
+		Threading::LockGuard guard(m_Lock);
+		Core::StringBuilder version;
+		version.Append(m_Epoch.View());
+		version.AppendByte('-');
+		version.AppendInt(m_Counter);
+		return version.ToString();
+	}
+
+	KnownMachine* ConfigMachines::Find(Core::StringView name) const {
+		for (KnownMachine* machine : m_Machines)
+			if (machine->m_Name.View() == name) return machine;
+		return nullptr;
+	}
+
+	// The lock is held: the list is another version, and every waiting request looks again.
+	void ConfigMachines::Changed() {
+		m_Counter += 1;
+		m_Changed.NotifyAll();
+	}
+
+	// --- The list ------------------------------------------------------------------------------------------------------
+
+	static Core::String VersionOf(Core::StringView epoch, int64 counter) {
+		Core::StringBuilder version;
+		version.Append(epoch);
+		version.AppendByte('-');
+		version.AppendInt(counter);
+		return version.ToString();
+	}
+
+	Core::String ConfigMachines::ListJson(Core::StringView you, Core::StringView since, int64 waitMs) {
+		Threading::LockGuard guard(m_Lock);
+		if (!since.IsEmpty()) {
+			const int64 wait = waitMs < 0 ? 0 : waitMs > c_LongestMachineWaitMs ? c_LongestMachineWaitMs : waitMs;
+			const int64 deadline = clock_now_ns() + wait * 1000000;
+			while (!m_Stopping && since == VersionOf(m_Epoch.View(), m_Counter).View()) {
+				const int64 left = deadline - clock_now_ns();
+				if (left <= 0) break;
+				m_Changed.WaitFor(m_Lock, left);
+			}
+		}
+		JsonWriter json;
+		json.BeginObject();
+		json.Field("version", VersionOf(m_Epoch.View(), m_Counter).View());
+		json.Field("you", you);
+		json.Key(Core::StringView("machines"));
+		json.BeginArray();
+		for (KnownMachine* machine : m_Machines) {
+			json.BeginObject();
+			json.Field("name", machine->m_Name.View());
+			json.BoolField("online", machine->m_Online);
+			json.IntField("lastSeenMs", machine->m_LastSeenMs);
+			json.RawField("card", machine->m_Card.IsEmpty() ? Core::StringView("{}") : machine->m_Card.View());
+			json.EndObject();
+		}
+		json.EndArray();
+		json.EndObject();
+		return json.ToString();
+	}
+
+	ConfigOutcome ConfigMachines::PutCard(Core::StringView name, Core::StringView cardJson) {
+		if (cardJson.ByteLength() > c_MostCardBytes) return MachinesRefusal(413, "too_large", Core::StringView("a card is at most 64 KiB"));
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(cardJson, doc);
+		if (!read.Ok() || read.root.Kind() != Serialization::DomKind::Object) return MachinesRefusal(400, "bad_request", Core::StringView("a card is a JSON object"));
+		Core::String card = NodeJson(read.root);
+		bool joined = false;
+		Core::String version;
+		{
+			Threading::LockGuard guard(m_Lock);
+			KnownMachine* machine = Find(name);
+			if (!machine) {
+				machine = new KnownMachine();
+				machine->m_Name = Core::String(name);
+				m_Machines.Push(machine);
+				joined = true;
+			}
+			const bool changed = joined || !machine->m_Online || machine->m_Card.View() != card.View();
+			machine->m_Card = card;
+			machine->m_LastSeenMs = MachinesNowMs();
+			machine->m_Online = true;
+			if (changed) {
+				Changed();
+				Save();
+			}
+			version = VersionOf(m_Epoch.View(), m_Counter);
+		}
+		if (joined) m_Record("machine-joined", MachineFields(name).View());
+		JsonWriter json;
+		json.BeginObject();
+		json.Field("name", name);
+		json.Field("version", version.View());
+		json.EndObject();
+		return MachinesAnswer(200, json.View());
+	}
+
+	// The lock is held: a call no one will take or answer now - out of its callee's inbox and the calls waited for.
+	void ConfigMachines::DropCall(MachineCall* call) {
+		KnownMachine* machine = Find(call->m_To.View());
+		if (machine)
+			for (int64 i = 0; i < machine->m_Inbox.Count(); ++i)
+				if (machine->m_Inbox[i] == call) {
+					machine->m_Inbox.RemoveAt(i);
+					break;
+				}
+		m_Calls.Remove(call->m_Id);
+	}
+
+	// The lock is held: the calls `machine`'s inbox still holds are answered that it went away.
+	static void FailInbox(KnownMachine* machine, Core::StringView why) {
+		JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("error"));
+		json.BeginObject();
+		json.Field("code", "offline");
+		json.Field("message", why);
+		json.EndObject();
+		json.EndObject();
+		for (MachineCall* call : machine->m_Inbox) {
+			call->m_Done = true;
+			call->m_Reply = json.ToString();
+		}
+		machine->m_Inbox.Clear();
+	}
+
+	ConfigOutcome ConfigMachines::Leave(Core::StringView name) {
+		bool left = false;
+		{
+			Threading::LockGuard guard(m_Lock);
+			for (int64 i = 0; i < m_Machines.Count(); ++i) {
+				KnownMachine* machine = m_Machines[i];
+				if (machine->m_Name.View() != name) continue;
+				FailInbox(machine, (Core::String(name) + " left the machines").View());
+				m_Machines.RemoveAt(i);
+				left = true;
+				break;
+			}
+			if (left) {
+				Changed();
+				Save();
+			}
+		}
+		if (left) m_Record("machine-left", MachineFields(name).View());
+		return MachinesAnswer(200, Core::StringView(left ? "{\"left\":true}" : "{\"left\":false}"));
+	}
+
+	// --- Inboxes and calls ---------------------------------------------------------------------------------------------
+
+	static bool HasCallAfter(const KnownMachine* machine, int64 after) {
+		for (MachineCall* call : machine->m_Inbox)
+			if (call->m_Seq > after) return true;
+		return false;
+	}
+
+	ConfigOutcome ConfigMachines::Inbox(Core::StringView name, int64 after, Core::StringView machines, int64 waitMs) {
+		Threading::LockGuard guard(m_Lock);
+		KnownMachine* machine = Find(name);
+		if (!machine) return MachinesRefusal(409, "no_card", Core::StringView("put this machine's card first (PUT /config/v1/machine, docs/37)"));
+		// What the machine took already is no longer its inbox's: it answers each call by its id.
+		for (int64 i = machine->m_Inbox.Count() - 1; i >= 0; --i)
+			if (machine->m_Inbox[i]->m_Seq <= after) machine->m_Inbox.RemoveAt(i);
+		machine->m_Waiting += 1;
+		if (!machine->m_Online) {
+			machine->m_Online = true;
+			Changed();
+		}
+		if (!machines.IsEmpty()) {
+			const int64 wait = waitMs < 0 ? 0 : waitMs > c_LongestMachineWaitMs ? c_LongestMachineWaitMs : waitMs;
+			const int64 deadline = clock_now_ns() + wait * 1000000;
+			while (!m_Stopping && !HasCallAfter(machine, after) && machines == VersionOf(m_Epoch.View(), m_Counter).View()) {
+				const int64 left = deadline - clock_now_ns();
+				if (left <= 0) break;
+				m_Changed.WaitFor(m_Lock, left);
+			}
+		}
+		machine->m_Waiting -= 1;
+		machine->m_LastSeenMs = MachinesNowMs();
+		JsonWriter json;
+		json.BeginObject();
+		json.IntField("seq", machine->m_Seq);
+		json.Field("machines", VersionOf(m_Epoch.View(), m_Counter).View());
+		json.Key(Core::StringView("messages"));
+		json.BeginArray();
+		for (MachineCall* call : machine->m_Inbox) {
+			if (call->m_Seq <= after) continue;
+			json.BeginObject();
+			json.IntField("seq", call->m_Seq);
+			json.Field("id", call->m_Id.View());
+			json.Field("from", call->m_From.View());
+			json.Field("method", call->m_Method.View());
+			json.RawField("params", call->m_Params.View());
+			json.EndObject();
+		}
+		json.EndArray();
+		json.EndObject();
+		return MachinesAnswer(200, json.View());
+	}
+
+	ConfigOutcome ConfigMachines::Reply(Core::StringView name, Core::StringView id, Core::StringView replyJson) {
+		if (replyJson.ByteLength() > c_MostCallBytes) return MachinesRefusal(413, "too_large", Core::StringView("a reply is at most 1 MiB: send more through the blobs"));
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(replyJson, doc);
+		const bool shaped = read.Ok() && read.root.Kind() == Serialization::DomKind::Object && (read.root.Member("result").IsValid() || read.root.Member("error").Kind() == Serialization::DomKind::Object);
+		if (!shaped) return MachinesRefusal(400, "bad_request", Core::StringView("a reply is {result} or {error: {code, message}}"));
+		Threading::LockGuard guard(m_Lock);
+		MachineCall** found = m_Calls.FindAs(id);
+		if (!found || (*found)->m_To.View() != name || (*found)->m_Done) return MachinesRefusal(404, "not_found", Core::StringView("no call of that id waits for this machine's reply (its caller gave up)"));
+		MachineCall* call = *found;
+		call->m_Done = true;
+		call->m_Reply = NodeJson(read.root);
+		m_Changed.NotifyAll();
+		return MachinesAnswer(200, Core::StringView("{}"));
+	}
+
+	static Core::String SinceText(int64 lastSeenMs, int64 nowMs) {
+		if (lastSeenMs <= 0) return Core::String("it has not been seen since the config server started");
+		Core::StringBuilder text;
+		text.Append("last seen ");
+		text.AppendInt((nowMs - lastSeenMs) / 1000);
+		text.Append(" s ago");
+		return text.ToString();
+	}
+
+	ConfigOutcome ConfigMachines::Call(Core::StringView from, Core::StringView to, Core::StringView bodyJson) {
+		if (bodyJson.ByteLength() > c_MostCallBytes) return MachinesRefusal(413, "too_large", Core::StringView("a call is at most 1 MiB: send more through the blobs"));
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(bodyJson, doc);
+		if (!read.Ok() || read.root.Kind() != Serialization::DomKind::Object) return MachinesRefusal(400, "bad_request", Core::StringView("a call is {method, params, timeoutMs}"));
+		Core::StringView method = read.root.Member("method").AsView();
+		if (!IsMachineMethod(method)) return MachinesRefusal(400, "bad_request", Core::StringView("a call's method is 1 to 200 letters, digits and . _ - /"));
+		Serialization::DomNode params = read.root.Member("params");
+		Core::String paramsJson = params.IsValid() ? NodeJson(params) : Core::String("{}");
+		int64 timeoutMs = read.root.Member("timeoutMs").IsValid() ? read.root.Member("timeoutMs").AsInt() : c_DefaultMachineCallMs;
+		if (timeoutMs < 1000) timeoutMs = 1000;
+		if (timeoutMs > c_LongestMachineCallMs) timeoutMs = c_LongestMachineCallMs;
+		const int64 started = clock_now_ns();
+		MachineCall* call = new MachineCall();
+		{
+			Threading::LockGuard guard(m_Lock);
+			KnownMachine* target = Find(to);
+			const int64 now = MachinesNowMs();
+			if (!target) return MachinesRefusal(404, "not_found", (Core::String("no machine is named ") + to).View());
+			if (!target->m_Online || !MachineOnline(target->m_Waiting, target->m_LastSeenMs, now))
+				return MachinesRefusal(409, "offline", (((Core::String(to) + " is not online (") + SinceText(target->m_LastSeenMs, now).View()) + ")").View());
+			if (target->m_Inbox.Count() >= c_MostInboxCalls) return MachinesRefusal(503, "busy", (Core::String(to) + " has 256 calls it has not taken yet").View());
+			call->m_Id = MachinesRandomHex(16);
+			call->m_From = Core::String(from);
+			call->m_To = Core::String(to);
+			call->m_Method = Core::String(method);
+			call->m_Params = paramsJson;
+			target->m_Seq += 1;
+			call->m_Seq = target->m_Seq;
+			target->m_Inbox.Push(call);
+			m_Calls.At(call->m_Id) = call;
+			m_Changed.NotifyAll();
+			const int64 deadline = started + timeoutMs * 1000000;
+			while (!m_Stopping && !call->m_Done) {
+				const int64 left = deadline - clock_now_ns();
+				if (left <= 0) break;
+				m_Changed.WaitFor(m_Lock, left);
+			}
+			if (!call->m_Done) DropCall(call);
+			else m_Calls.Remove(call->m_Id);
+		}
+		Core::StringBuilder line;
+		line.Append("machine call ");
+		line.Append(from);
+		line.Append(" -> ");
+		line.Append(to);
+		line.AppendByte(' ');
+		line.Append(method);
+		line.Append(call->m_Done ? ": answered in " : ": no answer after ");
+		line.AppendInt((clock_now_ns() - started) / 1000000);
+		line.Append(" ms");
+		m_Log(line.View());
+		if (call->m_Done) return MachinesAnswer(200, call->m_Reply.View());
+		if (m_Stopping) return MachinesRefusal(503, "unavailable", Core::StringView("the config server is stopping"));
+		Core::StringBuilder why;
+		why.Append(to);
+		why.Append(" did not answer ");
+		why.Append(method);
+		why.Append(" within ");
+		why.AppendInt(timeoutMs / 1000);
+		why.Append(" s");
+		return MachinesRefusal(504, "timeout", why.View());
+	}
+
+	// --- Presence --------------------------------------------------------------------------------------------------------
+
+	void ConfigMachines::Sweep(int64 nowMs) {
+		Threading::LockGuard guard(m_Lock);
+		bool changed = false;
+		for (KnownMachine* machine : m_Machines) {
+			const bool online = MachineOnline(machine->m_Waiting, machine->m_LastSeenMs, nowMs);
+			if (online == machine->m_Online) continue;
+			machine->m_Online = online;
+			if (!online) FailInbox(machine, (machine->m_Name + " went offline").View());
+			changed = true;
+		}
+		if (!changed) return;
+		Changed();
+		Save();
+	}
+
+	void ConfigMachines::SweepLoop() {
+		Threading::Thread::SetCurrentName("ied-machines-sweep");
+		int64 sweeps = 0;
+		for (;;) {
+			{
+				Threading::LockGuard guard(m_Lock);
+				const int64 deadline = clock_now_ns() + c_MachineSweepMs * 1000000;
+				while (!m_Stopping) {
+					const int64 left = deadline - clock_now_ns();
+					if (left <= 0) break;
+					m_Changed.WaitFor(m_Lock, left);
+				}
+				if (m_Stopping) return;
+			}
+			Sweep(MachinesNowMs());
+			sweeps += 1;
+			// About once an hour.
+			if (sweeps % 720 == 0) ExpireBlobs(MachinesNowMs());
+		}
+	}
+
+	// --- machines.json ---------------------------------------------------------------------------------------------------
+
+	// The lock is held.
+	void ConfigMachines::Save() {
+		JsonWriter json;
+		json.BeginObject();
+		json.IntField("version", 1);
+		json.Key(Core::StringView("machines"));
+		json.BeginArray();
+		for (KnownMachine* machine : m_Machines) {
+			json.BeginObject();
+			json.Field("name", machine->m_Name.View());
+			json.IntField("lastSeenMs", machine->m_LastSeenMs);
+			json.RawField("card", machine->m_Card.IsEmpty() ? Core::StringView("{}") : machine->m_Card.View());
+			json.EndObject();
+		}
+		json.EndArray();
+		json.EndObject();
+		FS::MakeDirectories(m_Data.CStr());
+		FS::Path file = m_Data / "machines.json";
+		if (!FS::WriteFileAtomically(file.CStr(), (const void*)json.View().Data(), json.View().ByteLength())) m_Log((Core::String("machines: cannot write ") + file.View()).View());
+	}
+
+	// The lock is held: the machines known before, each offline until it is heard from.
+	void ConfigMachines::Load() {
+		FS::Path file = m_Data / "machines.json";
+		if (!FS::FileExists(file.CStr())) return;
+		FS::File opened = FS::File(file.CStr(), "rb");
+		Core::String text = opened.ReadText();
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(text.View(), *doc);
+		if (!read.Ok()) {
+			m_Log((Core::String("machines: ") + file.View() + " does not read; starting with no machines").View());
+			return;
+		}
+		Serialization::DomNode list = read.root.Member("machines");
+		for (int64 i = 0; i < list.Count(); ++i) {
+			Serialization::DomNode entry = list.At(i);
+			Core::StringView name = entry.Member("name").AsView();
+			if (name.IsEmpty() || Find(name)) continue;
+			KnownMachine* machine = new KnownMachine();
+			machine->m_Name = Core::String(name);
+			machine->m_LastSeenMs = entry.Member("lastSeenMs").AsInt();
+			machine->m_Card = entry.Member("card").Kind() == Serialization::DomKind::Object ? NodeJson(entry.Member("card")) : Core::String("{}");
+			m_Machines.Push(machine);
+		}
+	}
+
+	// --- Blobs -----------------------------------------------------------------------------------------------------------
+
+	FS::Path ConfigMachines::BlobFile(Core::StringView hash) const { return m_Data / "machine-blobs" / hash.Substring(0, 2) / hash; }
+
+	ConfigOutcome ConfigMachines::PutBlob(Core::StringView hash, Core::StringView bytes) {
+		if (!IsBlobHash(hash)) return MachinesRefusal(400, "bad_request", Core::StringView("a blob is named by its SHA-256: 64 lowercase hex digits"));
+		if (bytes.ByteLength() > c_MostBlobBytes) return MachinesRefusal(413, "too_large", Core::StringView("a blob is at most 16 MiB"));
+		if (BytesHash(bytes).View() != hash) return MachinesRefusal(400, "bad_request", Core::StringView("the bytes' SHA-256 is not the blob's name"));
+		FS::Path file = BlobFile(hash);
+		{
+			Threading::LockGuard writing(m_BlobLock);
+			FS::MakeDirectories(file.Parent().CStr());
+			if (!FS::WriteFileAtomically(file.CStr(), (const void*)bytes.Data(), bytes.ByteLength()))
+				return MachinesRefusal(500, "unavailable", (Core::String("cannot write ") + file.View()).View());
+		}
+		JsonWriter json;
+		json.BeginObject();
+		json.Field("hash", hash);
+		json.IntField("size", bytes.ByteLength());
+		json.EndObject();
+		return MachinesAnswer(200, json.View());
+	}
+
+	bool ConfigMachines::GetBlob(Core::StringView hash, Core::String& bytes) {
+		if (!IsBlobHash(hash)) return false;
+		FS::Path file = BlobFile(hash);
+		if (!FS::FileExists(file.CStr())) return false;
+		FS::File opened = FS::File(file.CStr(), "rb");
+		if (!opened.IsOpen()) return false;
+		bytes = opened.ReadText();
+		return true;
+	}
+
+	ConfigOutcome ConfigMachines::Missing(Core::StringView listJson) {
+		Serialization::DomDoc doc;
+		Serialization::ReadResult read = Serialization::ReadJson(listJson, doc);
+		if (!read.Ok() || read.root.Kind() != Serialization::DomKind::Array) return MachinesRefusal(400, "bad_request", Core::StringView("give a JSON array of SHA-256s"));
+		JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("missing"));
+		json.BeginArray();
+		for (int64 i = 0; i < read.root.Count(); ++i) {
+			Core::StringView hash = read.root.At(i).AsView();
+			if (!IsBlobHash(hash)) return MachinesRefusal(400, "bad_request", (Core::String("not a SHA-256: ") + hash).View());
+			if (!FS::FileExists(BlobFile(hash).CStr())) json.String(hash);
+		}
+		json.EndArray();
+		json.EndObject();
+		return MachinesAnswer(200, json.View());
+	}
+
+	void ConfigMachines::ExpireBlobs(int64 nowMs) {
+		FS::Path root = m_Data / "machine-blobs";
+		Threading::LockGuard writing(m_BlobLock);
+		FS::Directory folders = FS::Directory(root.CStr());
+		for (const FS::DirectoryEntry& folder : folders) {
+			if (folder.kind != FS::EntryKind::Directory) continue;
+			FS::Path inner = root / folder.name.View();
+			FS::Directory files = FS::Directory(inner.CStr());
+			for (const FS::DirectoryEntry& file : files) {
+				FS::Path path = inner / file.name.View();
+				FS::FileInfo info;
+				if (FS::GetInfo(path.CStr(), info) && nowMs - info.modifiedNs / 1000000 > c_BlobLifeMs) FS::RemoveFile(path.CStr());
+			}
+		}
+	}
+}

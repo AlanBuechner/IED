@@ -1,0 +1,17 @@
+{
+"format": "ied.task/1",
+"id": "T-11",
+"title": "machines.autoUpdate waits only for running work, not for any open workspace",
+"column": "backlog",
+"rank": 11264,
+"priority": "medium",
+"labels": ["machines","T-5"],
+"description": "**Why:** docs/37 \"IED on every machine\": `machines.autoUpdate` should update a machine by itself \"when nothing runs (no chat turn, no build)\". As built (`plugins/machines/code/MachineUpdates.cf`, `Busy`), the master's plugin cannot see whether a chat turn, a task or a terminal runs in a workspace server - the plugin API has no such signal - so it waits until **no workspace is open** at all (and no nuke run holds the checkout's `ied.developer.nuke:<checkout>` lock). That is safe but rarely true on a machine with an IED window open, so autoUpdate seldom fires there.\n\n**What to build:** a generic host signal of running work the master can read, e.g. `IED::Activity()` in `src/api/` (permission-free, read-only) answering per open workspace whether a chat turn runs (the chat plugin's runs in `running`/`awaiting_user`), a task run is active (`FindActiveRun`), or a terminal has a foreground process - asked by the master of each workspace server over the control pipe (`master.*` / workspace calls in `src/host/Control.cf`). Keep the host generic (AGENTS.md rule 1): the chat plugin reports its turns through a binding or a contribution, not host code that knows chats.\n\n**Then:** `Busy()` in MachineUpdates.cf uses it instead of \"a workspace is open\"; `updateState.build.autoWhy` names what runs (\"a chat turn in Claymore\").\n\n**How to tell it works:** server check in `tools/server-checks/tests/test_machine_updates.py`: a machine with a workspace open and autoUpdate on updates once a newer build is announced; with a chat turn running (fake model server holding a turn) it waits and `autoWhy` says so; docs/37 updated.",
+"links": [
+{"kind":"file","ref":"plugins/machines/code/MachineUpdates.cf"},
+{"kind":"file","ref":"docs/37-machines.md"},
+{"kind":"task","ref":"T-5"}
+],
+"createdMs": 1796704769544,
+"updatedMs": 1796704769544
+}

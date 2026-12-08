@@ -6,7 +6,7 @@
 // keeps nothing but which section is open.
 
 import { h, replace } from "/config/kit/dom.js";
-import { ago, codeLook, compact, following, settingRows, short, tokenNameProblem, tokenRows } from "/config/configmodel.js";
+import { ago, codeLook, compact, following, machineRows, settingRows, short, tokenNameProblem, tokenRows } from "/config/configmodel.js";
 
 const SECTIONS = [
 	["overview", "Overview", "home"],
@@ -14,6 +14,7 @@ const SECTIONS = [
 	["server-plugins", "Server plugins", "server-process"],
 	["plugins", "Plugins", "extensions"],
 	["skills", "Skills", "book"],
+	["machines", "Machines", "vm"],
 	["tokens", "Tokens", "key"],
 ];
 const SECTION_KEY = "ied.config.section";
@@ -25,6 +26,7 @@ const model = {
 	serverPlugins: null, // {plugins, settingsProblem}
 	settingsText: null,  // settings.json as written
 	tokens: null,        // {tokens, you}
+	machines: null,      // {version, machines: [{name, online, lastSeenMs, card}]} (docs/37)
 	made: null,          // a token just made: {name, role, token}
 	link: null,          // a sign-in link just made: {url, expiresMs}
 	files: {},           // "<kind>/<id>": [{path, size, hash}] once asked for
@@ -103,6 +105,7 @@ async function start() {
 	if (model.me.role !== "admin") return signIn("This browser's token reads only: sign in with an admin token to manage the server.");
 	await reloadAll();
 	follow();
+	followMachines();
 	tokensTimer = setInterval(() => reloadTokens().then(render), 15000);
 }
 
@@ -160,8 +163,8 @@ async function signOut() {
 
 async function reloadAll() {
 	try {
-		const [state, serverPlugins, settingsText, tokens] = await Promise.all([api("GET", "state"), api("GET", "server-plugins"), api("GET", "settings"), api("GET", "tokens")]);
-		Object.assign(model, { state, serverPlugins, settingsText: typeof settingsText === "string" ? settingsText : JSON.stringify(settingsText, null, "\t"), tokens, error: "" });
+		const [state, serverPlugins, settingsText, tokens, machines] = await Promise.all([api("GET", "state"), api("GET", "server-plugins"), api("GET", "settings"), api("GET", "tokens"), api("GET", "machines").catch(() => null)]);
+		Object.assign(model, { state, serverPlugins, settingsText: typeof settingsText === "string" ? settingsText : JSON.stringify(settingsText, null, "\t"), tokens, machines, error: "" });
 		pollVersion = state.version;
 	}
 	catch (e) {
@@ -203,6 +206,31 @@ async function follow() {
 			}
 			model.error = "The server did not answer (" + e.message + "); trying again.";
 			render();
+			await new Promise((resolve) => setTimeout(resolve, 5000));
+		}
+	}
+}
+
+// The machines' list with its waiting request (docs/37): a machine joining, leaving, going offline or a card changing
+// (an update's progress) shows as it happens. A server older than the machines answers 404: the section says so.
+async function followMachines() {
+	while (model.me) {
+		try {
+			const since = model.machines && model.machines.version ? "?since=" + encodeURIComponent(model.machines.version) + "&wait=25" : "";
+			const machines = await api("GET", "machines" + since);
+			if (!model.machines || machines.version !== model.machines.version) {
+				model.machines = machines;
+				render();
+			}
+			else if (!since) await new Promise((resolve) => setTimeout(resolve, 5000));
+		}
+		catch (e) {
+			if (e.status === 401) return;
+			if (e.status === 404) {
+				model.machines = { missing: true };
+				render();
+				return;
+			}
 			await new Promise((resolve) => setTimeout(resolve, 5000));
 		}
 	}
@@ -257,7 +285,8 @@ function render() {
 function count(id) {
 	const s = model.state;
 	const n = id === "settings" ? Object.keys(s.settings || {}).length : id === "server-plugins" ? (model.serverPlugins.plugins || []).length
-		: id === "plugins" ? (s.plugins || []).length : id === "skills" ? (s.skills || []).length : id === "tokens" ? (model.tokens.tokens || []).length : null;
+		: id === "plugins" ? (s.plugins || []).length : id === "skills" ? (s.skills || []).length : id === "tokens" ? (model.tokens.tokens || []).length
+		: id === "machines" ? (model.machines && model.machines.machines ? model.machines.machines.filter((m) => m.online).length : null) : null;
 	const trouble = id === "server-plugins" && (model.serverPlugins.plugins || []).some((p) => codeLook(p).accent === "error");
 	return n === null ? null : h("span.cfg-count" + (trouble ? ".c-error" : ""), null, String(n));
 }
@@ -268,6 +297,7 @@ function view() {
 	if (section === "plugins") return packagesView("plugins", "Plugins", "Client plugins every IED that follows this server loads (in the shared scope, under the app's).", model.state.plugins || [], "id");
 	if (section === "skills") return packagesView("skills", "Skills", "Skills every IED that follows this server finds (after the app's).", model.state.skills || [], "name");
 	if (section === "tokens") return tokensView();
+	if (section === "machines") return machinesView();
 	return overviewView();
 }
 
@@ -305,6 +335,27 @@ function overviewView() {
 					: h("p.muted", null, "No reader token yet: make one under Tokens for each IED."),
 				h("p.muted.cfg-small", null, ieds.length + " of " + readers.length + " following now. An IED that follows asks every 25 s."))),
 		model.serverPlugins.settingsProblem ? h("div.cfg-banner.c-error", null, "settings.json does not read: " + model.serverPlugins.settingsProblem) : null);
+}
+
+// Every machine that joined (docs/37): who is online, what each is, its IED build and update, its projects and Claude.
+function machinesView() {
+	const now = Date.now();
+	const note = "The IEDs that joined the owner's machines (machines.enabled on), each named by its reader token, with what its card says. The count is those online.";
+	if (!model.machines || model.machines.missing) return h("section.cfg-section", null, ...heading("Machines", note), h("p.muted", null, model.machines ? "This server is older than the machines: it lists none." : "Loading\u2026"));
+	const rows = machineRows(model.machines.machines, now);
+	if (!rows.length) return h("section.cfg-section", null, ...heading("Machines", note), h("p.muted", null, "No machine has joined: turn Join on in an IED's Settings > Environment > Machines."));
+	return h("section.cfg-section", null, ...heading("Machines", note),
+		h("div.cfg-machines", { role: "list" }, ...rows.map((m) => h("div.cfg-card.cfg-machine", { role: "listitem", dataset: { name: m.name } },
+			h("div.cfg-line", null,
+				h("span.dot" + (m.online ? ".saved" : ""), { title: m.online ? "Online" : "Offline" }),
+				h("span.mono.cfg-machine-name", null, m.name),
+				h("span.muted", null, m.seen + (m.host && m.host !== m.name ? " \u00b7 " + m.host : ""))),
+			field("System", [m.system, m.processor, m.memory].filter(Boolean).join(" \u00b7 ") || "-"),
+			field("IED", h("span", null, m.ied, m.behind ? h("span.cfg-tag.c-warn", { title: "Another machine of this kind of install runs a newer build" }, "behind") : null)),
+			m.job ? field("Update", h("span" + (m.job.state === "failed" ? ".c-error" : ""), null, m.job.state + (m.job.step && m.job.state === "running" ? " (" + m.job.step + ")" : "") + (m.job.message ? ": " + m.job.message : ""))) : null,
+			field("Projects", m.projects.length ? m.projects.join(", ") : "none", true),
+			m.claude ? field("Claude", m.claude) : null,
+			m.startedMs ? field("Started", ago(m.startedMs, now)) : null))));
 }
 
 function settingsView() {

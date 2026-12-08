@@ -1,0 +1,145 @@
+// project_message: which project's board a message goes to, and the task file it writes there - on folders made for
+// the test, since the board it writes is files and no service runs.
+
+include "messages/ProjectMessage.ch"
+include "TaskBoardService.ch"
+
+static FS::Path PmRoot() {
+	Core::StringBuilder folder;
+	folder.Append("ied-message-");
+	folder.AppendInt(Platform::UnixTimeNs());
+	return FS::TempDirectory() / folder.View();
+}
+
+static void PmWrite(const FS::Path& file, const char* text) {
+	FS::MakeDirectories(file.Parent().CStr());
+	FS::WriteFileAtomically(file.CStr(), (const void*)text, Core::StringView(text).ByteLength());
+}
+
+static IED::Project PmProject(const char* name, const char* folder, Core::StringView linkRoot) {
+	IED::Project project;
+	project.m_Name = Core::String(name);
+	project.m_Folder = Core::String(folder);
+	if (!linkRoot.IsEmpty()) {
+		project.m_Link = Core::String("@") + name;
+		project.m_LinkRoot = Core::String(linkRoot);
+	}
+	return project;
+}
+
+// A game repository using the engine of another, linked, and a tool of its own.
+static IED::Workspace PmGame(const FS::Path& root) {
+	FS::MakeDirectories((root / "game/.git").CStr());
+	FS::MakeDirectories((root / "game/tools/src").CStr());
+	FS::MakeDirectories((root / "claymore/.git").CStr());
+	FS::MakeDirectories((root / "claymore/Engine/src").CStr());
+	IED::Workspace ws;
+	ws.m_Id = Core::String("w1");
+	ws.m_Name = Core::String("Game");
+	ws.m_Root = Core::String((root / "game").View());
+	ws.m_Trusted = true;
+	ws.m_Projects.Push(PmProject("Game", "", Core::StringView("")));
+	ws.m_Projects.Push(PmProject("Tools", "tools", Core::StringView("")));
+	ws.m_Projects.Push(PmProject("Engine", "", (root / "claymore/Engine").View()));
+	return ws;
+}
+
+static Core::String PmRefusal(const IED::Workspace& ws, const char* want) {
+	try {
+		TaskBoard::FindMessageTarget(ws, Core::StringView(want));
+	}
+	catch (IED::RpcError& error) {
+		return error.m_Message;
+	}
+	return Core::String();
+}
+
+static Core::String PmFile(const TaskBoard::MessageTarget& target, const IED::Workspace& from, const char* fields) {
+	Serialization::DomDoc doc;
+	return TaskBoard::FileMessage(target, Serialization::ReadJson(Core::StringView(fields), doc).root, from, 1764720000000);
+}
+
+static Core::String PmRead(const FS::Path& file) {
+	FS::File opened(file.CStr(), "rb");
+	return opened.IsOpen() ? opened.ReadText() : Core::String();
+}
+
+[test("taskboard.message")]
+class ProjectMessageTests
+{
+	[test("a_projects_board_is_at_its_ied_folder_or_its_repository")]
+	public static void BoardFolder() {
+		FS::Path root = PmRoot();
+		FS::MakeDirectories((root / "claymore/.git").CStr());
+		FS::MakeDirectories((root / "claymore/Engine/src").CStr());
+		FS::MakeDirectories((root / "claymore/Editor/.ied").CStr());
+		assert_true(TaskBoard::BoardFolderOf((root / "claymore/Engine/src").View()) == (root / "claymore").Normalized().View(), "the top of its repository");
+		assert_true(TaskBoard::BoardFolderOf((root / "claymore/Editor").View()) == (root / "claymore/Editor").Normalized().View(), "a solution's .ied inside it");
+		FS::RemoveAll(root.CStr());
+	}
+
+	[test("a_message_goes_to_a_project_with_a_board_of_its_own")]
+	public static void Target() {
+		FS::Path root = PmRoot();
+		IED::Workspace ws = PmGame(root);
+		TaskBoard::MessageTarget target = TaskBoard::FindMessageTarget(ws, Core::StringView("Engine"));
+		assert_true(target.m_Project == "Engine" && target.m_Folder == (root / "claymore").Normalized().View(), target.m_Folder.CStr());
+		assert_true(TaskBoard::FindMessageTarget(ws, Core::StringView("@Engine")).m_Project == "Engine", "by its link too");
+		assert_true(PmRefusal(ws, "Tools").View().Contains(Core::StringView("ticket_create")), "a project sharing this board");
+		assert_true(PmRefusal(ws, "Game").View().Contains(Core::StringView("ticket_create")), "the workspace's own");
+		Core::String unknown = PmRefusal(ws, "Renderer");
+		assert_true(unknown.View().Contains(Core::StringView("no project Renderer")) && unknown.View().Contains(Core::StringView(": Engine")), unknown.CStr());
+		assert_true(!PmRefusal(ws, " ").IsEmpty(), "none named");
+		ws.m_Trusted = false;
+		assert_true(PmRefusal(ws, "Engine").View().Contains(Core::StringView("not trusted")), "an untrusted workspace reaches no folder");
+		FS::RemoveAll(root.CStr());
+	}
+
+	[test("the_task_file_is_written_on_its_board_after_the_others")]
+	public static void Filed() {
+		FS::Path root = PmRoot();
+		IED::Workspace ws = PmGame(root);
+		TaskBoard::MessageTarget target = TaskBoard::FindMessageTarget(ws, Core::StringView("Engine"));
+		FS::Path tasks = root / "claymore/.ied/tasks";
+		PmWrite(tasks / "board.json", "{\"format\":\"ied.taskboard/1\",\"nextId\":5,\"columns\":[{\"id\":\"backlog\",\"title\":\"Ideas\",\"kind\":\"open\"},{\"id\":\"ready\",\"title\":\"Ready\",\"kind\":\"ready\"},{\"id\":\"active\",\"title\":\"In Progress\",\"kind\":\"active\"},{\"id\":\"review\",\"title\":\"Review\",\"kind\":\"review\"},{\"id\":\"done\",\"title\":\"Done\",\"kind\":\"done\"}]}");
+		PmWrite(tasks / "T-7.json", "{\"format\":\"ied.task/1\",\"id\":\"T-7\",\"title\":\"Old\",\"column\":\"backlog\",\"rank\":1024}");
+		const Core::String boardBefore = PmRead(tasks / "board.json");
+		Core::String said = PmFile(target, ws, "{\"project\":\"Engine\",\"title\":\"Resize event lost\",\"description\":\"Win32 drops WM_SIZE\",\"priority\":\"high\"}");
+		assert_true(said.View().Contains(Core::StringView("Filed T-8 on Engine's board")) && said.View().Contains(Core::StringView("in Ideas")), said.CStr());
+		TaskBoard::Ticket read;
+		Core::String problem;
+		assert_true(TaskBoard::ReadTicket(PmRead(tasks / "T-8.json").View(), read, problem), problem.CStr());
+		assert_true(read.m_Title == "Resize event lost" && read.m_Priority == "high" && read.m_Column == "backlog" && read.m_Rank == 2048, "its fields, after T-7");
+		assert_true(read.m_Description.View().StartsWith(Core::StringView("From the workspace Game (")) && read.m_Description.View().EndsWith(Core::StringView("Win32 drops WM_SIZE")), read.m_Description.CStr());
+		assert_true(PmRead(tasks / "board.json") == boardBefore, "board.json is left to its own IED: the task files say the next id");
+		bool refused = false;
+		try {
+			PmFile(target, ws, "{\"title\":\"Run it\",\"column\":\"ready\"}");
+		}
+		catch (IED::RpcError& error) {
+			refused = true;
+		}
+		assert_true(refused && !FS::FileExists((tasks / "T-9.json").CStr()), "only its owner marks a task ready");
+		FS::RemoveAll(root.CStr());
+	}
+
+	[test("a_board_with_no_files_yet_is_made")]
+	public static void FirstOnBoard() {
+		FS::Path root = PmRoot();
+		IED::Workspace ws = PmGame(root);
+		Core::String said = PmFile(TaskBoard::FindMessageTarget(ws, Core::StringView("Engine")), ws, "{\"title\":\"First\"}");
+		assert_true(said.View().Contains(Core::StringView("Filed T-1")) && said.View().Contains(Core::StringView("in Backlog")), said.CStr());
+		assert_true(FS::FileExists((root / "claymore/.ied/tasks/T-1.json").CStr()), "its folder made");
+		PmWrite(root / "claymore/.ied/tasks/board.json", "not json");
+		assert_true(!FS::FileExists((root / "claymore/.ied/tasks/T-2.json").CStr()), "nothing yet");
+		bool refused = false;
+		try {
+			PmFile(TaskBoard::FindMessageTarget(ws, Core::StringView("Engine")), ws, "{\"title\":\"Second\"}");
+		}
+		catch (IED::RpcError& error) {
+			refused = true;
+		}
+		assert_true(refused && !FS::FileExists((root / "claymore/.ied/tasks/T-2.json").CStr()), "a board.json it cannot read is not written over");
+		FS::RemoveAll(root.CStr());
+	}
+}

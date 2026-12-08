@@ -1,0 +1,16 @@
+{
+"format": "ied.task/1",
+"id": "T-15",
+"title": "Decide whether a project a machine exposes is trusted for the chats other machines start there",
+"column": "backlog",
+"rank": 15360,
+"priority": "medium",
+"labels": ["machines","T-5","decision"],
+"description": "When another machine's chat starts a chat in a project this machine exposes (machines.projects, docs/37 \"Chats across machines\"), the master opens that project as `ied <path>` would; if the owner never trusted it on this machine, its chats run no commands, builds or plugin tools (docs/11 trust) - shell_run/build_run answer \"the workspace is not trusted\". machine_run (ied.machines) runs commands in an exposed project regardless, since exposing it is the owner's say.\n\nOwner's decision: should exposing a project (machines.projects) also trust it for chats (the master records trust when it opens it for another machine), or stay as it is (the owner trusts it once on that machine)? Then: implement in plugins/chat/code/chats/MachineChats.cf (or the host, generically) and update docs/37's open item.",
+"links": [
+{"kind":"file","ref":"docs/37-machines.md"},
+{"kind":"task","ref":"T-5"}
+],
+"createdMs": 1796706618866,
+"updatedMs": 1796706618866
+}

@@ -1,0 +1,10 @@
+{
+"format": "ied.task/1",
+"id": "T-7",
+"title": "make sure all work is committed and pushed",
+"column": "backlog",
+"rank": 7168,
+"description": "make sure all work is merged, committed, deployed, and pushed and clean up the copies of this workspace. also make sure the readme is a proper readme for the prop with instructions on how to set it up and so on. i think it was at one point but it looks like it got changed at some point.",
+"createdMs": 1796699536069,
+"updatedMs": 1796701209408
+}

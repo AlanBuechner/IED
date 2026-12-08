@@ -238,7 +238,92 @@ namespace Ied
 			AnswerJson(response, 200, ServerPluginsJson(config).View());
 			return;
 		}
+		if (IsMachinesPath(rest)) {
+			Machines(config->Machines(), rest, who, request, response);
+			return;
+		}
 		Package(config, rest, role, who, request, response);
+	}
+
+	bool IsMachinesPath(Core::StringView rest) {
+		const char*[3] heads = { "machines", "machine", "blobs" };
+		for (int32 i = 0; i < 3; ++i) {
+			Core::StringView head = Core::StringView(heads[i]);
+			if (rest == head || (rest.StartsWith(head) && rest.ByteLength() > head.ByteLength() && rest.ByteAt(head.ByteLength()) == '/')) return true;
+		}
+		return false;
+	}
+
+	static int64 QueryInt(const Http::Request& request, const char* name, int64 fallback) {
+		Core::StringView text = QueryValue(request.query.View(), Core::StringView(name));
+		int64 value = fallback;
+		if (text.IsEmpty() || !Core::ParseInt64(text, value)) return fallback;
+		return value;
+	}
+
+	// docs/37 "The config server's side": the machines (machines, machines/<name>/call), the caller as a machine (machine,
+	// machine/inbox, machine/replies/<id>) and the blobs (blobs/<hash>, blobs/missing). The caller is the machine its
+	// token names.
+	void ConfigApi::Machines(ConfigMachines* machines, Core::StringView rest, Core::StringView who, const Http::Request& request, Http::Response& response) {
+		Core::StringView after;
+		Core::StringView head = PathHead(rest, after);
+		if (head == "machines" && after.IsEmpty()) {
+			if (!ApiMethodIs(request, "GET", response)) return;
+			Core::StringView since = QueryValue(request.query.View(), Core::StringView("since"));
+			AnswerJson(response, 200, machines->ListJson(who, since, StateWaitMs(request)).View());
+			return;
+		}
+		if (head == "machines") {
+			Core::StringView verb;
+			Core::StringView name = PathHead(after, verb);
+			if (verb != "call" || name.IsEmpty()) {
+				ApiRefuse(response, 404, "not_found", Core::StringView("no such config API path (docs/37)"));
+				return;
+			}
+			if (!ApiMethodIs(request, "POST", response)) return;
+			ApiAnswer(response, machines->Call(who, name, request.BodyText()));
+			return;
+		}
+		if (head == "machine" && after.IsEmpty()) {
+			if (request.method.View() == "DELETE") {
+				ApiAnswer(response, machines->Leave(who));
+				return;
+			}
+			if (!ApiMethodIs(request, "PUT", response)) return;
+			ApiAnswer(response, machines->PutCard(who, request.BodyText()));
+			return;
+		}
+		if (head == "machine" && after == "inbox") {
+			if (!ApiMethodIs(request, "GET", response)) return;
+			Core::StringView version = QueryValue(request.query.View(), Core::StringView("machines"));
+			ApiAnswer(response, machines->Inbox(who, QueryInt(request, "after", 0), version, StateWaitMs(request)));
+			return;
+		}
+		if (head == "machine" && after.StartsWith(Core::StringView("replies/"))) {
+			if (!ApiMethodIs(request, "POST", response)) return;
+			ApiAnswer(response, machines->Reply(who, after.Substring(8, after.ByteLength() - 8), request.BodyText()));
+			return;
+		}
+		if (head == "blobs" && after == "missing") {
+			if (!ApiMethodIs(request, "POST", response)) return;
+			ApiAnswer(response, machines->Missing(request.BodyText()));
+			return;
+		}
+		if (head == "blobs" && !after.IsEmpty()) {
+			if (request.method.View() == "PUT") {
+				ApiAnswer(response, machines->PutBlob(after, request.BodyText()));
+				return;
+			}
+			if (!ApiMethodIs(request, "GET", response)) return;
+			Core::String bytes;
+			if (!machines->GetBlob(after, bytes)) {
+				ApiRefuse(response, 404, "not_found", Core::StringView("no such blob (each is kept a day after it was put)"));
+				return;
+			}
+			response.SetText(Core::StringView("application/octet-stream"), bytes.View());
+			return;
+		}
+		ApiRefuse(response, 404, "not_found", Core::StringView("no such config API path (docs/37)"));
 	}
 
 	// A browser signed in: a new admin token named for it, kept in its cookie; `by` (the token or link that signed it in)

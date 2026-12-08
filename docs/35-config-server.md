@@ -103,6 +103,8 @@ from the API, as an admin:
 - **Server plugins**: each with its version, state, code (active, failed, building, its builds), compile diagnostics and
   what it published; Remove.
 - **Plugins** and **Skills**: each with its version or hash and its files (a skill's `SKILL.md` readable in place); Remove.
+- **Machines** (2026-12-08, docs/37 "Settings > Environment > Machines"): each IED that joined - online or last seen,
+  system, processor, memory, IED build and update, projects, Claude - followed with the waiting `machines` request.
 - **Tokens**: name, role, made, last used; New token (a name and a role) shows the token once with Copy, saying
   that a token made again under a name replaces the old one; Revoke, never the last admin; a one-time sign-in link for
   another browser.

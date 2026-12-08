@@ -1,4 +1,4 @@
-// The Linux app (GtkApp.ch): desktop/App.cf's behaviour - windows, the server reached off the UI thread, the watch,
+// The Linux app (GtkApp.ch): desktop/App.cf's behavior - windows, the server reached off the UI thread, the watch,
 // relaunch - with Shell.h for the windows and shell_post for what other threads hand over.
 #if defined(PLATFORM_LINUX)
 include "App.ch"

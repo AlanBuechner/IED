@@ -198,6 +198,9 @@ namespace Mcp
 	// Whether a turn's mcp.ensure starts a server whose tools are not known yet: a stopped one, or one reached by URL that
 	// failed c_FailedUrlRetryMs ago or longer - a program that serves MCP while it runs (an editor) may have opened since.
 	bool EnsureStarts(ServerState state, bool http, int64 failedMs, int64 nowMs);
+	// Why a call found `config`'s server not running (`error`, from its start): a URL's server is a program IED does not start,
+	// so the text says to start that program first.
+	Core::String NotRunningText(const ServerConfig* config, Core::StringView error);
 	// A tool's inputSchema as the chat's validator can load it and a model takes it: the server's less the keywords Bedrock's
 	// validator does not know (unevaluatedProperties, $dynamicRef, ...; named in `note`), or {"type":"object"} with `note`.
 	Core::String UsableSchema(const Serialization::DomNode& schema, Core::String& note);

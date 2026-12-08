@@ -62,8 +62,8 @@ namespace Ied
 		public WorkspaceServer* Find(Core::StringView wsId) const;
 		// {state, pid, startedMs, restarts, exitCode?, problem?, log}, or null for a workspace with no server.
 		public Core::String StateJson(Core::StringView wsId) const;
-		// Waits (the lock released) until `wsId`'s server is ready, at most `ms`: false when it is not open, failed, or
-		// still not ready; its port and secret otherwise.
+		// Without the lock (it takes it, and lets it go while it waits): waits until `wsId`'s server is ready, at most `ms`:
+		// false when it is not open, failed, or still not ready; its port and secret otherwise.
 		public bool AwaitReady(Core::StringView wsId, int64 ms, int32& port, Core::String& secret);
 		// The server stopped and started again (also a failed one's restart).
 		public void Restart(Core::StringView wsId);

@@ -159,6 +159,8 @@ namespace C4Compiler
 			info.kind = SymbolKind::Function;
 			info.definingUnit = ctx.unitId;
 			info.declNode = &fn;
+			// A file-scope static is its file's own (D4): it stands beside another file's type of its name (BUG-519).
+			info.isStatic = fn.IsStatic() && !fn.IsExtensionMethod() && ctx.scope->HoldsFileStatics();
 			if (!ctx.scope->Register(key, info)) ErrorAt(ctx, &fn, Redefinition(ctx, "function", firstName));
 
 			// A body-less declaration in a HEADER: the entry may already exist with a different visibility

@@ -28,6 +28,9 @@ Naming (the owner's convention, for C4 and C++)
 - Bedrock's API keeps the names it has (`Serialization::ReadJson(text, doc).root`): use them as they are.
 - A project's own rules win where they are more specific, and other languages keep their own idiom (Go's exported names, Rust's `snake_case`); read the code beside you before you name.
 
+Language
+- American English only: in code, comments, docs, commit messages, UI text and identifiers (`color`, not `colour`; `initialize`, not `initialise`; `Behavior`, not `Behaviour`). Fix misspellings you find along the way, in what you touch.
+
 Comments
 - Minimal. Code explains itself through names and structure. A comment says *why*, in one short line, only when the code cannot.
 - No doc-comment blocks on every function. Section dividers are fine for grouping at file level.

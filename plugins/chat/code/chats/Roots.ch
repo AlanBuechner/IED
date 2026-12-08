@@ -72,4 +72,7 @@ namespace Ai
 	// Which of the plugins' `ids` plugins:/<name>/ names: the one that is `name`, else the only one ending in ".<name>"
 	// ("gpu" for ied.gpu, as its skill is named); -1 for none or several.
 	int64 FindPluginId(const Core::Array<Core::String>& ids, Core::StringView name);
+	// Why plugins:/<name>/ cannot be read when `name` climbs out of the plugins' folder ("..", "."), naming the roots that
+	// reach other files; empty for a plugin's name.
+	Core::String ClimbOutProblem(Core::StringView name);
 }

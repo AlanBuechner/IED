@@ -1,0 +1,15 @@
+{
+"format": "ied.task/1",
+"id": "T-9",
+"title": "project_list lists the other open workspaces again (or stops claiming to)",
+"column": "backlog",
+"rank": 9216,
+"priority": "low",
+"description": "`project_list` (plugins/chat/code/aitools/ProjectTools.cf `ListRun`, ~line 79) says it lists \"Other open workspaces\", from `IED::Workspaces()`. Every open workspace runs in its own server process (docs/01, `tools/server-checks/tests/test_servers.py` \"a workspace server has its own workspace alone\"), so in a workspace server that list only ever holds the caller's own workspace, and the section never shows. Found while doing T-4.\n\nEither ask the master for the open workspaces (a new control-pipe call, `master.workspaces`, next to `master.open` in src/host/Control.cf; it touches the IPC protocol, so design it in docs/10 first) or drop the claim from the tool's description (`ProjectSpec(\"project_list\", ...)` ~line 396) and from docs/13.\n\nWorks when: with two workspaces open (`--workspace a --workspace b`), project_list in a's chat names b, checked in a server check. Or, if the claim is dropped, neither the description nor docs/13 mentions other workspaces.",
+"links": [
+{"kind":"file","ref":"plugins/chat/code/aitools/ProjectTools.cf"},
+{"kind":"task","ref":"T-4"}
+],
+"createdMs": 1796701959072,
+"updatedMs": 1796701959072
+}

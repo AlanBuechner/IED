@@ -162,6 +162,8 @@ namespace Ied
 			m_Server->m_Settings->AppFileChanged();
 			return Core::String("{}");
 		}
+		// A master plugin's IED::CallInWorkspace: a binding of this server's plugins, for the workspace `wsId`.
+		if (method == "binding") return WorkspaceBinding(params);
 		throw RpcError(ErrorCode::NotFound, (Core::String("no method '") + method + "' (a workspace server's pipe is its master's)").View());
 	}
 
@@ -184,6 +186,61 @@ namespace Ied
 		Serialization::DomNode value = params.Member(name);
 		if (value.Kind() != Serialization::DomKind::String || value.AsView().IsEmpty()) throw RpcError(ErrorCode::BadRequest, (Core::String("needs ") + name).View());
 		return Core::String(value.AsView());
+	}
+
+	// master.machines.<verb>: state, call {machine, method, params, timeoutMs}, putFile {path}, getFile {hash, path},
+	// missing {hashes}. No server lock is held: a call waits for another machine.
+	Core::String Control::MachinesCall(Core::StringView verb, const Serialization::DomNode& params) {
+		MachineLink* link = m_Server->m_MachineLink;
+		if (!link) throw RpcError(ErrorCode::Unavailable, "this server has no machines' link");
+		if (verb == "state") return link->StateJson();
+		Core::String problem;
+		if (verb == "call") {
+			Core::String result;
+			Serialization::DomNode sent = params.Member("params");
+			Core::String paramsJson = sent.IsValid() ? NodeJson(sent) : Core::String("{}");
+			if (!link->Call(Required(params, "machine").View(), Required(params, "method").View(), paramsJson.View(), params.Member("timeoutMs").AsInt(), result, problem)) throw RpcError(ErrorCode::Unavailable, problem.View());
+			return (Core::String("{\"result\":") + result.View()) + "}";
+		}
+		if (verb == "putFile") {
+			Core::String hash;
+			if (!link->PutFile(Required(params, "path").View(), hash, problem)) throw RpcError(ErrorCode::Unavailable, problem.View());
+			return (Core::String("{\"hash\":") + JsonString(hash.View()).View()) + "}";
+		}
+		if (verb == "getFile") {
+			if (!link->GetFile(Required(params, "hash").View(), Required(params, "path").View(), problem)) throw RpcError(ErrorCode::Unavailable, problem.View());
+			return Core::String("{}");
+		}
+		if (verb == "missing") {
+			Core::String missing;
+			Serialization::DomNode hashes = params.Member("hashes");
+			if (!link->Missing((hashes.IsValid() ? NodeJson(hashes) : Core::String("[]")).View(), missing, problem)) throw RpcError(ErrorCode::Unavailable, problem.View());
+			return (Core::String("{\"missing\":") + missing.View()) + "}";
+		}
+		throw RpcError(ErrorCode::NotFound, (Core::String("no method 'master.machines.") + verb + "'").View());
+	}
+
+	// {wsId, name, args, waitMs} -> {result}: the binding's provider for that workspace called with `args` and `wsId`.
+	Core::String Control::WorkspaceBinding(const Serialization::DomNode& params) {
+		Core::String wsId = Required(params, "wsId");
+		Core::String name = Required(params, "name");
+		Serialization::DomNode given = params.Member("args");
+		JsonWriter args;
+		args.BeginObject();
+		for (int64 i = 0; given.Kind() == Serialization::DomKind::Object && i < given.Count(); ++i)
+			if (given.KeyAt(i) != "wsId") args.RawField(Core::String(given.KeyAt(i)).CStr(), NodeJson(given.ValueAt(i)).View());
+		args.Field("wsId", wsId.View());
+		args.EndObject();
+		int64 wait = params.Member("waitMs").AsInt();
+		if (wait <= 0) wait = IED::c_BindingWaitMs;
+		Threading::LockGuard guard(m_Server->m_Lock);
+		Workspace* ws = m_Server->m_Workspaces->Find(wsId.View());
+		if (!ws) throw RpcError(ErrorCode::NotFound, ((Core::String("no workspace ") + wsId.View()) + " in this server").View());
+		CodeInstance* provider = m_Server->m_Code->Provider(ws, name.View());
+		if (!provider) throw RpcError(ErrorCode::NotFound, ((Core::String("no plugin of the workspace's server provides the server binding '") + name.View()) + "'").View());
+		IED::Result result = InvokeBindingWithin(m_Server, provider, name.View(), args.View(), NeverStopped(), wait);
+		if (!result.Ok()) throw RpcError(ErrorCode::PluginError, result.m_Error.View());
+		return (Core::String("{\"result\":") + result.m_Json.View()) + "}";
 	}
 
 	Core::String Control::MasterCall(Core::StringView method, const Serialization::DomNode& params) {
@@ -235,6 +292,8 @@ namespace Ied
 			m_Server->m_Presence->Add(level.IsEmpty() ? Core::StringView("info") : level.View(), text.View());
 			return Core::String("{}");
 		}
+		// The machines (docs/37): a workspace server's plugins reach them through the master's link.
+		if (method.StartsWith(Core::StringView("master.machines."))) return MachinesCall(method.Substring(16, method.ByteLength() - 16), params);
 		if (method == "master.relaunch") {
 			Core::String reason = Core::String(params.Member("reason").AsView());
 			Threading::LockGuard guard(m_Server->m_Lock);

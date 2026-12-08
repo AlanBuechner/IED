@@ -326,7 +326,7 @@ namespace Ai
 
 	static ToolOutcome MembersRun(const ToolInvocation& call) {
 		CodeQuery query = CodeQuery(call.m_Ws);
-		CodeTarget target = TargetOf(query, call.m_Args);
+		CodeTarget target = TypeTargetOf(query, call.m_Args);
 		CodeSymbol* type = TypeOf(query, target);
 		int64 limit = call.m_Args.Member("limit").IsValid() ? call.m_Args.Member("limit").AsInt() : c_CodeMembersDefault;
 		limit = limit < 1 ? 1 : limit > c_CodeMembersMost ? c_CodeMembersMost : limit;

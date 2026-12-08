@@ -16,6 +16,16 @@ namespace Ai
 	void AddChatTools(ToolRegistry& registry, Chats* chats, Chat* chat);
 	// A turn's answer: its text segments, joined.
 	Core::String AnswerOf(const Turn* turn);
+	// `c2 "Port Ring.h" (agent, idle, 3 turns)`.
+	void DescribeChat(Core::StringBuilder& out, const Chat* chat);
+	// What chat_read answers: the chat described, then its last `most` turns whole - each message and its answer.
+	Core::String ChatReadText(const IED::Workspace& ws, Chat* chat, int64 most);
+	// chat_read's `turns`, within 1 and kChatReadTurnsMost (1 when absent).
+	int64 ReadTurnsArg(const Serialization::DomNode& args);
+	// The hops of a message `self` sends now: one more than the turn it is in got.
+	int64 NextHops(const Chat* self);
+	// What a send that requires a reply tells its sender: the reply it is owed now, how to wait for it, the count.
+	void AppendRequired(Core::StringBuilder& said, int64 hops);
 	// Where a message `hops` long in a chain of chats messaging each other stands, as the model is told it with the
 	// message or the send: "message 2 of at most 3 in a row between chats ...".
 	Core::String ChainNote(int64 hops);

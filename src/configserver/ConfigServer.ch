@@ -11,6 +11,7 @@
 // CatalogChanged.
 
 include "ConfigAccess.ch"
+include "ConfigMachines.ch"
 include "ConfigPackages.ch"
 include "fs/Watching.ch"
 include "settings/Catalog.ch"
@@ -27,13 +28,6 @@ namespace Ied
 		public Core::String m_Hash;
 	}
 
-	// What a deploy or a removal came to: an HTTP status and a JSON body.
-	class ConfigOutcome
-	{
-		public int32 m_Status;
-		public Core::String m_Json;
-	}
-
 	class ConfigServer
 	{
 		[operator("create")] public void Init() {}
@@ -45,6 +39,8 @@ namespace Ied
 		// The server stops: requests waiting for a version answer now.
 		public void Stop();
 		public const FS::Path& Root() const { return m_Root; }
+		// The owner's machines meeting here (docs/37).
+		public ConfigMachines* Machines() const { return m_Machines; }
 
 		// Reads what is served again; requests waiting for a version wake when it changed.
 		public void Rescan();
@@ -98,6 +94,7 @@ namespace Ied
 
 		private Server* m_Server;
 		private FS::Path m_Root;
+		private ConfigMachines* m_Machines;
 		private FolderWatch m_Watch;
 		private Threading::Mutex m_WriteLock;   // deploys, removals, publishes: one at a time
 		private Threading::Mutex m_ScanLock;    // one scan at a time

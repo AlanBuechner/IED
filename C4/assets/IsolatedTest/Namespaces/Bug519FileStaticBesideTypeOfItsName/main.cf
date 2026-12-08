@@ -1,0 +1,9 @@
+int32 FromA();
+int32 FromB();
+
+int32 main() {
+	if (FromA() != 8) return 1;    // a.cf's type Shared::Value, beside b.cf's static function of its name
+	if (FromB() != 15) return 2;   // b.cf's own function
+	printf("STATIC BESIDE TYPE OK\n");
+	return 0;
+}

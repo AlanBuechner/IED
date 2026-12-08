@@ -81,11 +81,25 @@ namespace WebSearch
 		return Core::String(date);
 	}
 
+	// The sites whose engines link to their own pages by path alone, and the origin such a path is on.
+	const char* c_BraveEngine = "brave";
+	const char* c_BraveOrigin = "https://search.brave.com";
+
+	Core::String HitUrl(Core::StringView url, Core::StringView engine) {
+		Core::StringView path = url;
+		if (url.StartsWith(Core::StringView("http:///")) || url.StartsWith(Core::StringView("https:///"))) {
+			const int64 at = url.IndexOf(Core::StringView(":///")) + 3;
+			path = url.Substring(at, url.ByteLength() - at);
+		}
+		if (!path.StartsWith(Core::StringView("/")) || path.StartsWith(Core::StringView("//")) || engine != c_BraveEngine) return Core::String(url);
+		return Core::String(c_BraveOrigin) + path;
+	}
+
 	static void ReadHits(const Serialization::DomNode& list, SearchResults& results) {
 		for (int64 i = 0; i < list.Count(); ++i) {
 			Serialization::DomNode item = list.At(i);
 			SearchHit hit;
-			hit.m_Url = Core::String(item.Member("url").AsView());
+			hit.m_Url = HitUrl(item.Member("url").AsView(), item.Member("engine").AsView());
 			if (hit.m_Url.IsEmpty()) continue;
 			hit.m_Title = OneLine(item.Member("title").AsView(), c_TitleBytes);
 			hit.m_Content = OneLine(item.Member("content").AsView(), c_SnippetBytes);

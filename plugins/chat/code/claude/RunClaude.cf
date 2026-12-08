@@ -3,6 +3,7 @@ include "run/Run.ch"
 include "run/Effort.ch"
 include "aitools/Images.ch"
 include "Pacing.ch"
+include "ClaudeMachine.ch"
 
 namespace Ai
 {
@@ -84,28 +85,22 @@ namespace Ai
 			m_Claude->m_Model = model;
 			m_Claude->m_Effort = effort;
 			m_Claude->m_SystemHash = hash;
-			Core::Array<Core::String> command = FindClaude(ClaudeCommandSetting(m_Context->Setting(Core::StringView("ai.claude.command"), Core::StringView("")).View()));
-			if (command.IsEmpty()) {
-				problem = Core::String("no Claude Code CLI was found: install it, or set ai.claude.command");
-				IED::HostLock guard(*m_Context);
-				m_ClaudeBlocked = problem;
-				m_ClaudeBlockedStop = Core::String("no_claude_cli");
-				return false;
-			}
-			bool signedIn = false;
-			Core::String method = ClaudeAuthMethod(command, m_Ws.m_Root.View(), signedIn);
+			// This machine's CLI, or another machine's where ai.claude.machine says (docs/37 "Chats across machines").
+			ClaudeHost host;
+			ClaudeHere here;
+			Core::String stop;
+			const bool chosen = ChooseClaudeHost(m_Context, m_Ws.m_Root.View(), host, here, problem, stop);
 			{
 				IED::HostLock guard(*m_Context);
-				m_Chats->m_Claude->TookAuth(signedIn, method.View());
+				if (here.m_Asked && !host.Remote()) m_Chats->m_Claude->TookAuth(here.m_SignedIn, here.m_Method.View());
+				if (!chosen) {
+					m_ClaudeBlocked = problem;
+					m_ClaudeBlockedStop = stop;
+					return false;
+				}
+				if (host.Remote()) UiNote(Core::StringView("routing"), ((Core::String("Claude Code runs on ") + host.m_Machine.View()) + " (ai.claude.machine): its lines go through the config server").View());
 			}
-			if (!signedIn || !IsSubscriptionAuth(method.View())) {
-				problem = NotSubscription(signedIn ? method.View() : Core::StringView(""));
-				IED::HostLock guard(*m_Context);
-				m_ClaudeBlocked = problem;
-				m_ClaudeBlockedStop = Core::String("not_subscription");
-				return false;
-			}
-			if (!m_Claude->Start(command, m_Ws.m_Root.View(), file.View(), problem)) {
+			if (!m_Claude->Start(host, m_Ws.m_Root.View(), file.View(), problem)) {
 				if (m_Claude->m_SessionId.IsEmpty()) return false;
 				m_Context->Log(((Core::String("Claude Code could not resume session ") + m_Claude->m_SessionId.View()) + " (" + problem.View() + "); a new one is told the chat so far").View());
 				IED::HostLock guard(*m_Context);
@@ -114,7 +109,7 @@ namespace Ai
 				m_ClaudeSent = 0;
 				problem = Core::String();
 			}
-			if (!m_Claude->Running() && !m_Claude->Start(command, m_Ws.m_Root.View(), file.View(), problem)) return false;
+			if (!m_Claude->Running() && !m_Claude->Start(host, m_Ws.m_Root.View(), file.View(), problem)) return false;
 		}
 		return m_Claude->m_Model == model || m_Claude->SetModel(model.View(), problem);
 	}

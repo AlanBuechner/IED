@@ -1,0 +1,708 @@
+include "MachineUpdates.ch"
+include "api/Relaunching.ch"
+include "api/Contributions.ch"
+include "api/Workspace.ch"
+include "api/MachineLock.ch"
+
+namespace Machines
+{
+	const char* c_InstallRecordFile = "install.json";
+	const char* c_LastJobFile = "update-job.json";
+	const int64 c_GitMs = 15000;
+	const int64 c_SaidBytes = 300;   // of a failed command's last line, in its job's message
+
+	static int64 UpdateNowMs() { return Platform::UnixTimeNs() / 1000000; }
+
+	static bool OnWindows() {
+#if defined(PLATFORM_LINUX)
+		return false;
+#else
+		return true;
+#endif
+	}
+
+	static bool IsSourceCheckout(Core::StringView folder) {
+		if (folder.IsEmpty()) return false;
+		FS::Path root = FS::Path(folder);
+		const bool git = FS::IsDirectory((root / Core::StringView(".git")).CStr()) || FS::FileExists((root / Core::StringView(".git")).CStr());
+		return git && FS::IsDirectory((root / Core::StringView("C4/C4Lib/src")).CStr()) && FS::FileExists((root / Core::StringView("src/nuke.toml")).CStr());
+	}
+
+	static Process::Output Git(Core::StringView checkout, const Core::Array<Core::String>& arguments, int64 ms) {
+		Process::StartInfo info;
+		info.program = Core::String("git");
+		info.arguments = arguments;
+		info.workingDirectory = Core::String(checkout);
+		info.errors = Process::Redirect::ToOutput;
+		return Process::Run(info, (int32)ms);
+	}
+
+	static Core::String GitHead(Core::StringView checkout) {
+		Core::Array<Core::String> arguments;
+		arguments.Push(Core::String("rev-parse"));
+		arguments.Push(Core::String("HEAD"));
+		Process::Output out = Git(checkout, arguments, c_GitMs);
+		return out.exitCode == 0 ? Core::String(out.output.View().Trimmed()) : Core::String();
+	}
+
+	// The commit's time (git's committer date) as Unix ms; -1 when git cannot say.
+	static int64 CommitMs(Core::StringView checkout, Core::StringView commit) {
+		Core::Array<Core::String> arguments;
+		arguments.Push(Core::String("show"));
+		arguments.Push(Core::String("-s"));
+		arguments.Push(Core::String("--format=%ct"));
+		arguments.Push(Core::String(commit.IsEmpty() ? Core::StringView("HEAD") : commit));
+		Process::Output out = Git(checkout, arguments, c_GitMs);
+		if (out.exitCode != 0) return -1;
+		Core::StringView digits = out.output.View().Trimmed();
+		int64 seconds = 0;
+		for (int64 i = 0; i < digits.ByteLength(); ++i) {
+			if (digits.ByteAt(i) < '0' || digits.ByteAt(i) > '9') return -1;
+			seconds = seconds * 10 + (digits.ByteAt(i) - '0');
+		}
+		return digits.IsEmpty() ? -1 : seconds * 1000;
+	}
+
+	// --- What this IED is --------------------------------------------------------------------------------------------
+
+	InstallInfo ReadInstall(Core::StringView home) {
+		InstallInfo info;
+		info.m_BuildMs = -1;
+		info.m_Kind = Core::String("unknown");
+		if (IsSourceCheckout(home)) {
+			info.m_Kind = Core::String("source");
+			info.m_Source = Core::String(home);
+			info.m_Why = Core::String("IED runs from its source checkout itself, whose programs it holds open: pull and build it there, then restart IED");
+			return info;
+		}
+		FS::Path record = FS::Path(home) / Core::StringView(c_InstallRecordFile);
+		if (home.IsEmpty() || !FS::FileExists(record.CStr())) {
+			info.m_Why = Core::String("no install.json in IED's folder says how it was installed: install it with nuke install-ied from a checkout, or from a release (docs/21)");
+			return info;
+		}
+		FS::File opened = FS::File(record.CStr(), "rb");
+		Core::String text = opened.ReadText();
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(text.View(), *doc);
+		if (!read.Ok()) {
+			info.m_Why = Core::String("IED's install.json does not read");
+			return info;
+		}
+		info.m_Commit = Core::String(read.root.Member("commit").AsView());
+		Serialization::DomNode dist = read.root.Member("dist");
+		if (dist.Kind() == Serialization::DomKind::Object) {
+			info.m_Kind = Core::String("dist");
+			info.m_Server = Core::String(dist.Member("server").AsView());
+			while (info.m_Server.View().EndsWith(Core::StringView("/"))) info.m_Server = Core::String(info.m_Server.View().Substring(0, info.m_Server.ByteLength() - 1));
+			info.m_Owner = Core::String(dist.Member("owner").AsView());
+			info.m_Product = Core::String(read.root.Member("product").AsView());
+			if (info.m_Product.IsEmpty()) info.m_Product = Core::String("ied");
+			info.m_Version = Core::String(read.root.Member("version").AsView());
+			info.m_BuildMs = IsoTimeMs(read.root.Member("built").AsView());
+			if (info.m_Server.IsEmpty() || info.m_Owner.IsEmpty()) info.m_Why = Core::String("its install.json names no release server and owner to update from");
+			return info;
+		}
+		info.m_Source = Core::String(read.root.Member("source").AsView());
+		if (info.m_Source.IsEmpty()) {
+			info.m_Why = Core::String("IED's install.json names neither a source checkout nor a release server");
+			return info;
+		}
+		info.m_Kind = Core::String("checkout");
+		info.m_BuildMs = read.root.Member("installedMs").AsInt();
+		if (!IsSourceCheckout(info.m_Source.View())) info.m_Why = ((Core::String("the checkout IED was installed from (") + info.m_Source.View()) + ") is not one any more");
+		return info;
+	}
+
+	Core::String InstallerUrl(const InstallInfo& info, bool windows) {
+		Core::StringBuilder url;
+		url.Append(info.m_Server.View());
+		url.Append("/api/packages/");
+		url.Append(info.m_Owner.View());
+		url.Append("/generic/");
+		url.Append(info.m_Product.View());
+		url.Append(windows ? "/latest/install.ps1" : "/latest/install.sh");
+		return url.ToString();
+	}
+
+	static UpdateStep MakeStep(const char* kind, Core::StringView title) {
+		UpdateStep step;
+		step.m_Kind = Core::String(kind);
+		step.m_Title = Core::String(title);
+		return step;
+	}
+
+	Core::Array<UpdateStep> PlanUpdate(const InstallInfo& info, Core::StringView home, bool windows) {
+		Core::Array<UpdateStep> steps;
+		if (!info.m_Why.IsEmpty()) return steps;
+		if (info.m_Kind == "checkout") {
+			UpdateStep pull = MakeStep("pull", Core::StringView("git pull --ff-only"));
+			pull.m_Argv.Push(Core::String("git"));
+			pull.m_Argv.Push(Core::String("pull"));
+			pull.m_Argv.Push(Core::String("--ff-only"));
+			pull.m_Cwd = info.m_Source;
+			steps.Push(pull);
+			steps.Push(MakeStep("install", Core::StringView("nuke install-ied")));
+		}
+		else if (info.m_Kind == "dist") {
+			UpdateStep installer = MakeStep("installer", Core::StringView("the release's installer"));
+			Core::String url = InstallerUrl(info, windows);
+			if (windows) {
+				installer.m_Argv.Push(Core::String("powershell.exe"));
+				installer.m_Argv.Push(Core::String("-NoProfile"));
+				installer.m_Argv.Push(Core::String("-ExecutionPolicy"));
+				installer.m_Argv.Push(Core::String("Bypass"));
+				installer.m_Argv.Push(Core::String("-Command"));
+				installer.m_Argv.Push((Core::String("irm ") + url.View()) + " | iex");
+			}
+			else {
+				installer.m_Argv.Push(Core::String("sh"));
+				installer.m_Argv.Push(Core::String("-c"));
+				installer.m_Argv.Push((Core::String("curl -fsSL '") + url.View()) + "' | sh");
+			}
+			installer.m_Cwd = Core::String(home);
+			installer.m_Env.Push(Core::String("DIST_DIR=") + home);
+			steps.Push(installer);
+		}
+		else return steps;
+		steps.Push(MakeStep("relaunch", Core::StringView("relaunch IED")));
+		return steps;
+	}
+
+	static int64 Digits(Core::StringView text, int64 at, int64 count) {
+		if (at + count > text.ByteLength()) return -1;
+		int64 value = 0;
+		for (int64 i = at; i < at + count; ++i) {
+			const int32 c = text.ByteAt(i);
+			if (c < '0' || c > '9') return -1;
+			value = value * 10 + (c - '0');
+		}
+		return value;
+	}
+
+	// Days from 1970-01-01 to a civil date (Howard Hinnant's days_from_civil).
+	static int64 DaysFromCivil(int64 year, int64 month, int64 day) {
+		const int64 y = month <= 2 ? year - 1 : year;
+		const int64 era = (y >= 0 ? y : y - 399) / 400;
+		const int64 yoe = y - era * 400;
+		const int64 doy = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
+		const int64 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+		return era * 146097 + doe - 719468;
+	}
+
+	int64 IsoTimeMs(Core::StringView text) {
+		// YYYY-MM-DDTHH:MM:SS, then fractions, then Z or +HH:MM / -HH:MM.
+		const int64 year = Digits(text, 0, 4);
+		const int64 month = Digits(text, 5, 2);
+		const int64 day = Digits(text, 8, 2);
+		const int64 hour = Digits(text, 11, 2);
+		const int64 minute = Digits(text, 14, 2);
+		const int64 second = Digits(text, 17, 2);
+		if (year < 0 || month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) return -1;
+		if (text.ByteAt(4) != '-' || text.ByteAt(7) != '-' || (text.ByteAt(10) != 'T' && text.ByteAt(10) != ' ') || text.ByteAt(13) != ':' || text.ByteAt(16) != ':') return -1;
+		int64 at = 19;
+		if (at < text.ByteLength() && text.ByteAt(at) == '.') {
+			at += 1;
+			while (at < text.ByteLength() && text.ByteAt(at) >= '0' && text.ByteAt(at) <= '9') at += 1;
+		}
+		int64 offsetMinutes = 0;
+		if (at < text.ByteLength()) {
+			const int32 sign = text.ByteAt(at);
+			if (sign == 'Z') at += 1;
+			else if (sign == '+' || sign == '-') {
+				const int64 offsetHours = Digits(text, at + 1, 2);
+				const int64 offsetMins = Digits(text, at + 4, 2);
+				if (offsetHours < 0 || offsetMins < 0 || text.ByteAt(at + 3) != ':') return -1;
+				offsetMinutes = (offsetHours * 60 + offsetMins) * (sign == '-' ? -1 : 1);
+				at += 6;
+			}
+			else return -1;
+		}
+		if (at != text.ByteLength()) return -1;
+		const int64 seconds = DaysFromCivil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offsetMinutes * 60;
+		return seconds * 1000;
+	}
+
+	Core::String NewerBuildAnnounced(Core::StringView listJson, Core::StringView self, Core::StringView kind, Core::StringView commit, int64 buildMs) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(listJson, *doc);
+		if (!read.Ok() || read.root.Kind() != Serialization::DomKind::Array || buildMs < 0) return Core::String();
+		Core::String newest;
+		int64 newestMs = buildMs;
+		for (int64 i = 0; i < read.root.Count(); ++i) {
+			Serialization::DomNode machine = read.root.At(i);
+			if (machine.Member("name").AsView() == self) continue;
+			Serialization::DomNode update = machine.Member("card").Member("plugins").Member("ied.machines").Member("update");
+			if (update.Member("install").AsView() != kind) continue;
+			const Core::StringView theirs = update.Member("commit").AsView();
+			const int64 theirMs = update.Member("buildMs").AsInt();
+			if (!theirs.IsEmpty() && theirs == commit) continue;
+			if (theirMs > newestMs) {
+				newestMs = theirMs;
+				newest = Core::String(machine.Member("name").AsView());
+			}
+		}
+		return newest;
+	}
+
+	// --- The updates of this machine ----------------------------------------------------------------------------------
+
+	void Updates::Init(IED::PluginContext* context, Core::StringView home) {
+		this.m_Context = context;
+		this.m_Home = Core::String(home);
+		this.m_Info = ReadInstall(home);
+		this.m_Job = nullptr;
+		// The build's own time: the commit's, from git (the record's time is when it was installed).
+		if (m_Info.m_Kind == "source") {
+			m_Info.m_Commit = GitHead(m_Info.m_Source.View());
+			m_Info.m_BuildMs = CommitMs(m_Info.m_Source.View(), m_Info.m_Commit.View());
+		}
+		else if (m_Info.m_Kind == "checkout" && m_Info.m_Why.IsEmpty() && !m_Info.m_Commit.IsEmpty()) {
+			const int64 committed = CommitMs(m_Info.m_Source.View(), m_Info.m_Commit.View());
+			if (committed > 0) m_Info.m_BuildMs = committed;
+		}
+		ReadLastJob();
+	}
+
+	// The job a relaunch ended: what it came to, kept across the relaunch.
+	void Updates::ReadLastJob() {
+		FS::Path file = FS::Path(m_Context->StateFolder().View()) / Core::StringView(c_LastJobFile);
+		if (!FS::FileExists(file.CStr())) return;
+		FS::File opened = FS::File(file.CStr(), "rb");
+		Core::String text = opened.ReadText();
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(text.View(), *doc);
+		if (!read.Ok()) return;
+		UpdateJob* job = new UpdateJob();
+		job->m_Id = Core::String(read.root.Member("id").AsView());
+		job->m_From = Core::String(read.root.Member("from").AsView());
+		job->m_State = Core::String(read.root.Member("state").AsView());
+		job->m_Step = Core::String(read.root.Member("step").AsView());
+		job->m_Message = Core::String(read.root.Member("message").AsView());
+		job->m_StartedMs = read.root.Member("startedMs").AsInt();
+		job->m_EndedMs = read.root.Member("endedMs").AsInt();
+		m_Job = job;
+	}
+
+	void Updates::WriteLastJob() {
+		Core::String text;
+		{
+			Threading::LockGuard guard(m_Lock);
+			IED::JsonWriter json;
+			WriteJob(json);
+			text = json.ToString();
+		}
+		FS::Path file = FS::Path(m_Context->StateFolder().View()) / Core::StringView(c_LastJobFile);
+		if (!FS::WriteFileAtomically(file.CStr(), (const void*)text.CStr(), text.ByteLength())) m_Context->Log((Core::String("could not keep the update's job in ") + file.View()).View());
+	}
+
+	bool Updates::AutoOn() { return m_Context->Setting(Core::StringView("machines.autoUpdate"), Core::StringView("")).View().Trimmed() == "true"; }
+
+	// What this build is, inside an object: the card's and updateState's.
+	void Updates::WriteBuildFields(IED::JsonWriter& json, bool autoOn) {
+		json.Field("install", m_Info.m_Kind.View());
+		if (!m_Info.m_Commit.IsEmpty()) json.Field("commit", m_Info.m_Commit.View());
+		if (m_Info.m_BuildMs > 0) json.IntField("buildMs", m_Info.m_BuildMs);
+		if (!m_Info.m_Version.IsEmpty()) json.Field("version", m_Info.m_Version.View());
+		json.BoolField("can", m_Info.m_Why.IsEmpty());
+		if (!m_Info.m_Why.IsEmpty()) json.Field("why", m_Info.m_Why.View());
+		json.BoolField("auto", autoOn);
+	}
+
+	// With m_Lock held.
+	void Updates::WriteJob(IED::JsonWriter& json) {
+		json.BeginObject();
+		json.Field("id", m_Job->m_Id.View());
+		json.Field("from", m_Job->m_From.View());
+		json.Field("state", m_Job->m_State.View());
+		json.Field("step", m_Job->m_Step.View());
+		if (!m_Job->m_Message.IsEmpty()) json.Field("message", m_Job->m_Message.View());
+		json.IntField("startedMs", m_Job->m_StartedMs);
+		if (m_Job->m_EndedMs > 0) json.IntField("endedMs", m_Job->m_EndedMs);
+		json.EndObject();
+	}
+
+	Core::String Updates::CardJson() {
+		const bool autoOn = AutoOn();
+		Threading::LockGuard guard(m_Lock);
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("update"));
+		json.BeginObject();
+		WriteBuildFields(json, autoOn);
+		if (m_Job) {
+			json.Key(Core::StringView("job"));
+			WriteJob(json);
+		}
+		json.EndObject();
+		json.EndObject();
+		return json.ToString();
+	}
+
+	void Updates::PutCard() {
+		Core::String card = CardJson();
+		{
+			Threading::LockGuard guard(m_Lock);
+			if (card.View() == m_CardSent.View()) return;
+			m_CardSent = card;
+		}
+		Core::String problem;
+		if (!IED::Machines::SetCard(card.View(), problem)) m_Context->Log((Core::String("the card's update part: ") + problem.View()).View());
+	}
+
+	Core::String Updates::StateJson() {
+		const bool autoOn = AutoOn();
+		Threading::LockGuard guard(m_Lock);
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("build"));
+		json.BeginObject();
+		WriteBuildFields(json, autoOn);
+		if (!m_Info.m_Source.IsEmpty()) json.Field("source", m_Info.m_Source.View());
+		if (!m_AutoWhy.IsEmpty()) json.Field("autoWhy", m_AutoWhy.View());
+		json.EndObject();
+		if (m_Job) {
+			json.Key(Core::StringView("job"));
+			WriteJob(json);
+		}
+		json.Key(Core::StringView("log"));
+		json.BeginArray();
+		for (const Core::String& line : m_Log) json.String(line.View());
+		json.EndArray();
+		json.EndObject();
+		return json.ToString();
+	}
+
+	static void WritePlan(IED::JsonWriter& json, const Core::Array<UpdateStep>& steps) {
+		json.BeginArray();
+		for (const UpdateStep& step : steps) {
+			json.BeginObject();
+			json.Field("kind", step.m_Kind.View());
+			json.Field("title", step.m_Title.View());
+			if (!step.m_Argv.IsEmpty()) {
+				json.Key(Core::StringView("argv"));
+				json.BeginArray();
+				for (const Core::String& word : step.m_Argv) json.String(word.View());
+				json.EndArray();
+			}
+			if (!step.m_Cwd.IsEmpty()) json.Field("cwd", step.m_Cwd.View());
+			if (!step.m_Env.IsEmpty()) {
+				json.Key(Core::StringView("env"));
+				json.BeginArray();
+				for (const Core::String& variable : step.m_Env) json.String(variable.View());
+				json.EndArray();
+			}
+			json.EndObject();
+		}
+		json.EndArray();
+	}
+
+	bool Updates::Start(Core::StringView from, bool dryRun, Core::String& answerJson, Core::String& problem) {
+		if (!m_Info.m_Why.IsEmpty()) {
+			problem = (Core::String("this machine cannot update its IED: ") + m_Info.m_Why.View());
+			return false;
+		}
+		Core::Array<UpdateStep> steps = PlanUpdate(m_Info, m_Home.View(), OnWindows());
+		IED::JsonWriter json;
+		json.BeginObject();
+		if (dryRun) {
+			json.Key(Core::StringView("plan"));
+			WritePlan(json, steps);
+			json.EndObject();
+			answerJson = json.ToString();
+			return true;
+		}
+		bool started = false;
+		{
+			Threading::LockGuard guard(m_Lock);
+			if (!m_Job || m_Job->m_State.View() != "running") {
+				m_Jobs += 1;
+				UpdateJob* job = new UpdateJob();
+				Core::StringBuilder id;
+				id.Append("u");
+				id.AppendInt(UpdateNowMs());
+				id.Append("-");
+				id.AppendInt(m_Jobs);
+				job->m_Id = id.ToString();
+				job->m_From = Core::String(from);
+				job->m_State = Core::String("running");
+				job->m_Step = steps.IsEmpty() ? Core::String() : steps[0].m_Kind;
+				job->m_StartedMs = UpdateNowMs();
+				m_Job = job;
+				m_Log.Clear();
+				started = true;
+			}
+			json.Key(Core::StringView("job"));
+			WriteJob(json);
+		}
+		json.BoolField("started", started);
+		json.EndObject();
+		answerJson = json.ToString();
+		if (started) {
+			m_Context->Log((Core::String("IED update asked by ") + from).View());
+			PutCard();
+			Updates* self = this;
+			Core::Array<UpdateStep>* plan = new Core::Array<UpdateStep>();
+			for (const UpdateStep& step : steps) plan->Push(step);
+			m_Context->StartThread([self, plan]() { self->Run(*plan); });
+		}
+		return true;
+	}
+
+	void Updates::Say(Core::StringView line) {
+		Threading::LockGuard guard(m_Lock);
+		m_Log.Push(Core::String(line));
+		while (m_Log.Count() > c_UpdateLogLines) m_Log.RemoveAt(0);
+	}
+
+	void Updates::Step(Core::StringView step) {
+		{
+			Threading::LockGuard guard(m_Lock);
+			m_Job->m_Step = Core::String(step);
+		}
+		PutCard();
+	}
+
+	void Updates::End(Core::StringView state, Core::StringView message) {
+		{
+			Threading::LockGuard guard(m_Lock);
+			m_Job->m_State = Core::String(state);
+			m_Job->m_Message = Core::String(message);
+			m_Job->m_EndedMs = UpdateNowMs();
+		}
+		Say(message);
+		m_Context->Log((Core::String("IED update: ") + message).View());
+		PutCard();
+	}
+
+	// The last line of `text` that says something, at most c_SaidBytes of it.
+	static Core::String LastLine(Core::StringView text) {
+		Core::StringView rest = text.Trimmed();
+		int64 end = rest.ByteLength() - 1;
+		while (end >= 0 && rest.ByteAt(end) != '\n') end -= 1;
+		Core::StringView line = rest.Substring(end + 1, rest.ByteLength() - end - 1).Trimmed();
+		return Core::String(line.ByteLength() > c_SaidBytes ? line.Substring(0, c_SaidBytes) : line);
+	}
+
+	// Each line of `text` into the job's log.
+	void Updates::SayLines(Core::StringView text) {
+		Core::StringView rest = text;
+		while (!rest.IsEmpty()) {
+			const int64 end = rest.IndexOf(Core::StringView("\n"));
+			Core::StringView line = end < 0 ? rest : rest.Substring(0, end);
+			if (!line.Trimmed().IsEmpty()) Say(line.Trimmed());
+			if (end < 0) break;
+			rest = rest.Substring(end + 1, rest.ByteLength() - end - 1);
+		}
+	}
+
+	bool Updates::RunCommand(const UpdateStep& step, Core::String& problem) {
+		Process::StartInfo info;
+		info.program = step.m_Argv[0];
+		for (int64 i = 1; i < step.m_Argv.Count(); ++i) info.arguments.Push(step.m_Argv[i]);
+		info.workingDirectory = step.m_Cwd;
+		info.environment = step.m_Env;
+		info.errors = Process::Redirect::ToOutput;
+		Say((Core::String("> ") + step.m_Title.View()).View());
+		Process::Output out = Process::Run(info, (int32)c_UpdateCommandMs);
+		SayLines(out.output.View());
+		if (out.exitCode == 0) return true;
+		Core::StringBuilder why;
+		why.Append(step.m_Title.View());
+		if (out.exitCode == Process::kError) {
+			why.Append(" did not start: ");
+			why.Append(out.error.View());
+		}
+		else if (out.exitCode == Process::kTimedOut) why.Append(" ran too long and was ended");
+		else {
+			why.Append(" failed (exit ");
+			why.AppendInt(out.exitCode);
+			why.Append(")");
+			Core::String said = LastLine(out.output.View());
+			if (!said.IsEmpty()) {
+				why.Append(": ");
+				why.Append(said.View());
+			}
+		}
+		problem = why.ToString();
+		return false;
+	}
+
+	// Developer mode's install build (docs/28): one at a time, the settings page and the status bar show it.
+	bool Updates::RunInstall(Core::String& problem) {
+		Say(Core::StringView("> nuke install-ied (ied.developer.install)"));
+		IED::Result installed = IED::CallBinding(Core::StringView("ied.developer.install"), Core::StringView("{}"));
+		if (!installed.Ok()) {
+			problem = (Core::String("nuke install-ied could not run: ") + installed.m_Error.View());
+			return false;
+		}
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode ended = Serialization::ReadJson(installed.m_Json.View(), *doc).root;
+		SayLines(ended.Member("tail").AsView());
+		if (ended.Member("state").AsView() == "succeeded") return true;
+		Core::StringBuilder why;
+		why.Append("nuke install-ied ");
+		why.Append(ended.Member("state").AsView());
+		why.Append(" (exit ");
+		why.AppendInt(ended.Member("exitCode").AsInt());
+		why.Append("); nothing was installed");
+		problem = why.ToString();
+		return false;
+	}
+
+	void Updates::Run(const Core::Array<UpdateStep>& steps) {
+		for (const UpdateStep& step : steps) {
+			Step(step.m_Kind.View());
+			Core::String problem;
+			if (step.m_Kind == "pull" || step.m_Kind == "installer") {
+				if (!RunCommand(step, problem)) {
+					End(Core::StringView("failed"), problem.View());
+					return;
+				}
+				if (step.m_Kind == "pull") {
+					Core::String head = GitHead(m_Info.m_Source.View());
+					if (!head.IsEmpty() && head.View() == m_Info.m_Commit.View()) {
+						End(Core::StringView("current"), (Core::String("already up to date: the checkout has nothing newer than ") + m_Info.m_Commit.View().Substring(0, m_Info.m_Commit.ByteLength() < 10 ? m_Info.m_Commit.ByteLength() : 10)).View());
+						return;
+					}
+				}
+				else {
+					InstallInfo now = ReadInstall(m_Home.View());
+					if (now.m_Version.View() == m_Info.m_Version.View() && now.m_Commit.View() == m_Info.m_Commit.View()) {
+						End(Core::StringView("current"), (Core::String("already up to date: the newest release is ") + m_Info.m_Version.View()).View());
+						return;
+					}
+				}
+			}
+			else if (step.m_Kind == "install") {
+				if (!RunInstall(problem)) {
+					End(Core::StringView("failed"), problem.View());
+					return;
+				}
+			}
+			else if (step.m_Kind == "relaunch") {
+				End(Core::StringView("succeeded"), Core::StringView("installed; IED relaunches onto the new build"));
+				WriteLastJob();
+				if (!IED::RelaunchServer(Core::StringView("an update of IED (ied.machines/update)"), problem)) {
+					End(Core::StringView("failed"), (Core::String("installed, but IED could not relaunch: ") + problem.View()).View());
+					WriteLastJob();
+				}
+				return;
+			}
+		}
+	}
+
+	// --- By itself ----------------------------------------------------------------------------------------------------
+
+	// Why this machine is not idle now: a workspace open (its chats, builds and terminals run in its server), a nuke run
+	// in the checkout; "" when nothing runs.
+	static Core::String Busy(const InstallInfo& info) {
+		Core::Array<IED::Workspace> open = IED::Workspaces();
+		if (!open.IsEmpty()) return (Core::String("a workspace is open (") + open[0].m_Name.View()) + "): its chats, builds or terminals may be running";
+		if (info.m_Kind == "checkout") {
+			Core::StringBuilder name;
+			name.Append("ied.developer.nuke:");
+			Core::StringView source = info.m_Source.View();
+			for (int64 i = 0; i < source.ByteLength(); ++i) {
+				const int32 c = source.ByteAt(i);
+				name.AppendByte(c == '\\' ? '/' : c >= 'A' && c <= 'Z' ? c + 32 : c);
+			}
+			while (name.View().EndsWith(Core::StringView("/"))) name.Truncate(name.ByteLength() - 1);
+			IED::MachineLock probe;
+			if (!probe.Take(name.View(), Core::StringView("machines.autoUpdate looking whether nuke runs"), 0)) return Core::String("a nuke run in the checkout");
+		}
+		return Core::String();
+	}
+
+	bool Updates::AutoTurn() {
+		PutCard();
+		Core::String why = AutoWhyNot();
+		Threading::LockGuard guard(m_Lock);
+		m_AutoWhy = why;
+		return why.IsEmpty();
+	}
+
+	Core::String Updates::AutoWhyNot() {
+		if (!AutoOn()) return Core::String("machines.autoUpdate is off");
+		if (!m_Info.m_Why.IsEmpty()) return m_Info.m_Why;
+		{
+			Threading::LockGuard guard(m_Lock);
+			if (m_Job && m_Job->m_State.View() == "running") return Core::String("an update runs");
+		}
+		Core::String problem;
+		Core::String state = IED::Machines::StateJson(problem);
+		if (state.IsEmpty()) return problem;
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(state.View(), *doc);
+		if (!read.Ok()) return Core::String("the machines' state does not read");
+		const Core::StringView self = read.root.Member("name").AsView();
+		Core::String newer = NewerBuildAnnounced(Ied::NodeJson(read.root.Member("machines")).View(), self, m_Info.m_Kind.View(), m_Info.m_Commit.View(), m_Info.m_BuildMs);
+		if (newer.IsEmpty()) return Core::String("no machine announces a newer build");
+		Core::String busy = Busy(m_Info);
+		if (!busy.IsEmpty()) return busy;
+		Core::StringBuilder tried;
+		tried.Append(newer.View());
+		tried.Append(" ");
+		tried.AppendInt(m_Info.m_BuildMs);
+		{
+			Threading::LockGuard guard(m_Lock);
+			if (m_AutoTried.View() == tried.View()) return Core::String("tried already for that build");
+			m_AutoTried = tried.ToString();
+		}
+		Core::String answer;
+		Core::String from = (Core::String("auto (") + newer.View()) + " has a newer build)";
+		if (!Start(from.View(), false, answer, problem)) return problem;
+		return Core::String();
+	}
+
+	// --- Served ---------------------------------------------------------------------------------------------------------
+
+	static Core::String ParamsJson(const Serialization::DomNode& params) { return params.IsValid() ? Ied::NodeJson(params) : Core::String("{}"); }
+
+	void ServeUpdates(IED::PluginContext& context) {
+		if (context.Server() != "master") return;
+		Updates* updates = new Updates(&context, IED::HomeFolder().View());
+		Core::String problem;
+		IED::Machines::Serve(Core::StringView("ied.machines/update"), [updates](Core::StringView from, const Serialization::DomNode& params) -> IED::Result {
+			Core::String answer;
+			Core::String refused;
+			if (!updates->Start(from, params.Member("dryRun").AsBool(), answer, refused)) return IED::Refusal(refused.View());
+			return IED::Answer(answer.View());
+		}, problem);
+		IED::Machines::Serve(Core::StringView("ied.machines/updateState"), [updates](Core::StringView from, const Serialization::DomNode& params) -> IED::Result {
+			return IED::Answer(updates->StateJson().View());
+		}, problem);
+		if (!problem.IsEmpty()) context.Log(problem.View());
+		// The page's: this machine's update at once, another's through the relay.
+		context.Method(Core::StringView("ied.machines/updateMachine"), [updates](const IED::Request& request) -> Core::String {
+			Core::String machine = request.m_Params.Str("machine");
+			const bool dryRun = request.m_Params.Bool("dryRun", false);
+			Core::String problem;
+			Core::String state = IED::Machines::StateJson(problem);
+			Serialization::DomDoc* doc = new Serialization::DomDoc();
+			Serialization::ReadResult read = Serialization::ReadJson(state.View(), *doc);
+			const Core::StringView self = read.Ok() ? read.root.Member("name").AsView() : Core::StringView("");
+			Core::String answer;
+			if (machine.IsEmpty() || machine.View() == self) {
+				if (!updates->Start(Core::StringView("this machine's settings page"), dryRun, answer, problem)) throw IED::RpcError(IED::ErrorCode::Unavailable, problem.View());
+				return answer;
+			}
+			IED::JsonWriter params;
+			params.BeginObject();
+			params.BoolField("dryRun", dryRun);
+			params.EndObject();
+			if (!IED::Machines::Call(machine.View(), Core::StringView("ied.machines/update"), params.View(), c_UpdateCallMs, answer, problem)) throw IED::RpcError(IED::ErrorCode::Unavailable, problem.View());
+			return answer;
+		}, problem);
+		context.Method(Core::StringView("ied.machines/updateInfo"), [updates](const IED::Request& request) -> Core::String { return updates->StateJson(); }, problem);
+		if (!problem.IsEmpty()) context.Log(problem.View());
+		updates->PutCard();
+		IED::PluginContext* at = &context;
+		context.StartThread([updates, at]() {
+			Threading::Thread::Sleep(c_AutoUpdateFirstMs);
+			for (;;) {
+				if (updates->AutoTurn()) at->Log(Core::StringView("machines.autoUpdate: a newer build is announced; updating"));
+				Threading::Thread::Sleep(c_AutoUpdateEveryMs);
+			}
+		});
+	}
+}

@@ -164,6 +164,11 @@ def chat_uses():
 	return jsonc.load_file(os.path.join(REPO, "plugins", "chat", "ied-plugin.json"))["contributes"]["aiUses"]
 
 
+def chat_permissions():
+	"""The permissions the chat plugin's manifest asks for."""
+	return jsonc.load_file(os.path.join(REPO, "plugins", "chat", "ied-plugin.json"))["permissions"]
+
+
 def make_home(home):
 	"""An install with the host's schemas, the chat plugin - its server code (compiled into the server, docs/26), its
 	prompts, settings, bindings and output source, without its UI - and a demo language plugin with a system-message
@@ -173,7 +178,7 @@ def make_home(home):
 	shutil.copytree(os.path.join(REPO, "plugins", "chat", "prompts"), os.path.join(plugin, "prompts"))
 	shutil.copy(os.path.join(REPO, "plugins", "chat", "settings.schema.json"), os.path.join(plugin, "settings.schema.json"))
 	write(os.path.join(plugin, "ied-plugin.json"), json.dumps({"manifestVersion": 1, "id": "ied.chat", "name": "Chat", "version": "0.1.0", "ied": {"api": "^1"},
-		"runtime": {"kind": "builtin", "entry": "Ai::Activate", "servers": ["master", "workspace"]}, "permissions": ["ai.invoke", "ai.tools", "ai.context", "settings.write", "fs.read", "fs.write", "process.spawn", "lsp", "workspace.projects"],
+		"runtime": {"kind": "builtin", "entry": "Ai::Activate", "servers": ["master", "workspace"]}, "permissions": chat_permissions(),
 		"contributes": {"settings": {"schema": "settings.schema.json", "page": "AI"}, "outputSources": [{"id": "ai", "title": "AI"}], "bindings": chat_bindings(), "aiUses": chat_uses()}}))
 	write(os.path.join(home, "plugins", "demo", "ied-plugin.json"), json.dumps(DEMO_PLUGIN))
 	write(os.path.join(home, "plugins", "democode", "ied-plugin.json"), json.dumps(CODE_PLUGIN))

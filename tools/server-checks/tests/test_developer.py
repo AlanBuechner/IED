@@ -20,7 +20,7 @@ from iedclient import Client, RpcFailure
 from frames import FrameChecker
 from routed import RoutedClient
 from server import ControlPipe
-from test_chat import REPO, ChatCase, call_step, text_step, write
+from test_chat import REPO, ChatCase, call_step, write
 
 BUILD_SECONDS = 30
 RELAUNCH_SECONDS = 60
@@ -46,6 +46,11 @@ Next ID: **BUG-008**
 - **Symptom:** a loop runs once too often
 - **Where:** somewhere
 """
+
+
+def done_step(summary):
+	"""An Agent-mode turn's last step: it ends only with finish (docs/12, since 2026-12-04)."""
+	return call_step("finish", {"summary": summary, "verification": "the check's script"})
 
 
 def add_developer(home):
@@ -107,7 +112,7 @@ class DeveloperTests(SourceCase):
 	async def test_the_source_is_reachable(self):
 		self.model.post("/_fake/config", {"props": False})   # an OpenAI-compatible server gets the stubs; llama.cpp every tool whole
 		chat_id, _ = await self.chat(mode="agent")
-		self.model.queue(call_step("ied_known_bugs", {}, "k1"), call_step("fs_read", {"path": "ied:/AGENTS.md"}, "r1"), text_step("Read."))
+		self.model.queue(call_step("ied_known_bugs", {}, "k1"), call_step("fs_read", {"path": "ied:/AGENTS.md"}, "r1"), done_step("Read."))
 		await self.turn(chat_id)
 		system = self.model.requests()[0]["body"]["messages"][0]["content"]
 		self.assertIn("This IED is built from its source checkout at", system)
@@ -132,7 +137,7 @@ class DeveloperTests(SourceCase):
 		shutil.copy(os.path.join(os.environ["SystemRoot"], "System32", "hostname.exe"), os.path.join(self.home, "bin", "built.exe"))
 		self.model.queue(call_step("fs_write", {"path": "ied:/notes.txt", "content": "fixed\n"}, "w1"),
 			call_step("shell_run", {"command": "echo built", "cwd": "ied:/"}, "s1"),
-			call_step("program_run", {"program": "ied:/bin/built.exe"}, "p1"), text_step("Written."))
+			call_step("program_run", {"program": "ied:/bin/built.exe"}, "p1"), done_step("Written."))
 		await self.turn(chat_id, "write it")
 		self.assertFalse([f for f in self.frames if f.get("kind") == "approval.request"], "nothing asked")
 		with open(os.path.join(self.home, "notes.txt"), encoding="utf-8") as f:
@@ -147,7 +152,7 @@ class DeveloperTests(SourceCase):
 		chat_id, topic = await self.chat(mode="agent", permission="ask")
 		self.model.queue(call_step("fs_write", {"path": "ied:/notes/one.txt", "content": "one\n"}, "w1"),
 			call_step("fs_write", {"path": "ied:/notes/two.txt", "content": "two\n"}, "w2"),
-			call_step("fs_write", {"path": "ied:/other.txt", "content": "three\n"}, "w3"), text_step("Written."))
+			call_step("fs_write", {"path": "ied:/other.txt", "content": "three\n"}, "w3"), done_step("Written."))
 		await self.client.request("chat.send", {"chatId": chat_id, "text": "write them"})
 		first = (await self.client.wait_for(topic, lambda f: f.get("kind") == "approval.request", timeout=20))[-1]["data"]
 		self.assertEqual("fs.write(ied:/notes/**)", first["subject"])
@@ -163,7 +168,7 @@ class DeveloperTests(SourceCase):
 		"""docs/13 "Plugin folders": read-only without developer mode (test_plugin_folders.py), a plugin's folder takes
 		writes with it on - they go to the plugin's folder in ied:/, under the chat's permission mode like any there."""
 		chat_id, _ = await self.chat(mode="agent", permission="auto")
-		self.model.queue(call_step("fs_write", {"path": "plugins:/demo.lang/skills/new/SKILL.md", "content": "new\n"}, "w1"), text_step("Written."))
+		self.model.queue(call_step("fs_write", {"path": "plugins:/demo.lang/skills/new/SKILL.md", "content": "new\n"}, "w1"), done_step("Written."))
 		await self.turn(chat_id)
 		result = self.tool_results()["w1"]
 		self.assertIn("[plugins:/demo.lang/ is ied:/plugins/demo/: the change was made there]", result)
@@ -179,7 +184,7 @@ class DeveloperTests(SourceCase):
 		chat_id, _ = await self.chat(mode="agent", permission="auto")
 		self.model.queue(call_step("fs_read", {"path": "missing.txt"}, "r1"), call_step("fs_read", {"nope": 1}, "r2"),
 			call_step("no_such_tool", {}, "u1"), call_step("shell_run", {"command": "exit 3"}, "s1"),
-			call_step("fs_read", {"path": "src/main.c"}, "ok"), text_step("Done."))
+			call_step("fs_read", {"path": "src/main.c"}, "ok"), done_step("Done."))
 		await self.turn(chat_id)
 		results = self.tool_results()
 		for call, tool in (("r1", "fs_read"), ("r2", "fs_read"), ("u1", "no_such_tool")):
@@ -193,7 +198,7 @@ class DeveloperTests(SourceCase):
 
 	async def test_a_denied_call_is_not_told_to_fix_anything(self):
 		chat_id, topic = await self.chat(mode="agent", permission="ask")
-		self.model.queue(call_step("fs_write", {"path": "notes.txt", "content": "no\n"}, "w1"), text_step("Denied."))
+		self.model.queue(call_step("fs_write", {"path": "notes.txt", "content": "no\n"}, "w1"), done_step("Denied."))
 		await self.client.request("chat.send", {"chatId": chat_id, "text": "write it"})
 		asked = (await self.client.wait_for(topic, lambda f: f.get("kind") == "approval.request", timeout=20))[-1]["data"]
 		await self.client.request("chat.approve", {"chatId": chat_id, "approvalId": asked["approvalId"], "decision": "deny"})
@@ -205,7 +210,7 @@ class DeveloperTests(SourceCase):
 	async def test_an_untrusted_workspace_gets_none(self):
 		await self.client.request("ws.setTrust", {"wsId": "w1", "trusted": False})
 		chat_id, _ = await self.chat(mode="agent")
-		self.model.queue(call_step("fs_read", {"path": "ied:/AGENTS.md"}, "r1"), text_step("No."))
+		self.model.queue(call_step("fs_read", {"path": "ied:/AGENTS.md"}, "r1"), done_step("No."))
 		await self.turn(chat_id)
 		system = self.model.requests()[0]["body"]["messages"][0]["content"]
 		self.assertNotIn("This IED is built from its source checkout", system, "its files could steer the AI into IED's source")
@@ -215,7 +220,7 @@ class DeveloperTests(SourceCase):
 	async def test_off_takes_it_away(self):
 		await self.client.request("settings.set", {"tier": "app", "key": "developer.enabled", "value": False})
 		chat_id, _ = await self.chat(mode="agent")
-		self.model.queue(call_step("fs_read", {"path": "ied:/AGENTS.md"}, "r1"), text_step("No."))
+		self.model.queue(call_step("fs_read", {"path": "ied:/AGENTS.md"}, "r1"), done_step("No."))
 		await self.turn(chat_id)
 		system = self.model.requests()[0]["body"]["messages"][0]["content"]
 		self.assertNotIn("This IED is built from its source checkout", system)
@@ -231,7 +236,7 @@ class OffByDefaultTests(ChatCase):
 
 	async def test_off_by_default(self):
 		chat_id, _ = await self.chat(mode="agent")
-		self.model.queue(call_step("fs_read", {"path": "ied:/AGENTS.md"}, "r1"), text_step("No."))
+		self.model.queue(call_step("fs_read", {"path": "ied:/AGENTS.md"}, "r1"), done_step("No."))
 		await self.turn(chat_id)
 		messages = self.model.requests()[-1]["body"]["messages"]
 		self.assertNotIn("This IED is built from its source checkout", messages[0]["content"])
@@ -259,7 +264,7 @@ class SourceCodeTests(SourceCase):
 	async def test_a_name_the_workspace_lacks_is_found_in_the_source(self):
 		chat_id, _ = await self.chat(mode="agent", permission="auto")
 		self.model.queue(call_step("code_hover", {"symbol": "deep"}, "h1"), call_step("code_hover", {"symbol": "nowhere"}, "h2"),
-			call_step("code_hover", {"symbol": "deep", "path": "a.fk"}, "h3"), text_step("Done."))
+			call_step("code_hover", {"symbol": "deep", "path": "a.fk"}, "h3"), done_step("Done."))
 		await self.turn(chat_id)
 		results = self.tool_results()
 		self.assertIn("[not in the workspace: found in ied:/]", results["h1"], results["h1"])
@@ -405,7 +410,7 @@ class InstalledFromSourceTests(ChatCase):
 		there, not into the install a reinstall would replace."""
 		await enable(self.client)
 		chat_id, _ = await self.chat(mode="agent", permission="auto")
-		self.model.queue(call_step("fs_write", {"path": "plugins:/demo.lang/skills/new/SKILL.md", "content": "new\n"}, "w1"), text_step("Written."))
+		self.model.queue(call_step("fs_write", {"path": "plugins:/demo.lang/skills/new/SKILL.md", "content": "new\n"}, "w1"), done_step("Written."))
 		await self.turn(chat_id)
 		result = {m["tool_call_id"]: m["content"] for m in self.model.requests()[-1]["body"]["messages"] if m["role"] == "tool"}["w1"]
 		self.assertIn("[plugins:/demo.lang/ is ied:/plugins/demo/: the change was made there]", result)
@@ -423,7 +428,7 @@ class InstalledFromSourceTests(ChatCase):
 		self.assertEqual(2, state["behind"])
 		await enable(self.client)
 		chat_id, _ = await self.chat(mode="agent")
-		self.model.queue(text_step("Hi."))
+		self.model.queue(done_step("Hi."))
 		await self.turn(chat_id)
 		self.assertIn("This IED is built from its source checkout at", self.model.requests()[0]["body"]["messages"][0]["content"])
 
@@ -438,7 +443,7 @@ class InstalledTests(ChatCase):
 			await self.client.request("ied.developer/rebuild", {})
 		self.assertEqual("unavailable", refused.exception.code)
 		chat_id, _ = await self.chat(mode="agent")
-		self.model.queue(call_step("fs_read", {"path": "ied:/AGENTS.md"}, "r1"), text_step("No."))
+		self.model.queue(call_step("fs_read", {"path": "ied:/AGENTS.md"}, "r1"), done_step("No."))
 		await self.turn(chat_id)
 		messages = self.model.requests()[-1]["body"]["messages"]
 		self.assertNotIn("This IED is built from its source checkout", messages[0]["content"])

@@ -20,9 +20,13 @@ namespace Developer
 	// nuke install-ied, then IED relaunched onto it; the chat goes on after the restart (IED::ToolResult::restarts).
 	IED::ToolResult RelaunchTool(const IED::ToolCall& call);
 	IED::ToolResult KnownBugsTool(const IED::ToolCall& call);
+	// The plugin's tools as ai.tools lists them, each with the timeout it declares.
+	Core::String ToolEntries();
 
 	const int64 c_TailBytes = 6000;
-	const int64 c_BuildSeconds = 1800;
+	const int64 c_TurnWaitSeconds = 1800;   // the longest a tool waits for the checkout's nuke turn (another window's run)
+	const int64 c_BuildSeconds = 1800;      // one nuke build
+	const int64 c_GatesSeconds = 3600;      // nuke gates: every C4 suite, slower while other builds share the machine
 	const int64 c_SaidWaitMs = 1000;   // a wait for the checkout's nuke turn this long is said in the tool's result
 	const int64 c_QuickSeconds = 30;
 	const int64 c_SectionTokens = 600;   // the system message section, its source path included

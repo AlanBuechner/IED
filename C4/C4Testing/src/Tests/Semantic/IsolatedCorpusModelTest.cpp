@@ -355,6 +355,8 @@ namespace Testing
 		//   CppDestructorRuns     - its C4 types hold a C++ class that CBind binds from the header
 		//   SizeOfIncompleteType  - INTENTIONAL negative test: sizeof of a forward-declared type must be
 		//                           a clear compile error (not a complete model), so it cannot build one here
+		//   Bug519StaticSetJoinedBesideType - INTENTIONAL negative test: b.cf's function of external linkage
+		//                           clashes with the type its folder's header declares under its name
 		static const char* kNotSelfContained[] = {
 			"Interop/Dx12DeviceInit/probe.cf",
 			"Macros/MacroDefineUndef/MacroTest.cf",
@@ -364,6 +366,7 @@ namespace Testing
 			"Interop/CppExceptionsAndInterfaces/main.cf",
 			"Interop/CppDestructorRuns/main.cf",
 			"Types/SizeOfIncompleteType/main.cf",
+			"Namespaces/Bug519StaticSetJoinedBesideType/b.cf",
 		};
 		auto isException = [&root](const fs::path& rel) {
 			for (const char* x : kNotSelfContained) if (rel == fs::path(x)) return true;

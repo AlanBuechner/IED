@@ -41,10 +41,12 @@ namespace Ied
 		private void AcceptLoop();
 		private void Serve(Net::LocalStream* stream);
 		private Core::String Call(Core::StringView method, const Serialization::DomNode& params);
-		// A workspace server's pipe: status and stop, for its master's supervisor.
+		// A workspace server's pipe: status and stop, for its master's supervisor; a binding a master plugin calls here.
 		private Core::String WorkspaceCall(Core::StringView method, const Serialization::DomNode& params);
+		private Core::String WorkspaceBinding(const Serialization::DomNode& params);
 		// The master's methods for its workspace servers (docs/10 "Local control channel").
 		private Core::String MasterCall(Core::StringView method, const Serialization::DomNode& params);
+		private Core::String MachinesCall(Core::StringView verb, const Serialization::DomNode& params);
 		private Core::String Launch(Core::StringView fragment);
 		private Core::String Status();
 		private Core::String WorkspaceStatus();

@@ -1,0 +1,15 @@
+{
+"format": "ied.task/1",
+"id": "T-14",
+"title": "C4LSP formats a call's second lambda argument at the same depth as the first",
+"column": "backlog",
+"rank": 14336,
+"priority": "low",
+"labels": ["c4","lsp"],
+"description": "C4LSP's formatter (it formats the whole file on each AI write) indents the body of the second lambda in a call one level deeper than the first's:\n\n```\nWatch([command, folder]() -> bool {\n\t...                       // body at call depth + 1\n}, [self](bool succeeded) {\n\t\tself->Refresh(true);   // body at call depth + 2: one level too deep\n});\n```\n\nSeen 2026-12-07 in plugins/chat/code/claude/ClaudeAccount.cf (SignInMethod's Watch call): an unrelated edit of the file re-indented lines 88-91. Expected: each lambda body one level deeper than the line its `{` is on.\n\nFix in the formatter (ied:/C4/C4LSPLib, the formatting code), add a formatter test with two lambda arguments, then nuke build and nuke gates (C4 change: C4/AGENTS.md), and re-format ClaudeAccount.cf.",
+"links": [
+{"kind":"file","ref":"plugins/chat/code/claude/ClaudeAccount.cf"}
+],
+"createdMs": 1796706612421,
+"updatedMs": 1796706612421
+}

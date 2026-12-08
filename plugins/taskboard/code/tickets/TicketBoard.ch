@@ -91,6 +91,8 @@ namespace TaskBoard
 		public int64 m_RetryNs;             // a task that could not start is tried again then
 
 		public Ticket* Find(Core::StringView id) const;
+		// Why `id` is on no task: deleted (its number was given, and numbers are never given again), or not made yet.
+		public Core::String MissingTaskText(Core::StringView id) const;
 		public Column* FindColumn(Core::StringView id) const;
 		public SavedView* FindView(Core::StringView id) const;
 		public Column* ColumnOf(ColumnKind kind) const;

@@ -254,13 +254,18 @@ them - `chat_list` leaves it out and the others answer "there is no chat" - unle
 other, or one owes the other a reply); the owner's own `@chat` mention reads any. A chat started by `chat_create` takes
 its starter's privacy, and one with no cloud models is refused a cloud `model`.
 
+With `machine`, the tools reach the chats of another of the owner's machines (`docs/37` "Chats across machines"): a chat
+there is `<chatId>@<machine>` here (a `chat` given that way needs no `machine`), and hops and replies owed hold across
+machines. As built: `plugins/chat/code/aitools/ChatTools.cf`, `MachineChatTools.cf`.
+
 | Tool | Class | Notes |
 |---|---|---|
-| `chat_list()` | read | id, title, mode, state, the first line of each last answer; this chat marked |
-| `chat_read(chat, turns?)` | read | the last turns (at most 5): messages and answers, no tool calls |
-| `chat_send(chat, text, require_reply?)` | exec | starts a turn there or reaches its running turn; subject `chat.send(<id>)`; at most 3 hops. `require_reply`: the other chat owes this one a reply (`docs/04` "Chats waiting on each other"). To a chat that required this one's reply it pays the debt: without `require_reply` it is the reply, outside the 3 hops |
-| `chat_create(text, model, effort, title?, mode?, require_reply?)` | exec | a new chat started with `text`, on the `model` and `effort` (`default`: the model's own) the AI chose for the job - told to go one step stronger than it thinks it needs (`docs/04` "Defaults by use"); a call missing either is refused with the models there are; subject `chat.create(*)`; `require_reply` as for `chat_send` |
-| `chat_wait(chat, seconds?)` | read | until its turn ends (default 120, at most 600 s); returns the answer. A message for this turn stops the wait at once |
+| `chat_list(machine?, project?)` | read | id, title, mode, state, the first line of each last answer; this chat marked. With `machine`: the chats of a `project` it exposes (the only one when it exposes one), hidden ones left out |
+| `chat_read(chat, machine?, turns?)` | read | the last turns (at most 5): messages and answers, no tool calls |
+| `chat_send(chat, text, machine?, require_reply?)` | exec | starts a turn there or reaches its running turn; subject `chat.send(<id>)` (`chat.send(<id>@<machine>)`); at most 3 hops. `require_reply`: the other chat owes this one a reply (`docs/04` "Chats waiting on each other"). To a chat that required this one's reply it pays the debt: without `require_reply` it is the reply, outside the 3 hops. To a chat that moved: refused with where it is |
+| `chat_create(text, model, effort, title?, mode?, machine?, project?, require_reply?)` | exec | a new chat started with `text`, on the `model` and `effort` (`default`: the model's own) the AI chose for the job - told to go one step stronger than it thinks it needs (`docs/04` "Defaults by use"); a call missing either is refused with the models there are; subject `chat.create(*)` (`chat.create(*@<machine>)`: in a `project` that machine exposes, on a model of its `ai.models`); `require_reply` as for `chat_send` |
+| `chat_wait(chat, machine?, seconds?)` | read | until its turn ends (default 120, at most 600 s); returns the answer. A message for this turn stops the wait at once |
+| `chat_move(machine, project?, text?)` | exec | this chat moves to that machine once its turn ends - its conversation into a `project` it exposes, a turn there going on with `text` - and here it stays, titled as moved; subject `chat.move(<machine>)`. Not for a chat that runs until stopped or a sub-agent's |
 
 ### `models` (built, 2026-10-22; deferred)
 
@@ -325,6 +330,15 @@ The four that change projects are `exec`: a solution a build system owns changes
 | T-SBX-11 | `sandbox_launch(name, command, cwd?, env?, debug?, wait_s?, screenshot?)` | exec | **Built**: a windowed program started on a sandbox's desktop as a run that goes on; waits for its window or its end; its window, output and a screenshot, or its exit and signal - under gdb (`debug`) every thread's backtrace. |
 | T-SBX-12 | `sandbox_input(name, actions, screenshot?, settle_ms?)` | exec | **Built**: click, double/right/middle click, move, drag, scroll, type, key, wait, focus with xdotool, then a screenshot; refused while the owner has taken control of the desktop. |
 | T-SBX-13 | `sandbox_apps(name, stop?, lines?)` | exec | **Built**: the programs launched on a desktop - running or how they ended - with their output's end; `stop` ends one. |
+
+### `machines`
+
+The owner's other computers (`docs/37`), the `ied.machines` plugin's deferred group.
+
+| ID | Tool | Class | Notes |
+|---|---|---|---|
+| T-MCH-1 | `machine_list()` | read | **Built** (2026-12-07): this machine's link to the config server and every machine it lists - online or when last seen, system, processor, cores and memory, IED version, install and commit, the projects it exposes, whether Claude runs there. |
+| T-MCH-2 | `machine_run(machine, command, project?, cwd?, env?, timeout_s?)` | exec | **Built**: without `project`, this workspace's files (git's tracked and untracked-but-not-ignored; else all outside the default excludes) are sent to the machine first - only the hashes it lacks, in packs through the config server's blobs - into a copy there (`<data>/plugins/ied.machines/copies/<from>/<key>/`), files the workspace no longer has removed, what commands made kept; with `project`, a project the machine exposes. The command runs in the machine's shell as a job followed with short calls; a stop or `timeout_s` (at most 1750, the send included) ends it there. Answers what was sent, the exit code, the time and the output's end. |
 
 ### `profiler`
 

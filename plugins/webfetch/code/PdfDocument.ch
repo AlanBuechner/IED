@@ -1,5 +1,5 @@
 // A PDF file's objects (ISO 32000-1 section 7), read for their text: values, the indirect objects - those written out
-// and those packed in object streams - their streams decoded (FlateDecode) when asked for, and the trailer's catalog
+// and those packed in object streams - their streams decoded (PdfFilters.ch) when asked for, and the trailer's catalog
 // and document information. Nothing is written; encrypted files, images and font programs are not read.
 
 include "bedrock.ch"
@@ -52,7 +52,7 @@ namespace WebFetch
 		public int64 m_StreamStart = -1;   // the stream's bytes in the file, -1 for none
 		public int64 m_StreamLength;
 		public bool m_Decoded;
-		public bool m_Undecodable;          // a filter other than FlateDecode, or data that does not inflate
+		public bool m_Undecodable;          // a filter PdfDecodeFilter does not read, or data it cannot decode
 		public Core::Array<uint8> m_Data;   // the decoded stream, once asked for
 	}
 

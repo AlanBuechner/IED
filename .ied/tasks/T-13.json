@@ -1,0 +1,17 @@
+{
+"format": "ied.task/1",
+"id": "T-13",
+"title": "The Chats UI shows a moved chat as moved, with a link to where it went",
+"column": "backlog",
+"rank": 13312,
+"priority": "low",
+"labels": ["machines","T-5","ui"],
+"description": "A chat that `chat_move` moved to another machine (docs/37 \"A chat moves\") stays in the list here, titled \"<title> (moved to laptop)\", and its summary has `movedTo: \"<chatId>@<machine>\"`; the owner's chat.send to it is refused (\"this chat moved to another machine ... it goes on there\"). The web client does nothing with `movedTo` yet: the composer still shows and the refusal is the only hint.\n\nWhat to change (plugins/chat/ui): when a chat's summary has `movedTo`, the chat tab shows a banner \"Moved to <machine> - it goes on there\" instead of the composer, and the Chats list marks it (a muted row with an arrow icon). A link to the other machine's chat needs the web client to reach another machine's workspace (docs/37 open item \"A browser on one machine showing another's workspace\"); until then the banner names the machine and the chat id.\n\nVerify with screenshots at desktop and phone width (AGENTS.md), with a chat moved by tools/server-checks/tests/test_machine_chats.py's flow.",
+"links": [
+{"kind":"file","ref":"docs/37-machines.md"},
+{"kind":"file","ref":"plugins/chat/ui/chattab.js"},
+{"kind":"task","ref":"T-5"}
+],
+"createdMs": 1796706612405,
+"updatedMs": 1796706612405
+}

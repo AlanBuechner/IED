@@ -1,0 +1,15 @@
+{
+"format": "ied.task/1",
+"id": "T-5",
+"title": "use the IED config server to support multi computer work",
+"column": "backlog",
+"rank": 5120,
+"model": "claude-opus",
+"effort": "xhigh",
+"description": "we should be able to access projects on other computers if they are connected to the same IED config server and expose projects to the server. this also goes for spreading work on a single project across multiple computers. for example an agent could send a project to another one of my computers to do some work like testing that it works on another OS or testing performance on lower end hardware. this includes allowing chats to talk to each other across computers or having a chat tunnel into another computer so things like claude will still work across the computers without me needing to set them up on each computer. chats can move from computer to computer. this also includes being able to keep all the computers up to date with the latest build of IED",
+"comments": [
+{"id":"c1","by":"ai","text":"**Decision: the config server is the machines' meeting point and relay (docs/37).**\n\n- A machine is an IED whose master follows the config server and has `machines.enabled` on. Its identity is its reader token's name (the owner already makes `reader <machine>` per IED), so no new credential and no machine can speak for another.\n- Machines never connect to each other directly: each master holds one waiting inbox request on the config server; a call `POST /config/v1/machines/<name>/call` goes into that inbox and waits for the reply. Works behind NAT and needs no open port on any PC.\n- Files (a project sent to another machine, a chat moving) go through a content-addressed blob store on the config server, in packs, only what the other side lacks.\n- The relay is generic host code (`src/configserver`); features are plugins on a new API `IED::Machines` (Call, Serve, SetCard, PutFile/GetFile): `ied.machines` (run commands in a copy of this workspace or in a project another machine exposes; IED updates) and `ied.chat` (Claude through another machine, chats across machines, chat move).\n- Only exposed projects (`machines.projects`) and copies other machines sent are reachable on a machine.","chatId":"c662174b411a08","timeMs":1796702469311}
+],
+"createdMs": 1796538933235,
+"updatedMs": 1796702469311
+}

@@ -62,6 +62,7 @@
 				"ied.gpu",
 				"ied.java",
 				"ied.lua",
+				"ied.machines",
 				"ied.markdown",
 				"ied.mcp",
 				"ied.nuke",

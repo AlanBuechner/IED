@@ -101,6 +101,24 @@ class WebFetchPdfTests {
 		SameText("T", title.View());
 	}
 
+	[test("mac_roman_encoding_by_name_and_as_base")]
+	public static void TestMacRoman() {
+		Core::StringBuilder pdf;
+		pdf.Append("%PDF-1.2\n");
+		pdf.Append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+		pdf.Append("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R /F2 6 0 R >> >> >>\nendobj\n");
+		pdf.Append("3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>\nendobj\n");
+		pdf.Append("4 0 obj\n<< /Type /Font /Subtype /TrueType /BaseFont /Times /Encoding /MacRomanEncoding >>\nendobj\n");
+		pdf.Append("6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Times /Encoding << /BaseEncoding /MacRomanEncoding /Differences [ 65 /B ] >> >>\nendobj\n");
+		AppendStreamObject(pdf, 5, Core::StringView(""), Core::StringView("BT /F1 12 Tf 72 700 Td (\xD2paint\xD3 \xDEne \xD1 caf\x8E) Tj 0 -14 Td /F2 12 Tf (A\xD5s) Tj ET"), false);
+		pdf.Append("trailer\n<< /Size 7 /Root 1 0 R >>\n%%EOF\n");
+		Core::String text;
+		Core::String title;
+		Core::String error;
+		assert_true(WebFetch::PdfToText(pdf.View(), text, title, error), error.CStr());
+		SameText("[Page 1]\n\xE2\x80\x9Cpaint\xE2\x80\x9D fine \xE2\x80\x94 caf\xC3\xA9\nB\xE2\x80\x99s", text.View());
+	}
+
 	[test("not_a_pdf_and_encrypted")]
 	public static void TestRefusals() {
 		Core::String text;

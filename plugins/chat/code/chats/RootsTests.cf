@@ -96,6 +96,14 @@ class RootsTests {
 		assert_eq((int64)-1, Ai::FindPluginId(ids, Core::StringView("")), "nothing names nothing");
 	}
 
+	[test("plugin_climb_out")]
+	public static void TestPluginClimbOut() {
+		Core::String up = Ai::ClimbOutProblem(Core::StringView(".."));
+		assert_true(up.View().Contains(Core::StringView("@Name/")) && up.View().Contains(Core::StringView("ied:/")), "plugins:/../ says which roots reach other files");
+		assert_true(!Ai::ClimbOutProblem(Core::StringView(".")).IsEmpty(), "plugins:/./ too");
+		assert_true(Ai::ClimbOutProblem(Core::StringView("c4")).IsEmpty() && Ai::ClimbOutProblem(Core::StringView("ied.chat")).IsEmpty(), "a plugin's id is no climb");
+	}
+
 	[test("allowed_by_name")]
 	public static void TestAllowedByName() {
 		Ai::PermissionRules rules;

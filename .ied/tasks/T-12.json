@@ -1,0 +1,18 @@
+{
+"format": "ied.task/1",
+"id": "T-12",
+"title": "chat_create and chat_move without a project use the copy of this workspace machine_run keeps there",
+"column": "backlog",
+"rank": 12288,
+"priority": "medium",
+"labels": ["machines","T-5"],
+"description": "Today (T-5 part A, docs/37 \"Chats across machines\") `chat_create({machine})`, `chat_list({machine})` and `chat_move({machine})` need a `project` the other machine exposes (machines.projects), or take its only one. The design also wants: no project -> the work happens in the copy of *this* workspace that `machine_run` without `project` sends and keeps on that machine (`<data>/plugins/ied.machines/copies/<from>/<workspace key>/`, plugins/machines/code/MachineCopies.ch), sent first so it is current.\n\nWhat to change:\n- ied.machines exposes \"send this workspace's copy to machine X and give me its key\" to other plugins (a binding in its manifest, e.g. `machines.sendCopy {wsId, machine} -> {key}`; the plugins talk through bindings, AGENTS.md hard rule 7), and on the receiving master \"the folder of copy <from>/<key>\" (e.g. a binding `machines.copyFolder {from, key} -> {path}`).\n- chat plugin: `chats/MachineChats.cf` HandOn - when `project` is empty and the machine exposes several (or none), resolve the copy by the caller's `copy` key; the tools (`aitools/MachineChatTools.cf` RemoteCreateRun, MoveRun) send the copy first when no project is given.\n- docs/37 \"Chats across machines\" (remove the open item), docs/13 chats table.\n\nDone when a server check (tools/server-checks/tests/test_machine_chats.py) moves a chat with no project and the moved chat's turn sees this workspace's files on the other machine.",
+"links": [
+{"kind":"file","ref":"docs/37-machines.md"},
+{"kind":"file","ref":"plugins/chat/code/chats/MachineChats.cf"},
+{"kind":"file","ref":"plugins/machines/code/MachineCopies.ch"},
+{"kind":"task","ref":"T-5"}
+],
+"createdMs": 1796706612388,
+"updatedMs": 1796706612388
+}

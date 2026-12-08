@@ -89,8 +89,8 @@ namespace WebFetch
 		Core::String title = Lowercase(page.m_Title.View());
 		Core::StringView t = title.View();
 		return t.Contains(Core::StringView("just a moment")) || t.Contains(Core::StringView("attention required")) || t.Contains(Core::StringView("prove your humanity"))
-		|| t.Contains(Core::StringView("are you a robot")) || t.Contains(Core::StringView("verify you are human")) || t.Contains(Core::StringView("captcha"))
-		|| t.Contains(Core::StringView("ddos-guard")) || t.Contains(Core::StringView("security check"));
+			|| t.Contains(Core::StringView("are you a robot")) || t.Contains(Core::StringView("verify you are human")) || t.Contains(Core::StringView("captcha"))
+			|| t.Contains(Core::StringView("ddos-guard")) || t.Contains(Core::StringView("security check"));
 	}
 
 	// The byte where character `index` of `text` starts (the end when it has fewer).
@@ -174,6 +174,24 @@ namespace WebFetch
 		return node.Kind() == Serialization::DomKind::Int ? node.AsInt() : fallback;
 	}
 
+	// Why a PDF could not be read: a PDF cut off at the download limit has lost its cross-reference table and trailer (they are at its
+	// end), which is what to say, not the parser's complaint about what is left.
+	Core::String PdfFailure(Core::StringView url, Core::StringView parserError, bool cut, int64 maxBytes) {
+		Core::StringBuilder text;
+		text.Append("web_fetch could not read the PDF at ");
+		text.Append(url);
+		if (!cut) {
+			text.Append(": ");
+			text.Append(parserError);
+			return text.ToString();
+		}
+		text.Append(": it is larger than the download limit (webfetch.maxBytes, ");
+		text.AppendInt(maxBytes);
+		text.Append(" bytes), and a PDF cut short has lost its index and trailer at the end. Download it whole with shell_run "
+			"(curl -L -o file.pdf URL) and extract its text there, or raise webfetch.maxBytes");
+		return text.ToString();
+	}
+
 	static Core::String Reply(Core::StringView text, bool isError) {
 		IED::JsonWriter json;
 		json.BeginObject();
@@ -213,9 +231,9 @@ namespace WebFetch
 		Core::String packages = home + "/vendor/searxng-packages";
 		const bool impersonate = browser != "off" && FS::FileExists(python.CStr()) && FS::IsDirectory((packages + "/curl_cffi").CStr());
 		Fetched fetched = impersonate
-		? RunFetcher(python.View(), ImpersonatorArguments(url, (Slashes(m_Context->Folder().View()) + "/service/fetch.py").View(), packages.View(),
-			browser.IsEmpty() ? Core::StringView("chrome") : browser, options), options)
-		: RunFetcher(CurlProgram(SettingNode(m_Context, "webfetch.curl").AsView()).View(), CurlArguments(url, options), options);
+			? RunFetcher(python.View(), ImpersonatorArguments(url, (Slashes(m_Context->Folder().View()) + "/service/fetch.py").View(), packages.View(),
+				browser.IsEmpty() ? Core::StringView("chrome") : browser, options), options)
+			: RunFetcher(CurlProgram(SettingNode(m_Context, "webfetch.curl").AsView()).View(), CurlArguments(url, options), options);
 		if (!fetched.m_Error.IsEmpty() && fetched.m_Status == 0) {
 			error = (Core::String("web_fetch could not fetch ") + url + ": ") + fetched.m_Error.View();
 			return null;
@@ -244,7 +262,7 @@ namespace WebFetch
 		if (kind == PageKind::Pdf) {
 			// A PDF's text in every format: its bytes are no use as text.
 			if (!PdfToText(fetched.m_Body.View(), page->m_Text, page->m_Title, error)) {
-				error = (Core::String("web_fetch could not read the PDF at ") + url + ": ") + error.View();
+				error = PdfFailure(url, error.View(), fetched.m_Cut, options.m_MaxBytes);
 				return null;
 			}
 			Keep(page);

@@ -172,6 +172,13 @@ cheaper one or a local model, is the default chain's (Pacing, below).
 signs in to the CLI in a terminal of their own (`claude auth login`; not IED's terminal, whose bytes pass through the server), and
 IED reads only `claude auth status` (signed in or not, and how) to say so.
 
+**On another machine** (docs/37 "Chats across machines"). A machine with no CLI signed in to the subscription runs a
+chat's CLI on another of the owner's machines whose card says Claude is signed in there - `ai.claude.machine`: `auto`
+(default), a machine's name, or empty for never. Only the CLI's process runs there, with that machine's command and
+environment and the same arguments (no built-in tools); its stream-json lines go through the config server's relay, so
+the chat, IED's tools and the permissions stay here. The account (`ai.usage`, pacing) is that machine's, and its snapshot
+names it (`claude.cli.machine`).
+
 **Subscription only** (owner, 2026-10-22: "make sure it uses the subscriptions and not api tokens"). IED runs Claude on the
 owner's Claude subscription and never on an API key or another provider's billing:
 
@@ -804,6 +811,8 @@ A chat can hand work to another chat of its workspace and hear back, the way a l
 - `chat_wait` waits for another chat's turn to end and returns its answer (default 120 s, at most 600 s; a stop ends the wait).
 
 The receiving turn says who sent it: its user message carries `from {chatId, title}`, the transcript heads it "From chat <title>" with a link that opens that chat, and the model is told the message came from that chat and that it can answer with `chat_send`. A chain of chats messaging chats is cut at 3 hops (`hops` on the turn), so two chats cannot keep each other running forever. The model is told where a chain stands, so it never sends into the cut (2026-10-31: a chat that had lost count sent a fourth): a message from another chat says "message 2 of at most 3 in a row between chats" and whether `chat_send` can still answer it (the message keeps its `hops` in the chat's header), and `chat_send` and `chat_create` say the same of what they sent (`ChainNote`, unit `server.ai.tasks`).
+
+**Across machines** (docs/37 "Chats across machines"). With `machine`, `chat_list`, `chat_read`, `chat_send`, `chat_create` (in a `project` that machine exposes) and `chat_wait` reach the chats of another of the owner's machines; there and here a chat of the other machine is `<chatId>@<machine>`, its messages say so and the call that replies names the machine, and hops and the replies owed (below) hold across machines. `chat_move` moves the chat itself there once its turn ends - its whole conversation, into a project that machine exposes - and here it stays, titled as moved; "Allow for this chat" adds `chat.send(<id>@<machine>)`, `chat.create(*@<machine>)`, `chat.move(<machine>)`.
 
 ## Background tasks (2026-10-23)
 

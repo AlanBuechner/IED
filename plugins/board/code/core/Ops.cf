@@ -2,6 +2,19 @@ include "OpContext.ch"
 
 namespace Boards
 {
+	// The refs the change's earlier ops made, as an unknown ref's error names them: an add without `ref` makes none.
+	static Core::String RefsSoFar(const OpContext& ctx) {
+		if (ctx.m_Result->m_RefNames.IsEmpty()) return Core::String("; its ops before this one made none - an add names its element with \"ref\"");
+		Core::StringBuilder out;
+		out.Append("; its ops before this one made ");
+		for (int64 i = 0; i < ctx.m_Result->m_RefNames.Count(); ++i) {
+			if (i > 0) out.Append(", ");
+			out.Append("@");
+			out.Append(ctx.m_Result->m_RefNames[i].View());
+		}
+		return out.ToString();
+	}
+
 	bool ResolveId(OpContext& ctx, Core::StringView raw, Core::String& id) {
 		Core::StringView name = raw.StartsWith(Core::StringView("@")) ? raw.Substring(1, raw.ByteLength() - 1) : raw;
 		if (!raw.StartsWith(Core::StringView("@")) && ctx.m_Board->Find(raw)) {
@@ -13,7 +26,7 @@ namespace Boards
 			id = *mapped;
 			return true;
 		}
-		return ctx.Fail((Core::String("no element '") + raw) + "' (ids are e<n>; refs of this change are written @name)");
+		return ctx.Fail((Core::String("no element '") + raw) + "' (ids are e<n>; refs of this change are written @name" + RefsSoFar(ctx).View() + ")");
 	}
 
 	bool ResolveIds(OpContext& ctx, const Serialization::DomNode& op, const char* key, Core::Array<Core::String>& ids) {
@@ -38,17 +51,7 @@ namespace Boards
 		const Core::String* mapped = ctx.m_Result->m_Refs.FindAs(name);
 		Layer* layer = mapped ? ctx.m_Board->FindLayer(mapped->View()) : nullptr;
 		if (!layer) layer = ctx.m_Board->LayerNamed(name);
-		if (!layer) {
-			Core::StringBuilder known;
-			for (const Layer& each : ctx.m_Board->m_Layers) {
-				if (!known.IsEmpty()) known.Append(Core::StringView(", "));
-				known.Append(each.m_Id.View());
-				known.Append(Core::StringView(" \""));
-				known.Append(each.m_Name.View());
-				known.AppendByte('"');
-			}
-			ctx.Fail((((Core::String("no layer '") + raw) + "' (layers: ") + known.View()) + ")");
-		}
+		if (!layer) ctx.Fail((((Core::String("no layer '") + raw) + "' (layers: ") + ctx.m_Board->LayerList().View()) + ")");
 		return layer;
 	}
 
@@ -407,6 +410,7 @@ namespace Boards
 		Core::StringView ref = op.Member("ref").AsView();
 		if (!ref.IsEmpty()) {
 			Core::StringView name = ref.StartsWith(Core::StringView("@")) ? ref.Substring(1, ref.ByteLength() - 1) : ref;
+			if (!ctx.m_Result->m_Refs.FindAs(name)) ctx.m_Result->m_RefNames.Push(Core::String(name));
 			ctx.m_Result->m_Refs.Insert(Core::String(name), id);
 		}
 		Core::StringBuilder fields;

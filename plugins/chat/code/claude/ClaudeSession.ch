@@ -35,10 +35,10 @@ namespace Ai
 		public bool InUse() const { return !m_User.IsEmpty(); }
 		// Frees the session when `user` holds it (host lock); false when another does.
 		public bool Release(Core::StringView user, int64 nowMs);
-		// Starts `command` with the session's arguments in `folder`: the system message from `systemFile`, `model`,
-		// `effort` when set, and --resume when there is a session id. Then initializes it, naming IED's MCP server; false
-		// with `error`.
-		public bool Start(const Core::Array<Core::String>& command, Core::StringView folder, Core::StringView systemFile, Core::String& error);
+		// Starts the CLI on `host` (this machine's in `folder`, or another machine's) with the session's arguments: the
+		// system message from `systemFile`, `model`, `effort` when set, and --resume when there is a session id. Then
+		// initializes it, naming IED's MCP server; false with `error`.
+		public bool Start(const ClaudeHost& host, Core::StringView folder, Core::StringView systemFile, Core::String& error);
 		// A control request of the CLI's: answered now, or a tools/call kept in `calls`.
 		public void Serve(ClaudeLine* line);
 		// The tools/call for `toolUseId`, waiting at most `waitMs` while other control requests are served; null when the

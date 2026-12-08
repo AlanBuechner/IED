@@ -13,7 +13,7 @@
 	"publisher": "IED",
 	"ied": { "api": "^1" },
 	"runtime": { "kind": "builtin", "entry": "Ai::Activate", "ui": "ui/index.js", "servers": ["master", "workspace"] },
-	"permissions": ["ai.invoke", "ai.tools", "ai.context", "settings.write", "fs.read", "fs.write", "process.spawn", "lsp", "workspace.projects"],
+	"permissions": ["ai.invoke", "ai.tools", "ai.context", "settings.write", "fs.read", "fs.write", "process.spawn", "lsp", "workspace.projects", "workspace.open", "machines"],
 	"contributes": {
 		"outputSources": [ { "id": "ai", "title": "AI" } ],
 		"skills": ["skills"],
@@ -29,7 +29,8 @@
 				{ "name": "editor.colorize", "version": "1", "optional": true },
 				{ "name": "mcp.ensure", "version": "1", "optional": true },
 				{ "name": "mcp.readResource", "version": "1", "optional": true },
-				{ "name": "ai.claude.account", "version": "1.0.0" }
+				{ "name": "ai.claude.account", "version": "1.0.0" },
+				{ "name": "chat.route", "version": "1.0.0" }
 			],
 			"provides": [
 				{
@@ -115,13 +116,26 @@
 					"kind": "function",
 					"master": true,
 					"description": "The Claude account the master keeps (docs/04 \"Usage\", docs/01 \"Processes\"): {learned?: [{kind: usage|rateLimit|auth, ...}], refresh?, force?} -> the account's state; what a workspace server's sessions learn goes in, and its copy of the account comes back."
+				},
+				{
+					"name": "chat.route",
+					"version": "1.0.0",
+					"kind": "function",
+					"master": true,
+					"description": "A chat of this machine the owner's other machines may reach (docs/37 \"Chats across machines\"): {chatId, path} -> {}; a workspace server's chat says it before it messages another machine's, so the master knows which workspace a reply to it goes to."
+				},
+				{
+					"name": "chat.machine",
+					"version": "1.0.0",
+					"kind": "function",
+					"description": "Another machine's request for this workspace's chats, as the master hands it on (docs/37 \"Chats across machines\"): {wsId, op: create|send|read|list|state|receive, from, ...} -> what the op answers; only the master calls it."
 				}
 			]
 		},
 		"settingsPages": [
 			{ "id": "ied.chat.models", "page": "AI", "title": "Models", "view": "ModelsSettings", "keys": ["ai.models"] },
 			{ "id": "ied.chat.defaults", "page": "AI", "title": "Defaults", "view": "DefaultsSettings", "keys": ["ai.defaultModel", "ai.chats.model", "ai.chats.effort"] },
-			{ "id": "ied.chat.claude", "page": "AI", "title": "Claude", "view": "ClaudeSettings", "keys": ["ai.claude.command", "ai.claude.usageRefreshMinutes", "ai.claude.paceDays", "ai.claude.workDays"] }
+			{ "id": "ied.chat.claude", "page": "AI", "title": "Claude", "view": "ClaudeSettings", "keys": ["ai.claude.command", "ai.claude.machine", "ai.claude.usageRefreshMinutes", "ai.claude.paceDays", "ai.claude.workDays"] }
 		],
 		"activities": [
 			{ "id": "ied.chat", "title": "Chat", "icon": "$(comment-discussion)", "order": 0, "phoneSlot": true, "documents": ["chat", "browser"], "emptyWell": ["ied.chat.new"], "newTab": "ied.chat.new" }

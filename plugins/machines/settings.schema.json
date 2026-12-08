@@ -1,0 +1,13 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"type": "object",
+	"properties": {
+		"machines.autoUpdate": {
+			"x-ied-tiers": ["app"],
+			"x-ied-shared": false,
+			"type": "boolean",
+			"default": false,
+			"description": "Updates this machine's IED by itself (docs/37 \"IED on every machine\"): once another of the owner's machines with the same kind of install (a checkout's, or a release's) announces a newer build, and while nothing runs here - no workspace open, no nuke run in the checkout - it updates as Settings > Environment > Machines' Update does and relaunches IED. Off by default."
+		}
+	}
+}

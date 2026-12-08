@@ -136,6 +136,20 @@ namespace TaskBoard
 		return nullptr;
 	}
 
+	Core::String TicketBoard::MissingTaskText(Core::StringView id) const {
+		const int64 number = TicketNumber(id);
+		Core::StringBuilder out;
+		out.Append("no task ");
+		out.Append(id);
+		if (number > 0 && number < m_NextId) out.Append(": it was deleted - the Tasks activity's Undo or IED's trash brings it back; ticket_list shows the board");
+		else if (number > 0) {
+			out.Append(": none is numbered that high yet (the next is T-");
+			out.AppendInt(m_NextId);
+			out.Append(")");
+		} else out.Append(": a task's id is T-<number>");
+		return out.ToString();
+	}
+
 	Column* TicketBoard::FindColumn(Core::StringView id) const {
 		for (Column* column : m_Columns)
 			if (column->m_Id.View() == id) return column;

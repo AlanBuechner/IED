@@ -87,6 +87,12 @@ namespace Mcp
 		return json.ToString();
 	}
 
+	Core::String NotRunningText(const ServerConfig* config, Core::StringView error) {
+		Core::String said = ((Core::String("the MCP server ") + config->m_Name.View()) + " is not running: ") + error;
+		if (!config->IsHttp()) return said;
+		return said + Core::StringView(". IED does not start a server at a URL: start the program that serves it (the server's notes under MCP in the system prompt say how - a workspace's editor or game: build_run with task run and leave_running), wait until it answers, then call again");
+	}
+
 	void McpService::RunCall(RunningCall* call, Core::StringView wsId, Core::StringView aiName, Core::StringView arguments) {
 		WorkspaceServers* place = nullptr;
 		ServerEntry* entry = nullptr;
@@ -100,7 +106,7 @@ namespace Mcp
 		IED::ToolResult result;
 		Core::String error;
 		if (!found) result = IED::ToolFailure(NoSuchTool(aiName).View());
-		else if (!AwaitRunning(place, entry, &call->m_Cancelled, error)) result = IED::ToolFailure(((Core::String("the MCP server ") + entry->m_Config->m_Name.View()) + " is not running: " + error.View()).View());
+		else if (!AwaitRunning(place, entry, &call->m_Cancelled, error)) result = IED::ToolFailure(NotRunningText(entry->m_Config, error.View()).View());
 		else {
 			result = Invoke(place, entry, tool, arguments, &call->m_Cancelled);
 			{

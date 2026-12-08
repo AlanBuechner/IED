@@ -105,6 +105,16 @@ class WebSearchResultTests {
 		assert_true(!WebSearch::ParseResults(Core::StringView("<html>"), results, error), "not JSON");
 	}
 
+	[test("brave_redirects_made_absolute")]
+	public static void TestHitUrl() {
+		assert_se("https://search.brave.com/go/v1/AZ-x", WebSearch::HitUrl(Core::StringView("http:///go/v1/AZ-x"), Core::StringView("brave")).CStr(), "SearXNG's form");
+		assert_se("https://search.brave.com/go/v1/AZ-x", WebSearch::HitUrl(Core::StringView("/go/v1/AZ-x"), Core::StringView("brave")).CStr(), "a bare path");
+		assert_se("https://a.org/p", WebSearch::HitUrl(Core::StringView("https://a.org/p"), Core::StringView("brave")).CStr(), "a whole URL as it is");
+		assert_se("//cdn.org/p", WebSearch::HitUrl(Core::StringView("//cdn.org/p"), Core::StringView("brave")).CStr(), "a scheme-relative URL has a host");
+		assert_se("/go/v1/AZ-x", WebSearch::HitUrl(Core::StringView("/go/v1/AZ-x"), Core::StringView("bing")).CStr(), "no origin known for another engine");
+		assert_se("", WebSearch::HitUrl(Core::StringView(""), Core::StringView("brave")).CStr(), "none stays none");
+	}
+
 	[test("what_the_model_reads")]
 	public static void TestText() {
 		WebSearch::SearchResults results;

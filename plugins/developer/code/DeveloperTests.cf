@@ -57,6 +57,33 @@ class DeveloperTests
 		FS::RemoveAll(home.CStr());
 	}
 
+	// A tool that waits for the checkout's turn and then runs declares a timeout over both: ied_gates' covered its run alone,
+	// so a run that had waited for another window's build came back as no answer.
+	[test("timeouts")]
+	public static void TestTimeouts() {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		const Core::String entries = Developer::ToolEntries();
+		Serialization::DomNode tools = Serialization::ReadJson(entries.View(), *doc).root;
+		int64 checked = 0;
+		for (int64 i = 0; i < tools.Count(); i += 1) {
+			const Serialization::DomNode tool = tools.At(i);
+			const int64 seconds = tool.Member("timeoutSeconds").AsInt();
+			if (tool.Member("name").AsView() == "ied_gates") {
+				assert_true(seconds > Developer::c_TurnWaitSeconds + Developer::c_GatesSeconds, "the gates: the wait for the turn and the run");
+				checked += 1;
+			}
+			if (tool.Member("name").AsView() == "ied_rebuild") {
+				assert_true(seconds > Developer::c_TurnWaitSeconds + 2 * Developer::c_BuildSeconds, "a rebuild: the wait and its two builds");
+				checked += 1;
+			}
+			if (tool.Member("name").AsView() == "ied_relaunch") {
+				assert_true(seconds > 2 * Developer::c_BuildMostSeconds, "a relaunch: the install's wait and its run");
+				checked += 1;
+			}
+		}
+		assert_eq(3, checked, "each of them listed");
+	}
+
 	[test("source")]
 	public static void TestSource() {
 		FS::Path root = FS::TempDirectory() / "ied-developer-source-test";

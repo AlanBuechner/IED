@@ -1,0 +1,322 @@
+include "MachineCopies.ch"
+
+namespace Machines
+{
+	// --- The copy's record -------------------------------------------------------------------------------------------------
+
+	class CopyEntry
+	{
+		public int64 m_Size;
+		public int64 m_ModifiedNs;
+		public Core::String m_Hash;
+	}
+
+	bool IsCopyKey(Core::StringView key) {
+		if (key.IsEmpty() || key.ByteLength() > 120 || key.ByteAt(0) == '.') return false;
+		for (int64 i = 0; i < key.ByteLength(); ++i) {
+			const int32 c = key.ByteAt(i);
+			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) return false;
+		}
+		return true;
+	}
+
+	Core::String CopyFolder(Core::StringView state, Core::StringView from, Core::StringView key) { return Core::String((FS::Path(state) / "copies" / from / key).View()); }
+
+	static FS::Path RecordFile(Core::StringView folder) { return FS::Path((Core::String(folder) + ".json").View()); }
+
+	// The record's entries whose files are still as the send wrote them.
+	static Core::HashMap<Core::String, CopyEntry*> ValidRecord(Core::StringView folder) {
+		Core::HashMap<Core::String, CopyEntry*> entries;
+		FS::Path record = RecordFile(folder);
+		if (!FS::FileExists(record.CStr())) return entries;
+		FS::File opened = FS::File(record.CStr(), "rb");
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(opened.ReadText().View(), *doc);
+		if (!read.Ok() || read.root.Member("version").AsInt() != 1) return entries;
+		Serialization::DomNode files = read.root.Member("files");
+		for (int64 i = 0; i < files.Count(); ++i) {
+			Serialization::DomNode value = files.ValueAt(i);
+			if (value.Count() != 3) continue;
+			CopyEntry* entry = new CopyEntry();
+			entry->m_Size = value.At(0).AsInt();
+			entry->m_ModifiedNs = value.At(1).AsInt();
+			entry->m_Hash = Core::String(value.At(2).AsView());
+			entries.At(Core::String(files.KeyAt(i))) = entry;
+		}
+		return entries;
+	}
+
+	static bool StillWritten(Core::StringView folder, Core::StringView path, const CopyEntry* entry) {
+		FS::FileInfo info;
+		return FS::GetInfo((FS::Path(folder) / path).CStr(), info, false) && info.kind == FS::EntryKind::File && info.size == entry->m_Size && info.modifiedNs == entry->m_ModifiedNs;
+	}
+
+	Core::Array<Core::String> MissingHashes(Core::StringView folder, const Core::Array<SentFile*>& files) {
+		Core::HashMap<Core::String, CopyEntry*> record = ValidRecord(folder);
+		Core::HashMap<Core::String, bool> held;
+		for (const Core::KeyValue<Core::String, CopyEntry*>& entry : record)
+			if (StillWritten(folder, entry.key.View(), entry.value)) held.At(entry.value->m_Hash) = true;
+		Core::HashMap<Core::String, bool> said;
+		Core::Array<Core::String> missing;
+		for (SentFile* file : files) {
+			if (held.Find(file->m_Hash) || said.Find(file->m_Hash)) continue;
+			said.At(file->m_Hash) = true;
+			missing.Push(file->m_Hash);
+		}
+		return missing;
+	}
+
+	static bool WriteRecord(Core::StringView folder, const Core::HashMap<Core::String, CopyEntry*>& entries, Core::String& problem) {
+		Core::Array<Core::String> paths;
+		for (const Core::KeyValue<Core::String, CopyEntry*>& entry : entries) paths.Push(entry.key);
+		paths.SortBy([](const Core::String& a, const Core::String& b) -> bool { return a.View() < b.View(); });
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.IntField("version", 1);
+		json.Key(Core::StringView("files"));
+		json.BeginObject();
+		for (const Core::String& path : paths) {
+			CopyEntry* entry = *entries.Find(path);
+			json.Key(path.View());
+			json.BeginArray();
+			json.Int(entry->m_Size);
+			json.Int(entry->m_ModifiedNs);
+			json.String(entry->m_Hash.View());
+			json.EndArray();
+		}
+		json.EndObject();
+		json.EndObject();
+		FS::Path record = RecordFile(folder);
+		if (FS::WriteFileAtomically(record.CStr(), (const void*)json.View().Data(), json.View().ByteLength())) return true;
+		problem = (Core::String("cannot write ") + record.View());
+		return false;
+	}
+
+#if defined(PLATFORM_LINUX)
+	// Executables keep their bit: chmod +x, a batch of files at a time.
+	static void MarkExecutable(Core::StringView folder, const Core::Array<Core::String>& paths) {
+		for (int64 start = 0; start < paths.Count(); start += 200) {
+			Process::StartInfo info;
+			info.program = Core::String("chmod");
+			info.arguments.Push(Core::String("+x"));
+			info.arguments.Push(Core::String("--"));
+			for (int64 i = start; i < paths.Count() && i < start + 200; ++i) info.arguments.Push(paths[i]);
+			info.workingDirectory = Core::String(folder);
+			Process::Run(info, 60000);
+		}
+	}
+#else
+	static void MarkExecutable(Core::StringView folder, const Core::Array<Core::String>& paths) {}
+#endif
+
+	bool ApplyCopy(Core::StringView folder, const Core::Array<SentFile*>& files, Core::StringView objects, CopyCounts& counts, Core::String& problem) {
+		FS::MakeDirectories(Core::String(folder).CStr());
+		FS::MakeDirectories(Core::String(objects).CStr());
+		Core::HashMap<Core::String, CopyEntry*> old = ValidRecord(folder);
+		Core::HashMap<Core::String, Core::String> holder;   // a hash: a path of the copy that holds those bytes now
+		Core::HashMap<Core::String, bool> valid;
+		for (const Core::KeyValue<Core::String, CopyEntry*>& entry : old)
+			if (StillWritten(folder, entry.key.View(), entry.value)) {
+				valid.At(entry.key) = true;
+				holder.At(entry.value->m_Hash) = entry.key;
+			}
+		// Bytes the copy holds and a file of this send needs elsewhere go to the objects first: a later write may replace
+		// the file they are in.
+		Core::Array<SentFile*> changed;
+		for (SentFile* file : files) {
+			CopyEntry** was = old.Find(file->m_Path);
+			if (was && valid.Find(file->m_Path) && (*was)->m_Hash.View() == file->m_Hash.View()) {
+				counts.m_Kept += 1;
+				continue;
+			}
+			changed.Push(file);
+			FS::Path object = FS::Path(objects) / file->m_Hash.View();
+			if (FS::FileExists(object.CStr())) continue;
+			Core::String* from = holder.Find(file->m_Hash);
+			if (!from || !FS::CopyFile((FS::Path(folder) / from->View()).CStr(), object.CStr(), true)) {
+				problem = (Core::String("the bytes of ") + file->m_Path.View()) + " did not arrive";
+				return false;
+			}
+		}
+		Core::HashMap<Core::String, CopyEntry*> written;
+		for (SentFile* file : files) {
+			CopyEntry** was = old.Find(file->m_Path);
+			if (was && valid.Find(file->m_Path) && (*was)->m_Hash.View() == file->m_Hash.View()) written.At(file->m_Path) = *was;
+		}
+		Core::Array<Core::String> executables;
+		for (SentFile* file : changed) {
+			FS::Path target = FS::Path(folder) / file->m_Path.View();
+			FS::MakeDirectories(target.Parent().CStr());
+			if (!FS::CopyFile((FS::Path(objects) / file->m_Hash.View()).CStr(), target.CStr(), true)) {
+				problem = (Core::String("cannot write ") + target.View()) + " (a program of the copy may have it open)";
+				return false;
+			}
+			FS::FileInfo info;
+			FS::GetInfo(target.CStr(), info, false);
+			CopyEntry* entry = new CopyEntry();
+			entry->m_Size = info.size;
+			entry->m_ModifiedNs = info.modifiedNs;
+			entry->m_Hash = file->m_Hash;
+			written.At(file->m_Path) = entry;
+			if (file->m_Exec) executables.Push(file->m_Path);
+			counts.m_Written += 1;
+		}
+		MarkExecutable(folder, executables);
+		for (const Core::KeyValue<Core::String, CopyEntry*>& entry : old) {
+			if (written.Find(entry.key)) continue;
+			if (FS::RemoveFile((FS::Path(folder) / entry.key.View()).CStr())) counts.m_Removed += 1;
+		}
+		return WriteRecord(folder, written, problem);
+	}
+
+	// --- Served --------------------------------------------------------------------------------------------------------
+
+	// An apply on its way, followed with ied.machines/applied.
+	class CopyApply
+	{
+		public Core::String m_From;
+		public Core::String m_Folder;
+		public bool m_Done;
+		public Core::String m_Problem;
+		public CopyCounts m_Counts;
+	}
+
+	class CopyService
+	{
+		public IED::PluginContext* m_Context;
+		public Core::String m_State;
+		public Threading::Mutex m_Lock;
+		public Threading::ConditionVariable m_Changed;
+		public Core::HashMap<Core::String, CopyApply*> m_Applies;
+		public Core::HashMap<Core::String, bool> m_Busy;   // a copy's folder being written
+		public int64 m_Next;
+	}
+
+	static IED::Result CopyRefusal(Core::StringView why) { return IED::Refusal(why); }
+
+	// The manifest blob `hash`, read.
+	static bool FetchManifest(CopyService* service, Core::StringView hash, Core::Array<SentFile*>& files, Core::String& problem) {
+		Core::String temp = Core::String((FS::Path(service->m_State.View()) / "incoming" / (Core::String("manifest-") + hash).View()).View());
+		if (!IED::Machines::GetFile(hash, temp.View(), problem)) return false;
+		FS::File opened = FS::File(temp.CStr(), "rb");
+		Core::String text = opened.ReadText();
+		opened.Close();
+		FS::RemoveFile(temp.CStr());
+		return ReadManifest(text.View(), files, problem);
+	}
+
+	static bool CopyOf(const Serialization::DomNode& params, Core::StringView from, CopyService* service, Core::String& folder, Core::String& problem) {
+		Core::StringView key = params.Member("key").AsView();
+		if (!IsCopyKey(key) || !IsCopyKey(from)) {
+			problem = Core::String("a copy's key is 1 to 120 letters, digits and . _ -");
+			return false;
+		}
+		folder = CopyFolder(service->m_State.View(), from, key);
+		return true;
+	}
+
+	static void RunApply(CopyService* service, CopyApply* apply, Core::String manifest, Core::Array<Core::String> packs) {
+		Core::String problem;
+		CopyCounts counts;
+		Core::String objects = apply->m_Folder + ".incoming";
+		Core::Array<SentFile*> files;
+		bool ok = FetchManifest(service, manifest.View(), files, problem);
+		FS::RemoveAll(objects.CStr());
+		for (int64 i = 0; ok && i < packs.Count(); ++i) {
+			Core::String pack = Core::String((FS::Path(objects.View()) / "packs" / packs[i].View()).View());
+			ok = IED::Machines::GetFile(packs[i].View(), pack.View(), problem) && ReadPack(pack.View(), (FS::Path(objects.View()) / "objects").View(), problem);
+			FS::RemoveFile(pack.CStr());
+		}
+		if (ok) ok = ApplyCopy(apply->m_Folder.View(), files, (FS::Path(objects.View()) / "objects").View(), counts, problem);
+		FS::RemoveAll(objects.CStr());
+		Threading::LockGuard guard(service->m_Lock);
+		apply->m_Done = true;
+		apply->m_Problem = ok ? Core::String() : problem;
+		apply->m_Counts = counts;
+		service->m_Busy.Remove(apply->m_Folder);
+		service->m_Changed.NotifyAll();
+	}
+
+	void ServeCopies(IED::PluginContext& context) {
+		CopyService* service = new CopyService();
+		service->m_Context = &context;
+		service->m_State = context.StateFolder();
+		Core::String problem;
+		IED::Machines::Serve(Core::StringView("ied.machines/plan"), [service](Core::StringView from, const Serialization::DomNode& params) -> IED::Result {
+			Core::String folder;
+			Core::String why;
+			if (!CopyOf(params, from, service, folder, why)) return CopyRefusal(why.View());
+			Core::Array<SentFile*> files;
+			if (!FetchManifest(service, params.Member("manifest").AsView(), files, why)) return CopyRefusal(why.View());
+			Core::Array<Core::String> missing = MissingHashes(folder.View(), files);
+			IED::JsonWriter json;
+			json.BeginObject();
+			json.Key(Core::StringView("missing"));
+			json.BeginArray();
+			for (const Core::String& hash : missing) json.String(hash.View());
+			json.EndArray();
+			json.IntField("files", files.Count());
+			json.Field("folder", folder.View());
+			json.EndObject();
+			return IED::Answer(json.View());
+		}, problem);
+		IED::Machines::Serve(Core::StringView("ied.machines/apply"), [service](Core::StringView from, const Serialization::DomNode& params) -> IED::Result {
+			Core::String folder;
+			Core::String why;
+			if (!CopyOf(params, from, service, folder, why)) return CopyRefusal(why.View());
+			Core::String manifest = Core::String(params.Member("manifest").AsView());
+			Core::Array<Core::String> packs;
+			for (int64 i = 0; i < params.Member("packs").Count(); ++i) packs.Push(Core::String(params.Member("packs").At(i).AsView()));
+			CopyApply* apply = new CopyApply();
+			apply->m_From = Core::String(from);
+			apply->m_Folder = folder;
+			Core::StringBuilder id;
+			{
+				Threading::LockGuard guard(service->m_Lock);
+				if (service->m_Busy.Find(folder)) return CopyRefusal(Core::StringView("that copy is being written by another send: wait for it"));
+				service->m_Busy.At(folder) = true;
+				service->m_Next += 1;
+				id.Append("apply-");
+				id.AppendInt(service->m_Next);
+				service->m_Applies.At(id.ToString()) = apply;
+			}
+			// A thread of the plugin's own: the API (the blobs) knows it as the plugin's code.
+			service->m_Context->StartThread([service, apply, manifest, packs]() { RunApply(service, apply, manifest, packs); });
+			IED::JsonWriter json;
+			json.BeginObject();
+			json.Field("id", id.View());
+			json.EndObject();
+			return IED::Answer(json.View());
+		}, problem);
+		IED::Machines::Serve(Core::StringView("ied.machines/applied"), [service](Core::StringView from, const Serialization::DomNode& params) -> IED::Result {
+			Core::String id = Core::String(params.Member("id").AsView());
+			int64 waitMs = params.Member("waitMs").AsInt();
+			if (waitMs < 0) waitMs = 0;
+			if (waitMs > 50000) waitMs = 50000;
+			Threading::LockGuard guard(service->m_Lock);
+			CopyApply** found = service->m_Applies.Find(id);
+			if (!found || (*found)->m_From.View() != from) return CopyRefusal(Core::StringView("no such send to this machine"));
+			CopyApply* apply = *found;
+			const int64 deadline = clock_now_ns() + waitMs * 1000000;
+			while (!apply->m_Done) {
+				const int64 left = deadline - clock_now_ns();
+				if (left <= 0) break;
+				service->m_Changed.WaitFor(service->m_Lock, left);
+			}
+			IED::JsonWriter json;
+			json.BeginObject();
+			json.BoolField("done", apply->m_Done);
+			if (apply->m_Done) {
+				service->m_Applies.Remove(id);
+				if (!apply->m_Problem.IsEmpty()) json.Field("problem", apply->m_Problem.View());
+				json.IntField("written", apply->m_Counts.m_Written);
+				json.IntField("kept", apply->m_Counts.m_Kept);
+				json.IntField("removed", apply->m_Counts.m_Removed);
+				json.Field("folder", apply->m_Folder.View());
+			}
+			json.EndObject();
+			return IED::Answer(json.View());
+		}, problem);
+		if (!problem.IsEmpty()) context.Log(problem.View());
+	}
+}

@@ -16,7 +16,9 @@
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Support/CommandLine.h>
+#include <llvm/Support/MathExtras.h>
 #include <llvm/Target/RegisterTargetPassConfigCallback.h>
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -95,11 +97,42 @@ namespace C4Compiler
 			return !returned || returned == result;
 		}
 
+		// What one vector register holds, by the processor features the function is compiled for (x86-64).
+		constexpr uint64_t c_SseVectorBytes = 16;
+		constexpr uint64_t c_AvxVectorBytes = 32;
+		constexpr uint64_t c_Avx512VectorBytes = 64;
+
+		uint64_t VectorRegisterBytes(const llvm::Function& function)
+		{
+			const llvm::StringRef features = function.getFnAttribute("target-features").getValueAsString();
+			if (features.contains("+avx512f")) return c_Avx512VectorBytes;
+			if (features.contains("+avx")) return c_AvxVectorBytes;
+			return c_SseVectorBytes;
+		}
+
+		// A vector wider than a vector register (a field of a result's too) comes back from a call in several registers,
+		// which LLVM's statepoint lowering cannot take (BUG-512): `Math::DVector3` without AVX.
+		bool IsSplitVector(const llvm::Type* type, uint64_t registerBytes, const llvm::DataLayout& layout)
+		{
+			if (const auto* vector = llvm::dyn_cast<llvm::FixedVectorType>(type))
+				return llvm::PowerOf2Ceil(layout.getTypeStoreSize(const_cast<llvm::FixedVectorType*>(vector)).getFixedValue()) > registerBytes;
+			if (const auto* structure = llvm::dyn_cast<llvm::StructType>(type))
+				return std::any_of(structure->element_begin(), structure->element_end(),
+					[&](const llvm::Type* element) { return IsSplitVector(element, registerBytes, layout); });
+			return false;
+		}
+
+		bool ReturnsSplitVector(const llvm::CallBase& call)
+		{
+			return IsSplitVector(call.getType(), VectorRegisterBytes(*call.getFunction()), call.getDataLayout());
+		}
+
 		// See InsertStatepoints: what no record could describe, and the C library functions code generation knows by name
 		// (it expands `memcmp`, `memchr`, `sqrt` in place), which never collect.
 		bool StaysLeaf(const llvm::CallBase& call, const llvm::TargetLibraryInfo& library)
 		{
 			if (call.isInlineAsm() || call.getFunctionType()->isVarArg()) return true;
+			if (ReturnsSplitVector(call)) return true;
 			if (llvm::isa<llvm::CallBrInst>(call)) return true;
 			// A Windows funclet's slots are its parent frame's, which its record could not name.
 			if (call.getOperandBundle(llvm::LLVMContext::OB_funclet)) return true;

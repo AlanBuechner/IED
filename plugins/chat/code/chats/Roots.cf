@@ -159,6 +159,11 @@ namespace Ai
 		return found;
 	}
 
+	Core::String ClimbOutProblem(Core::StringView name) {
+		if (!name.StartsWith(Core::StringView("."))) return Core::String();
+		return Core::String("plugins:/ cannot climb out with ..: it names a plugin's folder (plugins:/<plugin id>/<path>). A file of a project the solution links from outside the workspace is @Name/<path> (project_list names them), IED's checkout's ied:/<path>");
+	}
+
 	static int64 PluginIndex(const Core::Array<IED::PluginInfo>& plugins, Core::StringView id) {
 		Core::Array<Core::String> ids;
 		for (const IED::PluginInfo& plugin : plugins) ids.Push(plugin.m_Id);
@@ -230,6 +235,8 @@ namespace Ai
 			target.m_Answer = PluginListing(plugins);
 			return true;
 		}
+		problem = ClimbOutProblem(pluginId.View());
+		if (!problem.IsEmpty()) return false;
 		const int64 index = PluginIndex(plugins, pluginId.View());
 		if (index < 0) {
 			problem = ((Core::String("no plugin ") + pluginId.View()) + " is loaded for this workspace; plugins:/<plugin id>/ names one of ") + PluginNames(plugins).View();

@@ -91,7 +91,7 @@ int32 main() {
 """
 
 # Two methods of one name in two classes, which nothing else names so.
-ECHOES_CH = "namespace Game\n{\n\tclass Hall { public int32 Ululate() { return 1; } }\n\tclass Cave { public int32 Ululate() { return 2; } }\n}\n"
+ECHOES_CH = "namespace Game\n{\n\tclass Hall { public int32 Ululate() { return 1; } public int32 Echo() { return 3; } }\n\tclass Cave { public int32 Ululate() { return 2; } }\n\tstruct Echo { public int32 m_Repeats; }\n}\n"
 
 # More methods named Drop than C4LSP's workspace/symbol answers (500): Game::Target's comes last, so a search for the
 # bare name leaves it out and code_read_symbol finds Target::Drop through Target.
@@ -369,7 +369,10 @@ class C4CodeToolTests(CodeToolCase):
 			("g3", "code_symbols", {"path": "src", "query": "PriorityQueue"}),
 			("w1", "code_read_symbol", {"symbol": "Target::Drop"}),
 			("a2", "code_read_symbol", {"symbol": "Ululate"}),
-			("a3", "code_read_symbol", {"symbol": "Write"}))
+			("a3", "code_read_symbol", {"symbol": "Write"}),
+			("a4", "code_members", {"symbol": "Echo"}))
+		self.assertIn("m_Repeats", results["a4"], "code_members of a name a type and a method have: the type's")
+		self.assertNotIn("names several symbols", results["a4"])
 		self.assertIn("Game::Hall::Ululate", results["a2"], "reading a name two symbols have shows both")
 		self.assertIn("Game::Cave::Ululate", results["a2"])
 		self.assertIn("return 2;", results["a2"], "each with its body")

@@ -6,6 +6,13 @@ include "bedrock.ch"
 
 namespace Ied
 {
+	// What a request of the config API came to: an HTTP status and a JSON body.
+	class ConfigOutcome
+	{
+		public int32 m_Status;
+		public Core::String m_Json;
+	}
+
 	class PackageFile
 	{
 		public Core::String m_Path;   // relative to the package, '/' separators

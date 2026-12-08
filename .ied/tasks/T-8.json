@@ -1,0 +1,11 @@
+{
+"format": "ied.task/1",
+"id": "T-8",
+"title": "Decide on cancelled/labelled/modelled/travelling in identifiers and protocol strings",
+"column": "backlog",
+"rank": 8192,
+"labels": ["cleanup"],
+"description": "T-1 (American English only) added the rule to `AGENTS.md` and `plugins/chat/prompts/style-default.md`, and fixed the safe, low-risk instances (`colour`→`color`, `behaviour`→`behavior`, a `Behaviour` test-fixture struct, `catalogued`→`cataloged`, and the `design/C4 archetecture.iedboard` typo in its filename).\n\nLeft untouched, because fixing them is a deliberate, wider decision rather than an incidental one:\n- `cancelled`/`IsCancelled`/`m_Cancelled`/`RequestCancelled`/`kRequestCancelled` - used throughout `C4/C4LSPLib`, `C4/C4DAPLib`, `C4/C4Lib`, their tests and docs (`docs/10-server-protocol.md`, `docs/12-agent-runtime-and-reliability.md`). Some of these are **wire values** (`\"user_cancelled\"` as a `chat.stop` reason) read by `frontend/`: renaming needs the server and the web client changed together, plus a check for any persisted/logged value using the old spelling.\n- `labelled`/`IsLabelledFact` (`plugins/chat/code/aitools/CodeInfo.cf`), `modelled` (`design/C4 architecture.iedboard` text, a different doc), `travelling`/`TRAVELLING` (`plugins/cpp/nuke/driver/model.py`) - smaller, but still identifiers other code calls.\n\nBoth spellings are accepted by American dictionaries as variants (not outright misspellings), which is why this wasn't done as part of fixing misspellings \"along the way\" - it is a mechanical, multi-file rename with real protocol-compatibility risk, best done as its own reviewed change (rename + build + the server/web client tests + a check of any stored turn/task state using the old string).",
+"createdMs": 1796699570485,
+"updatedMs": 1796699570485
+}

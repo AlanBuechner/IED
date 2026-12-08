@@ -396,7 +396,7 @@ What changed, for the WPs that build on it:
 
 ### A5 - GC runtime (Done)
 What changed, for the WPs that build on it:
-- **Runtime:** `C4Runtime/GCRuntimeC.c` is replaced by `C4Runtime/GC/` (layout and behaviour in
+- **Runtime:** `C4Runtime/GCRuntimeC.c` is replaced by `C4Runtime/GC/` (layout and behavior in
   [runtime/01](../runtime/01-memory-and-gc.md#2-the-collector)): 64 MiB arenas with a two-level page map
   (O(1) lookup of any pointer, interior ones included), headerless objects in 72 size classes plus large
   objects, an explicit mark stack, ordered finalizers that run after the collection through
@@ -1203,7 +1203,7 @@ folder (`Parser/`, `Model/`, `Backend/`, ...).
 - **Done notes:** `assets/DifferentialTest/` generates random programs as one tree rendered to C4 and to C (every
   primitive type, C's usual arithmetic conversions, all arithmetic, bitwise, shift, comparison and logical operators,
   casts, `?:`, globals, arrays, structs passed and returned by value, pointers to locals, `if`, `for`, `while`,
-  `do`/`while`, `switch`, `break`, `continue`), keeps C free of undefined behaviour (signed arithmetic runs unsigned,
+  `do`/`while`, `switch`, `break`, `continue`), keeps C free of undefined behavior (signed arithmetic runs unsigned,
   guarded division, masked shifts, clamped float-to-integer conversions, counted loops, pure functions in
   expressions), and compares the C4 build at `-O0` and `-O2` with clang's line by line. 150 seeds are a gate
   (`nuke gates` step `differential`); 900 larger programs passed after the fixes. Found and fixed: BUG-269 (`(a[i]) &

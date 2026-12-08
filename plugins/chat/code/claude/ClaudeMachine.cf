@@ -1,0 +1,85 @@
+include "api/Machines.ch"
+include "ClaudeMachine.ch"
+
+namespace Ai
+{
+	Core::String ClaudeMachineSetting(const IED::PluginContext* context) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode value = Serialization::ReadJson(context->Setting(Core::StringView(c_ClaudeMachineSetting), Core::StringView("")).View(), *doc).root;
+		if (value.Kind() != Serialization::DomKind::String) return Core::String(c_ClaudeMachineAuto);
+		return Core::String(value.AsView().Trimmed());
+	}
+
+	// Whether a machine's card says Claude Code is signed in to the subscription there.
+	static bool CardHasClaude(const Serialization::DomNode& card) {
+		Serialization::DomNode claude = card.Member("plugins").Member("ied.chat").Member("claude");
+		return claude.Member("signedIn").AsBool() && claude.Member("subscription").AsBool();
+	}
+
+	Core::String PickClaudeMachine(Core::StringView setting, bool usableHere, Core::StringView machinesJson) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode state = Serialization::ReadJson(machinesJson, *doc).root;
+		Core::StringView self = state.Member("name").AsView();
+		if (setting.IsEmpty()) return Core::String();
+		if (setting != c_ClaudeMachineAuto) return setting == self ? Core::String() : Core::String(setting);
+		if (usableHere) return Core::String();
+		Core::String best;
+		Serialization::DomNode machines = state.Member("machines");
+		for (int64 i = 0; machines.Kind() == Serialization::DomKind::Array && i < machines.Count(); ++i) {
+			Serialization::DomNode machine = machines.At(i);
+			Core::StringView name = machine.Member("name").AsView();
+			if (name.IsEmpty() || name == self || !machine.Member("online").AsBool() || !CardHasClaude(machine.Member("card"))) continue;
+			if (best.IsEmpty() || name < best.View()) best = Core::String(name);
+		}
+		return best;
+	}
+
+	Core::String ClaudeCardJson(bool installed, Core::StringView version, bool signedIn, Core::StringView method) {
+		IED::JsonWriter json;
+		json.BeginObject();
+		json.Key(Core::StringView("claude"));
+		json.BeginObject();
+		json.BoolField("installed", installed);
+		json.Field("version", version);
+		json.BoolField("signedIn", signedIn);
+		json.BoolField("subscription", signedIn && IsSubscriptionAuth(method));
+		json.EndObject();
+		json.EndObject();
+		return json.ToString();
+	}
+
+	bool ChooseClaudeHost(IED::PluginContext* context, Core::StringView folder, ClaudeHost& host, ClaudeHere& here, Core::String& problem, Core::String& stop) {
+		host.m_Context = context;
+		Core::String setting = ClaudeMachineSetting(context);
+		Core::String machines;
+		Core::String unknown;
+		// A machine named is that machine's CLI, whatever this one has.
+		if (!setting.IsEmpty() && setting != c_ClaudeMachineAuto) {
+			machines = IED::Machines::StateJson(unknown);
+			host.m_Machine = PickClaudeMachine(setting.View(), false, machines.View());
+			if (host.Remote()) return true;
+		}
+		host.m_Command = FindClaude(ClaudeCommandSetting(context->Setting(Core::StringView("ai.claude.command"), Core::StringView("")).View()));
+		if (!host.m_Command.IsEmpty()) {
+			here.m_Asked = true;
+			here.m_Method = ClaudeAuthMethod(host.m_Command, folder, here.m_SignedIn);
+			if (here.m_SignedIn && IsSubscriptionAuth(here.m_Method.View())) return true;
+		}
+		if (setting == c_ClaudeMachineAuto) {
+			machines = IED::Machines::StateJson(unknown);
+			host.m_Machine = PickClaudeMachine(setting.View(), false, machines.View());
+			if (host.Remote()) {
+				host.m_Command.Clear();
+				return true;
+			}
+		}
+		if (host.m_Command.IsEmpty()) {
+			problem = Core::String("no Claude Code CLI was found: install it, or set ai.claude.command - or sign in to Claude on another of your machines (docs/37)");
+			stop = Core::String("no_claude_cli");
+			return false;
+		}
+		problem = NotSubscription(here.m_SignedIn ? here.m_Method.View() : Core::StringView(""));
+		stop = Core::String("not_subscription");
+		return false;
+	}
+}

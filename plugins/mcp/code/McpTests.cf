@@ -246,4 +246,18 @@ class McpToolTests {
 		assert_true(Mcp::EnsureStarts(Mcp::ServerState::Failed, true, failed, failed + Mcp::c_FailedUrlRetryMs), "then its program may have opened: tried again");
 		assert_true(!Mcp::EnsureStarts(Mcp::ServerState::Failed, false, failed, failed + 10 * Mcp::c_FailedUrlRetryMs), "a failed command is not started again by a turn");
 	}
+
+	[test("a_url_server_not_running_says_to_start_its_program")]
+	public static void TestNotRunningText() {
+		Mcp::ServerConfig url;
+		url.m_Name = Core::String("claymore");
+		url.m_Url = Core::String("http://127.0.0.1:8790/mcp");
+		Core::String said = Mcp::NotRunningText(&url, Core::StringView("cannot connect"));
+		assert_true(said.View().StartsWith(Core::StringView("the MCP server claymore is not running: cannot connect")), said.CStr());
+		assert_true(said.View().Contains(Core::StringView("start the program that serves it")) && said.View().Contains(Core::StringView("leave_running")), "a URL's: start its program, as an editor is started");
+		Mcp::ServerConfig command;
+		command.m_Name = Core::String("files");
+		command.m_Command = Core::String("files-mcp");
+		assert_se("the MCP server files is not running: it exited", Mcp::NotRunningText(&command, Core::StringView("it exited")).CStr(), "a command's: IED starts it, nothing more to say");
+	}
 }

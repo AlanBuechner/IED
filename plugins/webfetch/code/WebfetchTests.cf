@@ -35,7 +35,7 @@ class WebFetchTokenTests {
 		assert_eq((int64)931, (int64)WebFetch::NamedEntity(Core::StringView("Sigma")), "Sigma after the gap at 930");
 		assert_eq((int64)969, (int64)WebFetch::NamedEntity(Core::StringView("omega")), "omega");
 		assert_eq((int64)8212, (int64)WebFetch::NamedEntity(Core::StringView("mdash")), "mdash");
-		assert_eq((int64) - 1, (int64)WebFetch::NamedEntity(Core::StringView("nosuch")), "unknown");
+		assert_eq((int64)-1, (int64)WebFetch::NamedEntity(Core::StringView("nosuch")), "unknown");
 		Same(Core::StringView("&nosuch; & &; AT&T"), WebFetch::DecodeEntities(Core::StringView("&nosuch; & &; AT&T")).View());
 		Same(Core::StringView("x&y"), WebFetch::DecodeEntities(Core::StringView("x&ampy")).View());
 		Core::String e = WebFetch::DecodeEntities(Core::StringView("caf&eacute; &#233;"));
@@ -129,6 +129,14 @@ class WebFetchMarkdownTests {
 		Same(Core::StringView("one\n\ntwo"), Md("<article>one</article><article>two</article>").View());
 	}
 
+	[test("role_main_inside_a_chrome_named_wrapper")]
+	public static void TestRoleMain() {
+		// Sphinx's Read the Docs theme: the whole page sits in a section whose class has "nav" in it.
+		Same(Core::StringView("## Texture\n\nThe text."),
+			Md("<body><section class='wy-nav-content-wrap'><nav class='wy-nav-top'>Menu</nav><div class='wy-nav-content'><div role='main' class='document'><div><h2>Texture</h2><p>The text.</p></div></div><footer>(c)</footer></div></section></body>").View());
+		Same(Core::StringView("kept"), Md("<div class='navbar'>x</div><div role='main'><div>kept</div></div><p>after</p>").View());
+	}
+
 	[test("chrome_by_role_class_or_id_never_the_page_itself")]
 	public static void TestChrome() {
 		Same(Core::StringView("Body text"),
@@ -164,6 +172,15 @@ class WebFetchPageTests {
 		assert_true(WebFetch::KindOf(Core::StringView("image/png"), Core::StringView("x")) == WebFetch::PageKind::Other, "image");
 		assert_true(WebFetch::KindOf(Core::StringView(""), Core::StringView("  <!DOCTYPE HTML><p>")) == WebFetch::PageKind::Html, "sniffed html");
 		assert_true(WebFetch::KindOf(Core::StringView(""), Core::StringView("plain words")) == WebFetch::PageKind::Text, "untyped text");
+	}
+
+	[test("a_pdf_cut_at_the_limit_is_said_to_be_too_large")]
+	public static void TestPdfFailure() {
+		Core::String whole = WebFetch::PdfFailure(Core::StringView("https://e.org/a.pdf"), Core::StringView("the PDF has no pages"), false, 100);
+		Same(Core::StringView("web_fetch could not read the PDF at https://e.org/a.pdf: the PDF has no pages"), whole.View());
+		Core::String cut = WebFetch::PdfFailure(Core::StringView("https://e.org/a.pdf"), Core::StringView("the PDF has no pages"), true, 5242880);
+		assert_true(cut.View().Contains(Core::StringView("larger than the download limit (webfetch.maxBytes, 5242880 bytes)")), "names the limit");
+		assert_true(!cut.View().Contains(Core::StringView("no pages")), "not the parser's complaint");
 	}
 
 	[test("latin_1_and_windows_1252_bodies")]

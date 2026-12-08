@@ -79,6 +79,8 @@ namespace Boards
 		public int64 LayerIndex(Core::StringView id) const;
 		// A layer by id or, failing that, by name (any case).
 		public Layer* LayerNamed(Core::StringView idOrName);
+		// The layers as `L1 "Layer 1", L2 "Sketch"`: what a refusal of a layer the board lacks names.
+		public Core::String LayerList() const;
 		public Core::String NewElementId();
 		public Core::String NewLayerId();
 		public Core::String NewPlanId();

@@ -1,4 +1,6 @@
+include "api/Machines.ch"
 include "ClaudeAccount.ch"
+include "ClaudeMachine.ch"
 include "Pacing.ch"
 include "chats/DefaultChain.ch"
 
@@ -83,10 +85,10 @@ namespace Ai
 			Core::String method = ClaudeAuthMethod(command, folder.View(), signedIn);
 			return signedIn && IsSubscriptionAuth(method.View());
 		}, [self](bool succeeded) {
-			self->Refresh(true);
-			Core::String problem;
-			if (succeeded && !self->Configured() && !self->Setup(true, problem)) self->m_Context->Log((Core::String("Claude could not be set up: ") + problem.View()).View());
-			self->Release(self->m_SigningIn);
+				self->Refresh(true);
+				Core::String problem;
+				if (succeeded && !self->Configured() && !self->Setup(true, problem)) self->m_Context->Log((Core::String("Claude could not be set up: ") + problem.View()).View());
+				self->Release(self->m_SigningIn);
 		});
 		return SnapshotJson();
 	}
@@ -312,6 +314,56 @@ namespace Ai
 			Sync(true, force);
 			return;
 		}
+		Ask(force, true);
+	}
+
+	void ClaudeAccount::RefreshHere(bool force) {
+		if (m_Replica) {
+			Sync(true, force);
+			return;
+		}
+		Ask(force, false);
+	}
+
+	void ClaudeAccount::PutCard(bool installed, Core::StringView version, bool signedIn, Core::StringView method) {
+		Core::String part = ClaudeCardJson(installed, version, signedIn, method);
+		if (part == m_CardSent) return;
+		Core::String problem;
+		if (!IED::Machines::SetCard(part.View(), problem)) {
+			m_Context->Log((Core::String("this machine's card does not say whether Claude is signed in here: ") + problem.View()).View());
+			return;
+		}
+		m_CardSent = part;
+	}
+
+	bool ClaudeAccount::AskThrough(Core::StringView machine, bool force, Core::String& problem) {
+		IED::JsonWriter params;
+		params.BeginObject();
+		params.BoolField("refresh", true);
+		params.BoolField("force", force);
+		params.EndObject();
+		Core::String result;
+		if (!IED::Machines::Call(machine, Core::StringView("ied.chat/claude.account"), params.View(), IED::Machines::c_CallWaitMs, result, problem)) return false;
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::ReadResult read = Serialization::ReadJson(result.View(), *doc);
+		if (!read.Ok() || read.root.Kind() != Serialization::DomKind::Object) {
+			problem = Core::String("its account does not read");
+			return false;
+		}
+		const bool subscription = read.root.Member("signIn").AsView() == "signed_in" && IsSubscriptionAuth(read.root.Member("authMethod").AsView());
+		Core::String setup;
+		if (subscription && c_ClaudeSubscriptionOffered && !Configured() && !Setup(false, setup) && !setup.IsEmpty())
+			m_Context->Log((Core::String("Claude could not be set up: ") + setup.View()).View());
+		IED::HostLock guard(*m_Context);
+		TakeState(read.root);
+		m_Through = Core::String(machine);
+		m_Refreshing = false;
+		m_Asked = true;
+		Changed();
+		return true;
+	}
+
+	void ClaudeAccount::Ask(bool force, bool mayTunnel) {
 		MigrateAuto();
 		MigrateGroups();
 		{
@@ -332,9 +384,27 @@ namespace Ai
 		Core::String key;
 		Core::String defaultEfforts;
 		Core::String knownKey = Core::String(CatalogFile(m_Context).Member("effortsFor").AsView());
+		PutCard(!command.IsEmpty(), version.View(), signedIn, method.View());
+		// Claude through another machine (docs/37): its account is the chats'.
+		Core::String through;
+		if (mayTunnel) {
+			Core::String unknown;
+			Core::String machines = IED::Machines::StateJson(unknown);
+			through = PickClaudeMachine(ClaudeMachineSetting(m_Context).View(), signedIn && IsSubscriptionAuth(method.View()), machines.View());
+		}
+		Core::String problem;
+		if (!through.IsEmpty()) {
+			if (AskThrough(through.View(), force, problem)) return;
+			IED::HostLock guard(*m_Context);
+			m_Refreshing = false;
+			m_Asked = true;
+			m_Through = through;
+			m_Usage.m_Error = ((Core::String("Claude on ") + through.View()) + " did not answer: ") + problem.View();
+			Changed();
+			return;
+		}
 		if (command.IsEmpty()) error = Core::String("no Claude Code CLI was found: install it, or set ai.claude.command");
 		else if (signedIn) answer = AskUsage(command, folder.View(), error, offered, version.View(), knownKey.View(), key, defaultEfforts);
-		Core::String problem;
 		if (signedIn && IsSubscriptionAuth(method.View()) && c_ClaudeSubscriptionOffered && !Configured() && !Setup(false, problem) && !problem.IsEmpty())
 			m_Context->Log((Core::String("Claude could not be set up: ") + problem.View()).View());
 		Serialization::DomDoc* effortsDoc = new Serialization::DomDoc();
@@ -343,6 +413,7 @@ namespace Ai
 		IED::HostLock guard(*m_Context);
 		m_Refreshing = false;
 		m_Asked = true;
+		m_Through = Core::String();
 		m_CliPath = command.IsEmpty() ? Core::String() : command[0];
 		if (!version.IsEmpty()) m_CliVersion = version;
 		if (!method.IsEmpty()) {
@@ -391,6 +462,7 @@ namespace Ai
 		json.Field("cliVersion", m_CliVersion.View());
 		json.Field("signIn", m_SignIn.View());
 		json.Field("authMethod", m_AuthMethod.View());
+		json.Field("machine", m_Through.View());
 		json.BoolField("refreshing", m_Refreshing);
 		json.BoolField("asked", m_Asked);
 		json.BoolField("signingIn", m_SigningIn);
@@ -409,6 +481,7 @@ namespace Ai
 		m_CliVersion = Core::String(state.Member("cliVersion").AsView());
 		m_SignIn = Core::String(state.Member("signIn").AsView());
 		m_AuthMethod = Core::String(state.Member("authMethod").AsView());
+		m_Through = Core::String(state.Member("machine").AsView());
 		m_Refreshing = state.Member("refreshing").AsBool();
 		m_Asked = state.Member("asked").AsBool();
 		m_SigningIn = state.Member("signingIn").AsBool();
@@ -534,6 +607,7 @@ namespace Ai
 		json.Field("version", m_CliVersion.View());
 		json.Field("signIn", m_SignIn.View());
 		json.Field("authMethod", m_AuthMethod.View());
+		json.Field("machine", m_Through.View());
 		json.BoolField("subscription", m_SignIn == "signed_in" && IsSubscriptionAuth(m_AuthMethod.View()));
 		json.BoolField("signingIn", m_SigningIn);
 		json.BoolField("installing", m_Installing);

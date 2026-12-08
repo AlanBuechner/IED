@@ -155,7 +155,7 @@ int32 main() { return 0; }
 		template<T> public ComponentRef<T> GetComponent() const { ComponentRef<T> found; return found; }
 	};
 
-	struct Behaviour
+	struct Behavior
 	{
 		public ComponentRef<TransformComponent> GetTransform() const { return m_Entity.GetComponent<TransformComponent>(); }
 		public Entity m_Entity;
@@ -602,8 +602,8 @@ int32 main()
 
 	void LspNavigationTest::TestDefinitionOfATypeWrittenAsATemplateArgument()
 	{
-		auto session = Testing::Lsp::MakeSession("Behaviour.cf", kTemplateArguments);
-		const std::string uri = Testing::Lsp::UriFor("Behaviour.cf");
+		auto session = Testing::Lsp::MakeSession("Behavior.cf", kTemplateArguments);
+		const std::string uri = Testing::Lsp::UriFor("Behavior.cf");
 		const int64 transform = Testing::Lsp::PositionOf(kTemplateArguments, "struct TransformComponent").line;
 		const int64 componentRef = Testing::Lsp::PositionOf(kTemplateArguments, "template<T> struct ComponentRef").line;
 		const int64 getComponent = Testing::Lsp::PositionOf(kTemplateArguments, "GetComponent() const").line;
@@ -633,8 +633,8 @@ int32 main()
 
 	void LspNavigationTest::TestReferencesOfATypeIncludeItsTemplateArguments()
 	{
-		auto session = Testing::Lsp::MakeSession("Behaviour.cf", kTemplateArguments);
-		const std::string uri = Testing::Lsp::UriFor("Behaviour.cf");
+		auto session = Testing::Lsp::MakeSession("Behavior.cf", kTemplateArguments);
+		const std::string uri = Testing::Lsp::UriFor("Behavior.cf");
 		const auto inReturnType = Testing::Lsp::PositionOf(kTemplateArguments, "TransformComponent> GetTransform");
 		const auto inCall = Testing::Lsp::PositionOf(kTemplateArguments, "TransformComponent>()");
 		const auto nested = Testing::Lsp::PositionOf(kTemplateArguments, "TransformComponent>> nested");
@@ -655,8 +655,8 @@ int32 main()
 
 	void LspNavigationTest::TestReferencesOfATemplateIncludeItsUsesByAParameter()
 	{
-		auto session = Testing::Lsp::MakeSession("Behaviour.cf", kTemplateArguments);
-		const std::string uri = Testing::Lsp::UriFor("Behaviour.cf");
+		auto session = Testing::Lsp::MakeSession("Behavior.cf", kTemplateArguments);
+		const std::string uri = Testing::Lsp::UriFor("Behavior.cf");
 		const auto byParameter = Testing::Lsp::PositionOf(kTemplateArguments, "ComponentRef<T> GetComponent");
 		// `ComponentRef<T>` twice in GetComponent, GetTransform's return type, and the two of `nested`.
 		TEST_ASSERT_EQ(References::At(session, uri, byParameter).Count(), 5u);

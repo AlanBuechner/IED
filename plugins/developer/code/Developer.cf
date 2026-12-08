@@ -72,12 +72,16 @@ namespace Developer
 		json.EndObject();
 	}
 
-	static Core::String ToolEntries() {
+	// A tool that waits for the checkout's turn, then runs: what it may take in all, which its timeout covers (a timeout of the
+	// run alone gave up on a run that had waited).
+	static int64 InTurnSeconds(int64 running) { return c_TurnWaitSeconds + running + c_QuickSeconds; }
+
+	Core::String ToolEntries() {
 		IED::JsonWriter json;
 		json.BeginArray();
-		ToolEntry(json, "ied_rebuild", "exec", "Build IED's source checkout (ied:/) with nuke build: the C4 toolchain (the dev toolchain workspaces pinned to dev use at once) and the IED server. The running IED keeps its build: ied_relaunch moves it onto the fix. Returns the end of the output.", "Developer::RebuildTool", c_BuildSeconds);
-		ToolEntry(json, "ied_gates", "exec", "Only after this chat changed files in ied:/C4: runs every C4 test suite and nothing else (nuke gates, 15 minutes). It first rebuilds the compiler and refreshes the dev toolchain every chat shares, so do not call it for a change anywhere else: a workspace's code has its nuke test, IED's server and plugins nuke test ied-server and nuke conformance, the web client nuke e2e, Nuke python -m unittest discover -s Nuke/tests (shell_run with cwd ied:/). Unless the owner asks, do not call it with no change of yours to check either: not to see where things stand, not for a fix another chat made, not again after a pass with nothing changed since. Returns the end of the output.", "Developer::GatesTool", c_BuildSeconds);
-		ToolEntry(json, "ied_relaunch", "exec", "Install IED's source checkout (ied:/) as the running IED with nuke install-ied - the C4 toolchain, the server, the web client, the plugins and the desktop app - then relaunch IED onto it. Use it when a fix to IED or the C4 toolchain needs the running IED to change. The restart ends this turn; once IED is back, this chat continues by itself with a message saying so, to check the fix on the new build. A failed build installs nothing, keeps IED running and returns the end of its output.", "Developer::RelaunchTool", c_BuildSeconds);
+		ToolEntry(json, "ied_rebuild", "exec", "Build IED's source checkout (ied:/) with nuke build: the C4 toolchain (the dev toolchain workspaces pinned to dev use at once) and the IED server. The running IED keeps its build: ied_relaunch moves it onto the fix. Returns the end of the output.", "Developer::RebuildTool", InTurnSeconds(2 * c_BuildSeconds));
+		ToolEntry(json, "ied_gates", "exec", "Only after this chat changed files in ied:/C4: runs every C4 test suite and nothing else (nuke gates: about 15 minutes). On a busy machine it takes up to an hour, and it starts once any other nuke run in the checkout has ended. It first rebuilds the compiler and refreshes the dev toolchain every chat shares, so do not call it for a change anywhere else: a workspace's code has its nuke test, IED's server and plugins nuke test ied-server and nuke conformance, the web client nuke e2e, Nuke python -m unittest discover -s Nuke/tests (shell_run with cwd ied:/). Unless the owner asks, do not call it with no change of yours to check either: not to see where things stand, not for a fix another chat made, not again after a pass with nothing changed since. Returns the end of the output.", "Developer::GatesTool", InTurnSeconds(c_GatesSeconds));
+		ToolEntry(json, "ied_relaunch", "exec", "Install IED's source checkout (ied:/) as the running IED with nuke install-ied - the C4 toolchain, the server, the web client, the plugins and the desktop app - then relaunch IED onto it. Use it when a fix to IED or the C4 toolchain needs the running IED to change. The restart ends this turn; once IED is back, this chat continues by itself with a message saying so, to check the fix on the new build. A failed build installs nothing, keeps IED running and returns the end of its output.", "Developer::RelaunchTool", 2 * c_BuildMostSeconds + c_QuickSeconds);
 		ToolEntry(json, "ied_known_bugs", "read", "The open entries of ied:/C4/docs/status/known-bugs.md and the next free BUG id, to check whether a bug is known before recording it.", "Developer::KnownBugsTool", c_QuickSeconds);
 		json.EndArray();
 		return json.ToString();
@@ -180,7 +184,7 @@ namespace Developer
 	}
 
 	// `nuke <verb> [project]` in the source, its exit and the end of its output; an empty project: the default ones.
-	static IED::ToolResult Nuke(const char* verb, const char* project = "") {
+	static IED::ToolResult Nuke(const char* verb, int64 seconds, const char* project = "") {
 		IED::Workspace ws;
 		Core::String problem;
 		if (!SourceWorkspace(ws, problem)) return IED::ToolFailure(problem.View());
@@ -195,7 +199,7 @@ namespace Developer
 			argv.Push(Core::String(project));
 			command = (command + " ") + project;
 		}
-		IED::CommandResult ran = IED::RunCommand(ws, argv, Core::StringView(""), c_BuildSeconds);
+		IED::CommandResult ran = IED::RunCommand(ws, argv, Core::StringView(""), seconds);
 		if (!ran.m_Started || !ran.m_Problem.IsEmpty()) return IED::ToolFailure((command + ": " + ran.m_Problem.View()).View());
 		Core::StringBuilder out;
 		out.Append(command.View());
@@ -213,7 +217,7 @@ namespace Developer
 	}
 
 	// `run` once no other nuke run holds the checkout (NukeTurn): another window's chat, the master's Rebuild and relaunch.
-	// The wait is said at the head of the result; a run that waited past c_BuildSeconds, or was stopped while it waited,
+	// The wait is said at the head of the result; a run that waited past c_TurnWaitSeconds, or was stopped while it waited,
 	// runs nothing.
 	static IED::ToolResult InTurn(const IED::ToolCall& call, const char* tool, func<IED::ToolResult()> run) {
 		Core::String source = SourceFolder();
@@ -221,7 +225,7 @@ namespace Developer
 		IED::MachineLock turn;
 		Core::String what = (Core::String(tool) + " from a chat in ") + call.m_Workspace.m_Name.View();
 		const IED::ToolCall* asked = &call;
-		if (!turn.Take(NukeTurn(source.View()).View(), what.View(), c_BuildSeconds * 1000, [asked]() -> bool { return asked->Cancelled(); })) {
+		if (!turn.Take(NukeTurn(source.View()).View(), what.View(), c_TurnWaitSeconds * 1000, [asked]() -> bool { return asked->Cancelled(); })) {
 			Core::String holder = turn.WaitedFor().IsEmpty() ? Core::String("another nuke run in the checkout") : turn.WaitedFor();
 			if (call.Cancelled()) return IED::ToolFailure((Core::String("stopped while it waited for ") + holder.View() + "; nothing ran").View());
 			return IED::ToolFailure((((Core::String("waited ") + IED::WaitText(turn.WaitedMs()).View()) + " for " + holder.View()) + " to end; nothing ran - call it again once that is done").View());
@@ -239,14 +243,14 @@ namespace Developer
 	// The default projects (the C4 toolchain), then the server, which is none of them.
 	IED::ToolResult RebuildTool(const IED::ToolCall& call) {
 		return InTurn(call, "ied_rebuild", []() -> IED::ToolResult {
-			IED::ToolResult toolchain = Nuke("build");
+			IED::ToolResult toolchain = Nuke("build", c_BuildSeconds);
 			if (toolchain.m_IsError) return toolchain;
-			return Nuke("build", "ied-server");
+			return Nuke("build", c_BuildSeconds, "ied-server");
 		});
 	}
 
 	IED::ToolResult GatesTool(const IED::ToolCall& call) {
-		return InTurn(call, "ied_gates", []() -> IED::ToolResult { return Nuke("gates"); });
+		return InTurn(call, "ied_gates", []() -> IED::ToolResult { return Nuke("gates", c_GatesSeconds); });
 	}
 
 	IED::ToolResult RelaunchTool(const IED::ToolCall& call) {

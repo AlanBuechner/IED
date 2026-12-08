@@ -186,6 +186,15 @@ class TicketBoardTests
 		assert_true(TaskBoard::ReadBoardFile(TaskBoard::WriteBoardFile(board).View(), again) && again.m_Columns.Count() == 6 && again.m_NextId == 7, "board.json reads back");
 	}
 
+	[test("a_missing_task_says_whether_it_was_deleted")]
+	public static void MissingTaskText() {
+		TaskBoard::TicketBoard board;
+		board.m_NextId = 70;
+		assert_true(board.MissingTaskText(Core::StringView("T-54")).View().Contains(Core::StringView("it was deleted")), "a number given before: deleted");
+		assert_true(board.MissingTaskText(Core::StringView("T-70")).View().Contains(Core::StringView("the next is T-70")), "not made yet");
+		assert_true(board.MissingTaskText(Core::StringView("54")).View().Contains(Core::StringView("T-<number>")), "no id");
+	}
+
 	[test("a_draft_is_in_no_column")]
 	public static void DraftsAreOff() {
 		TaskBoard::TicketBoard board;

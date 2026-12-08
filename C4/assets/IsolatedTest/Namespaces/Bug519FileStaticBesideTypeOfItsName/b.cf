@@ -1,0 +1,7 @@
+// BUG-519: a static function named as a type of its namespace that this file does not include (types.ch): the file's own.
+namespace Shared
+{
+	static int32 Value(int32 x) { return x * 3; }
+}
+
+int32 FromB() { return Shared::Value(5); }

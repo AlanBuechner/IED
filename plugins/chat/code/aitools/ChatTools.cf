@@ -4,6 +4,7 @@ include "ChatTools.ch"
 include "chats/Pages.ch"
 include "chats/Replies.ch"
 include "chats/Privacy.ch"
+include "MachineChatTools.ch"
 
 namespace Ai
 {
@@ -30,7 +31,7 @@ namespace Ai
 		return nullptr;
 	}
 
-	static void Describe(Core::StringBuilder& out, const Chat* chat) {
+	void DescribeChat(Core::StringBuilder& out, const Chat* chat) {
 		out.Append(chat->m_ChatId.View());
 		out.Append(" \"");
 		out.Append(chat->m_Title.View());
@@ -43,8 +44,30 @@ namespace Ai
 		out.Append(chat->TurnCount() == 1 ? " turn)" : " turns)");
 	}
 
-	// The hops of a message this chat sends now: one more than the turn it is in got.
-	static int64 NextHops(const Chat* self) { return self->Current() ? self->Current()->m_Hops + 1 : 1; }
+	int64 NextHops(const Chat* self) { return self->Current() ? self->Current()->m_Hops + 1 : 1; }
+
+	Core::String ChatReadText(const IED::Workspace& ws, Chat* chat, int64 most) {
+		Core::StringBuilder out;
+		DescribeChat(out, chat);
+		out.Append("\n");
+		for (const Turn* turn : LastTurnsWhole(LocalStateOf(ws), chat, most)) {
+			out.Append("\n## Turn ");
+			out.Append(turn->m_TurnId.View());
+			out.Append((turn->m_Stop.IsEmpty() ? Core::String(" (running)") : (Core::String(" (") + turn->m_Stop.View()) + ")").View());
+			out.Append("\nMessage: ");
+			out.Append(turn->m_UserText.View());
+			Core::String answer = AnswerOf(turn);
+			out.Append("\nAnswer: ");
+			out.Append(answer.IsEmpty() ? Core::StringView("(none yet)") : answer.View());
+			out.Append("\n");
+		}
+		return out.ToString();
+	}
+
+	int64 ReadTurnsArg(const Serialization::DomNode& args) {
+		int64 most = args.Member("turns").IsValid() ? args.Member("turns").AsInt() : 1;
+		return most < 1 ? 1 : most > c_ChatReadTurnsMost ? c_ChatReadTurnsMost : most;
+	}
 
 	Core::String ChainNote(int64 hops) {
 		Core::StringBuilder out;
@@ -93,11 +116,14 @@ namespace Ai
 	// --- The tools ---------------------------------------------------------------------------------------------------------
 
 	static ToolOutcome ListRun(Chats* chats, Chat* self, const ToolInvocation& call) {
+		Core::String machine;
+		Core::String none;
+		if (RemoteTarget(call, machine, none)) return RemoteListRun(call, machine.View());
 		IED::HostLock guard(*call.m_Context);
 		Core::StringBuilder out;
 		int64 count = 0;
 		for (Chat* each : chats->SeenBy(self)) {
-			Describe(out, each);
+			DescribeChat(out, each);
 			if (each == self) out.Append(" - this chat");
 			if (each->m_State == ChatState::Suspended) {
 				out.Append(" - suspended: ");
@@ -120,42 +146,32 @@ namespace Ai
 	}
 
 	static ToolOutcome ReadRun(Chats* chats, Chat* self, const ToolInvocation& call) {
-		int64 most = call.m_Args.Member("turns").IsValid() ? call.m_Args.Member("turns").AsInt() : 1;
-		most = most < 1 ? 1 : most > c_ChatReadTurnsMost ? c_ChatReadTurnsMost : most;
+		Core::String machine;
+		Core::String chatId;
+		if (RemoteTarget(call, machine, chatId)) return RemoteReadRun(self, call, machine.View(), chatId.View());
 		IED::HostLock guard(*call.m_Context);
 		Core::String problem;
 		Chat* chat = Named(chats, self, call, call.m_Args.Member("chat").AsView(), problem);
 		if (!chat) return ToolError((Core::String("chat_read: ") + problem.View()).View());
-		Core::StringBuilder out;
-		Describe(out, chat);
-		out.Append("\n");
-		for (const Turn* turn : LastTurnsWhole(LocalStateOf(call.m_Ws), chat, most)) {
-			out.Append("\n## Turn ");
-			out.Append(turn->m_TurnId.View());
-			out.Append((turn->m_Stop.IsEmpty() ? Core::String(" (running)") : (Core::String(" (") + turn->m_Stop.View()) + ")").View());
-			out.Append("\nMessage: ");
-			out.Append(turn->m_UserText.View());
-			Core::String answer = AnswerOf(turn);
-			out.Append("\nAnswer: ");
-			out.Append(answer.IsEmpty() ? Core::StringView("(none yet)") : answer.View());
-			out.Append("\n");
-		}
-		return ToolResult(out.View(), (Core::String("Read ") + chat->m_Title.View()).View());
+		return ToolResult(ChatReadText(call.m_Ws, chat, ReadTurnsArg(call.m_Args)).View(), (Core::String("Read ") + chat->m_Title.View()).View());
 	}
 
-	// What a send that requires a reply tells its sender.
-	static void AppendRequired(Core::StringBuilder& said, int64 hops) {
+	void AppendRequired(Core::StringBuilder& said, int64 hops) {
 		said.Append(" It owes this chat a reply now: its finish waits for it, and if its turn ends without one IED tells this chat. Suspend to wait for it (it wakes this chat), or chat_wait. It is ");
 		said.Append(ChainNote(hops).View());
 		said.Append(", and its reply is outside that count.");
 	}
 
 	static ToolOutcome SendRun(Chats* chats, Chat* self, const ToolInvocation& call) {
+		Core::String machine;
+		Core::String chatId;
+		if (RemoteTarget(call, machine, chatId)) return RemoteSendRun(chats, self, call, machine.View(), chatId.View());
 		IED::HostLock guard(*call.m_Context);
 		Core::String problem;
 		Chat* chat = Named(chats, self, call, call.m_Args.Member("chat").AsView(), problem);
 		if (!chat) return ToolError((Core::String("chat_send: ") + problem.View()).View());
 		if (chat == self) return ToolError(Core::StringView("chat_send: that is this chat"));
+		if (!chat->m_MovedTo.IsEmpty()) return ToolError(((Core::String("chat_send: that chat moved to another machine; message it there: ") + ReplyCall(chat->m_MovedTo.View()).View())).View());
 		const bool requires = call.m_Args.Member("require_reply").AsBool();
 		// Any message to a chat this one owes pays the debt: the other chat is woken by it. One that asks nothing back is the
 		// reply, outside the chain's cut with the hops of the request it answers; one that requires a reply is a question
@@ -174,7 +190,7 @@ namespace Ai
 		const bool started = chats->Deliver(chat, call.m_Args.Member("text").AsView(), self, hops, requires ? "required" : answers ? "answer" : "");
 		Core::StringBuilder said;
 		said.Append(answers ? "Sent your reply to " : "Sent to ");
-		Describe(said, chat);
+		DescribeChat(said, chat);
 		said.Append(started ? ": it started a turn for it." : ": its running turn gets it at its next step.");
 		if (answers) said.Append(" You no longer owe it a reply.");
 		else if (debt) said.Append(" It also pays the reply you owed it; once it answers your question, you owe it the reply again.");
@@ -192,6 +208,9 @@ namespace Ai
 	}
 
 	static ToolOutcome CreateRun(Chats* chats, Chat* self, const ToolInvocation& call) {
+		Core::String machine;
+		Core::String none;
+		if (RemoteTarget(call, machine, none)) return RemoteCreateRun(chats, self, call, machine.View());
 		IED::HostLock guard(*call.m_Context);
 		const int64 hops = NextHops(self);
 		if (hops > c_ChatHopsMost) return ToolError((Core::String("chat_create: ") + TooDeep().View()).View());
@@ -229,7 +248,7 @@ namespace Ai
 		chats->Deliver(made, call.m_Args.Member("text").AsView(), self, hops, requires ? "required" : "");
 		Core::StringBuilder said;
 		said.Append("Started ");
-		Describe(said, made);
+		DescribeChat(said, made);
 		if (requires) {
 			said.Append(". chat_send tells it more.");
 			AppendRequired(said, hops);
@@ -243,6 +262,9 @@ namespace Ai
 	}
 
 	static ToolOutcome WaitRun(Chats* chats, Chat* self, const ToolInvocation& call) {
+		Core::String machine;
+		Core::String chatId;
+		if (RemoteTarget(call, machine, chatId)) return RemoteWaitRun(self, call, machine.View(), chatId.View());
 		int64 seconds = call.m_Args.Member("seconds").IsValid() ? call.m_Args.Member("seconds").AsInt() : c_ChatWaitDefaultSeconds;
 		seconds = seconds < 1 ? 1 : seconds > c_ChatWaitMostSeconds ? c_ChatWaitMostSeconds : seconds;
 		const int64 deadline = Platform::UnixTimeNs() + seconds * 1000000000;
@@ -256,7 +278,7 @@ namespace Ai
 				const Turn* last = lastTurns.IsEmpty() ? nullptr : lastTurns[0];
 				if (!chat->m_Run && last) {
 					Core::StringBuilder said;
-					Describe(said, chat);
+					DescribeChat(said, chat);
 					said.Append(", its last turn ");
 					said.Append(last->m_Stop.View());
 					if (chat->m_State == ChatState::Suspended) {
@@ -274,7 +296,7 @@ namespace Ai
 				if (WaitInterrupted(self)) {
 					Core::StringBuilder said;
 					said.Append("Stopped waiting for ");
-					Describe(said, chat);
+					DescribeChat(said, chat);
 					said.Append(": a message came for this turn, and it follows now. That chat goes on; chat_wait again to wait more, or chat_read what it has so far.");
 					return ToolResult(said.View(), Core::StringView("Stopped waiting: a message came"));
 				}
@@ -308,7 +330,11 @@ namespace Ai
 
 	static ToolPlan ChatPlan(const ToolInvocation& call, const char* kind) {
 		ToolPlan plan;
-		Core::StringView id = call.m_Args.Member("chat").AsView();
+		Core::String machine;
+		Core::String chatId;
+		// A chat of another machine is named as this one names it: "<chat>@<machine>" ("*@laptop" for its list).
+		Core::String named = RemoteTarget(call, machine, chatId) ? ((chatId.IsEmpty() ? Core::String("*") : chatId) + "@") + machine.View() : chatId;
+		Core::StringView id = named.View();
 		plan.m_Subject = ((Core::String(kind) + "(") + (id.IsEmpty() ? Core::StringView("*") : id)) + ")";
 		plan.m_Summary = Core::String(kind) + (id.IsEmpty() ? Core::String() : Core::String(" ") + id);
 		return plan;
@@ -328,31 +354,41 @@ namespace Ai
 	}
 
 	void AddChatTools(ToolRegistry& registry, Chats* chats, Chat* chat) {
-		ToolSpec* list = ChatTool("chat_list", "The chats of this workspace: id, title, mode, state and the first line of each one's last answer.",
-			"{\"type\": \"object\", \"properties\": {}, \"additionalProperties\": false}", ToolClass::Read);
+		ToolSpec* list = ChatTool("chat_list", "The chats of this workspace: id, title, mode, state and the first line of each one's last answer. With machine (machine_list names the owner's machines): the chats of a project that machine exposes (project; the only one when it exposes one).",
+			"{\"type\": \"object\", \"properties\": {\"machine\": {\"type\": \"string\", \"description\": \"another of the owner's machines\"}, \"project\": {\"type\": \"string\", \"description\": \"a project that machine exposes\"}}, \"additionalProperties\": false}", ToolClass::Read);
 		list->m_Plan = [](const ToolInvocation& call) -> ToolPlan { return ChatPlan(call, "chat.read"); };
 		list->m_Run = [chats, chat](const ToolInvocation& call) -> ToolOutcome { return ListRun(chats, chat, call); };
 		registry.Add(list);
-		ToolSpec* read = ChatTool("chat_read", "Another chat's last turns: each message and its answer, without the tool calls. Example: chat_read({\"chat\": \"c18f2a\", \"turns\": 2})",
-			"{\"type\": \"object\", \"properties\": {\"chat\": {\"type\": \"string\", \"minLength\": 1}, \"turns\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 5}}, \"required\": [\"chat\"], \"additionalProperties\": false}", ToolClass::Read);
+		ToolSpec* read = ChatTool("chat_read", "Another chat's last turns: each message and its answer, without the tool calls; machine for a chat of another of the owner's machines (one this chat talks with, or one it started there). Example: chat_read({\"chat\": \"c18f2a\", \"turns\": 2})",
+			"{\"type\": \"object\", \"properties\": {\"chat\": {\"type\": \"string\", \"minLength\": 1}, \"machine\": {\"type\": \"string\"}, \"turns\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 5}}, \"required\": [\"chat\"], \"additionalProperties\": false}", ToolClass::Read);
 		read->m_Plan = [](const ToolInvocation& call) -> ToolPlan { return ChatPlan(call, "chat.read"); };
 		read->m_Run = [chats, chat](const ToolInvocation& call) -> ToolOutcome { return ReadRun(chats, chat, call); };
 		registry.Add(read);
-		ToolSpec* send = ChatTool("chat_send", "Send another chat a message: it starts a turn there, or reaches its running turn at the next step. It is told this chat sent it, and can answer with chat_send. Chats reply to each other at most 3 times in a row, counting the other chat's messages to this one too (an owner's message starts the count again); the count is the turn's chain, so a turn a chat's third message began can message no chat at all - not even a third one - but the reply it owes: send only what the other chat needs, in as few messages as you can, and once it is told, answer the owner - what is left goes in your answer. require_reply: the other chat owes this one a reply - it cannot finish before it sends one, and IED tells this chat if its turn ends without one - so this chat can suspend until it comes. A message to a chat that required your reply is that reply (outside the count of 3; past the count it cannot set require_reply itself). Example: chat_send({\"chat\": \"c18f2a\", \"text\": \"Port Ring.h and its tests, then tell me what changed.\", \"require_reply\": true})",
-			"{\"type\": \"object\", \"properties\": {\"chat\": {\"type\": \"string\", \"minLength\": 1}, \"text\": {\"type\": \"string\", \"minLength\": 1}, \"require_reply\": {\"type\": \"boolean\"}}, \"required\": [\"chat\", \"text\"], \"additionalProperties\": false}", ToolClass::Exec);
+		ToolSpec* send = ChatTool("chat_send", "Send another chat a message: it starts a turn there, or reaches its running turn at the next step. It is told this chat sent it, and can answer with chat_send. Chats reply to each other at most 3 times in a row, counting the other chat's messages to this one too (an owner's message starts the count again); the count is the turn's chain, so a turn a chat's third message began can message no chat at all - not even a third one - but the reply it owes: send only what the other chat needs, in as few messages as you can, and once it is told, answer the owner - what is left goes in your answer. require_reply: the other chat owes this one a reply - it cannot finish before it sends one, and IED tells this chat if its turn ends without one - so this chat can suspend until it comes. A message to a chat that required your reply is that reply (outside the count of 3; past the count it cannot set require_reply itself). machine: a chat of another of the owner's machines - all of this holds across machines, and a message from there names its machine for your reply. Example: chat_send({\"chat\": \"c18f2a\", \"text\": \"Port Ring.h and its tests, then tell me what changed.\", \"require_reply\": true})",
+			"{\"type\": \"object\", \"properties\": {\"chat\": {\"type\": \"string\", \"minLength\": 1}, \"machine\": {\"type\": \"string\", \"description\": \"the chat's machine, when it is not this one\"}, \"text\": {\"type\": \"string\", \"minLength\": 1}, \"require_reply\": {\"type\": \"boolean\"}}, \"required\": [\"chat\", \"text\"], \"additionalProperties\": false}", ToolClass::Exec);
 		send->m_Plan = [](const ToolInvocation& call) -> ToolPlan { return ChatPlan(call, "chat.send"); };
 		send->m_Run = [chats, chat](const ToolInvocation& call) -> ToolOutcome { return SendRun(chats, chat, call); };
 		registry.Add(send);
-		ToolSpec* create = ChatTool("chat_create", "Start a new chat in this workspace with a message, to hand it part of the work. You choose what it runs on: `model` (one of ai.models, or a version Claude Code offers by its id) and `effort` (low, medium, high, xhigh, max, or default - the model's own); ai_usage lists the models, what each is for, the efforts it takes and its own effort. Choose for the job, then go one step stronger - a stronger model or a higher effort than you think it needs - since a chat too weak for its work costs more in wrong turns than the stronger one costs in usage; ahead of the plan's pace, still keep routine work off the strongest model, one step above the cheapest that could do it. Its message counts in this chat's chain of chats messaging each other (chat_send says how), and a turn a required reply woke carries the count of the message that asked for it - so does a turn a reply reaches while it runs, when that count is higher (a reply to your third message, arriving during an ask_user, leaves this turn at the limit): a chat that hands out work one chat at a time, each woken by the last one's reply, can start 3 that way before the owner's next message; past the count chat_create is refused - then do the work in this chat, or tell the owner what comes next and end the turn. Started at the count's last, the new chat cannot message this chat back - the result says so - unless require_reply: then it owes this chat a reply, which it can always send, cannot finish before it does, and this chat can suspend until it comes. Example: chat_create({\"title\": \"Port Ring.h\", \"text\": \"Port src/Ring.h to C4 and its tests.\", \"mode\": \"agent\", \"model\": \"claude-opus\", \"effort\": \"high\", \"require_reply\": true})",
-			"{\"type\": \"object\", \"properties\": {\"text\": {\"type\": \"string\", \"minLength\": 1}, \"title\": {\"type\": \"string\"}, \"mode\": {\"enum\": [\"ask\", \"plan\", \"agent\"]}, \"model\": {\"type\": \"string\", \"minLength\": 1, \"description\": \"what the job needs, one step stronger\"}, \"effort\": {\"enum\": [\"low\", \"medium\", \"high\", \"xhigh\", \"max\", \"default\"], \"description\": \"what the job needs, one step higher; default: the model's own\"}, \"require_reply\": {\"type\": \"boolean\"}}, \"required\": [\"text\", \"model\", \"effort\"], \"additionalProperties\": false}", ToolClass::Exec);
+		ToolSpec* create = ChatTool("chat_create", "Start a new chat in this workspace with a message, to hand it part of the work. You choose what it runs on: `model` (one of ai.models, or a version Claude Code offers by its id) and `effort` (low, medium, high, xhigh, max, or default - the model's own); ai_usage lists the models, what each is for, the efforts it takes and its own effort. Choose for the job, then go one step stronger - a stronger model or a higher effort than you think it needs - since a chat too weak for its work costs more in wrong turns than the stronger one costs in usage; ahead of the plan's pace, still keep routine work off the strongest model, one step above the cheapest that could do it. Its message counts in this chat's chain of chats messaging each other (chat_send says how), and a turn a required reply woke carries the count of the message that asked for it - so does a turn a reply reaches while it runs, when that count is higher (a reply to your third message, arriving during an ask_user, leaves this turn at the limit): a chat that hands out work one chat at a time, each woken by the last one's reply, can start 3 that way before the owner's next message; past the count chat_create is refused - then do the work in this chat, or tell the owner what comes next and end the turn. Started at the count's last, the new chat cannot message this chat back - the result says so - unless require_reply: then it owes this chat a reply, which it can always send, cannot finish before it does, and this chat can suspend until it comes. With machine, the chat starts on another of the owner's machines (machine_list names them), in a project it exposes (project; the only one when it exposes one) - that machine's own checkout, as it is there. Example: chat_create({\"title\": \"Port Ring.h\", \"text\": \"Port src/Ring.h to C4 and its tests.\", \"mode\": \"agent\", \"model\": \"claude-opus\", \"effort\": \"high\", \"require_reply\": true})",
+			"{\"type\": \"object\", \"properties\": {\"text\": {\"type\": \"string\", \"minLength\": 1}, \"title\": {\"type\": \"string\"}, \"machine\": {\"type\": \"string\", \"description\": \"another of the owner's machines\"}, \"project\": {\"type\": \"string\", \"description\": \"a project that machine exposes\"}, \"mode\": {\"enum\": [\"ask\", \"plan\", \"agent\"]}, \"model\": {\"type\": \"string\", \"minLength\": 1, \"description\": \"what the job needs, one step stronger\"}, \"effort\": {\"enum\": [\"low\", \"medium\", \"high\", \"xhigh\", \"max\", \"default\"], \"description\": \"what the job needs, one step higher; default: the model's own\"}, \"require_reply\": {\"type\": \"boolean\"}}, \"required\": [\"text\", \"model\", \"effort\"], \"additionalProperties\": false}", ToolClass::Exec);
 		create->m_Plan = [](const ToolInvocation& call) -> ToolPlan { return ChatPlan(call, "chat.create"); };
 		create->m_Run = [chats, chat](const ToolInvocation& call) -> ToolOutcome { return CreateRun(chats, chat, call); };
 		registry.Add(create);
-		ToolSpec* wait = ChatTool("chat_wait", "Wait until another chat's turn ends and get its answer (at most 600 s; default 120). A message for this turn stops the wait at once. To wait longer for a reply you required, suspend instead. Example: chat_wait({\"chat\": \"c18f2a\", \"seconds\": 300})",
-			"{\"type\": \"object\", \"properties\": {\"chat\": {\"type\": \"string\", \"minLength\": 1}, \"seconds\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 600}}, \"required\": [\"chat\"], \"additionalProperties\": false}", ToolClass::Read);
+		ToolSpec* wait = ChatTool("chat_wait", "Wait until another chat's turn ends and get its answer (at most 600 s; default 120); machine for a chat of another machine. A message for this turn stops the wait at once. To wait longer for a reply you required, suspend instead. Example: chat_wait({\"chat\": \"c18f2a\", \"seconds\": 300})",
+			"{\"type\": \"object\", \"properties\": {\"chat\": {\"type\": \"string\", \"minLength\": 1}, \"machine\": {\"type\": \"string\"}, \"seconds\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 600}}, \"required\": [\"chat\"], \"additionalProperties\": false}", ToolClass::Read);
 		wait->m_Plan = [](const ToolInvocation& call) -> ToolPlan { return ChatPlan(call, "chat.read"); };
 		wait->m_Run = [chats, chat](const ToolInvocation& call) -> ToolOutcome { return WaitRun(chats, chat, call); };
 		registry.Add(wait);
+		ToolSpec* move = ChatTool("chat_move", "Move this chat to another of the owner's machines (machine_list names them) once this turn ends: its whole conversation goes into a project that machine exposes (project; the only one when it exposes one), and a turn there goes on with text - say what to do there and what it needs to know. That project is the other machine's own checkout, as it is there: push or send (machine_run) what it needs first. Here the chat stays, named as moved; its replies owed and owing follow it. End the turn after calling it. Example: chat_move({\"machine\": \"laptop\", \"project\": \"Claymore\", \"text\": \"Profile the loading screen here: this laptop is the slow machine.\"})",
+			"{\"type\": \"object\", \"properties\": {\"machine\": {\"type\": \"string\", \"minLength\": 1}, \"project\": {\"type\": \"string\"}, \"text\": {\"type\": \"string\"}}, \"required\": [\"machine\"], \"additionalProperties\": false}", ToolClass::Exec);
+		move->m_Plan = [](const ToolInvocation& call) -> ToolPlan {
+			ToolPlan plan;
+			plan.m_Subject = (Core::String("chat.move(") + call.m_Args.Member("machine").AsView()) + ")";
+			plan.m_Summary = Core::String("Move this chat to ") + call.m_Args.Member("machine").AsView();
+			return plan;
+		};
+		move->m_Run = [chats, chat](const ToolInvocation& call) -> ToolOutcome { return MoveRun(chats, chat, call); };
+		registry.Add(move);
 		// Not deferred and allowed in every mode: a chat with no name is asked for one with the first message of a turn.
 		ToolSpec* title = ChatTool("chat_title", "Name this chat: 3 to 6 words on what the work is, shown on its tab and in the chats list so the owner can find it. Call it when a note says the chat has no name, along with your first other calls; again only if the work becomes something else. A name someone else chose stays. Example: chat_title({\"title\": \"Fix edit mode wireframe clipping\"})",
 			"{\"type\": \"object\", \"properties\": {\"title\": {\"type\": \"string\", \"minLength\": 1}}, \"required\": [\"title\"], \"additionalProperties\": false}", ToolClass::Meta);

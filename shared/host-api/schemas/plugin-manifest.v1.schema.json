@@ -86,7 +86,7 @@
 				"net.egress", "net.listen",
 				"ai.invoke", "ai.tools", "ai.context",
 				"lsp", "dap", "git", "sandbox", "profiler",
-				"secrets", "settings.write", "workspace.open", "workspace.projects", "server.relaunch",
+				"secrets", "settings.write", "workspace.open", "workspace.projects", "server.relaunch", "machines",
 				"ui.notifications", "ui.clipboard", "ui.externalLinks"
 			]
 		},

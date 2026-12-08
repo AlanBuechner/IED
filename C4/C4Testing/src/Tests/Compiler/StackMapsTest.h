@@ -8,7 +8,7 @@ namespace Testing
 	// Stack maps (R16 phase 3, Compiler/StackMaps), on unless -fno-stack-maps: without them the module is what it always was, and with them the
 	// optimizer sees the same functions; afterwards each call lists the values live across it that may hold an address (a
 	// value made from another listed one, a counter and a stack slot's address are none) and the frame's slots live there,
-	// an invoke too; a call that may become a sibling call or cannot collect keeps none;
+	// an invoke too; a call that may become a sibling call, cannot collect or returns a vector in several registers keeps none;
 	// many values at one call still fit the frame (at -O0 each through a slot of its own, the call recorded by a stackmap
 	// after it), the records are the same every time, each is at its call's return address, the map in C4's format names
 	// each call's values and slots, an ELF object's map is ready for the link, and only such a program links the runtime
@@ -44,6 +44,8 @@ namespace Testing
 		void ARecordIsAtItsCallsReturnAddress();
 		TEST_FUNC(Compiler.StackMaps)
 		void ACallThatCannotCollectHasNoRecord();
+		TEST_FUNC(Compiler.StackMaps)
+		void AResultInSeveralRegistersHasNoRecord();
 		TEST_FUNC(Compiler.StackMaps)
 		void RecordsAreTheSameEveryTime();
 		TEST_FUNC(Compiler.StackMaps)

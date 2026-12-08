@@ -29,6 +29,12 @@ namespace Ai
 	// The links ("@Name") of the projects the solution links from inside the folder `path` names in full - a repository several are
 	// linked from -, in the solution's order; none for any other path, or in an untrusted workspace.
 	Core::Array<Core::String> LinksUnder(const IED::Workspace& ws, Core::StringView path);
+	// The repositories (the nearest folder above a link's root holding .git) the solution's projects are linked from, each once; none in
+	// an untrusted workspace.
+	Core::Array<Core::String> LinkedRepositories(const IED::Workspace& ws);
+	// Whether `path`, in full, names something in one of those repositories - a linked project's docs, its other packages -, which
+	// fs_read reads from the disk.
+	bool InLinkedRepository(const IED::Workspace& ws, Core::StringView path);
 	// What fs_read adds for a path beginning with a link ("@Name") no project of the solution has: that none has it, how a file of a
 	// project outside the solution is read, and the links it has; "" for any other path.
 	Core::String UnknownLinkHint(const IED::Workspace& ws, Core::StringView path);
@@ -56,17 +62,26 @@ namespace Ai
 	// folders: InputLayers/ tests/"). "" when no link begins `path` (the hints of the workspace's own folder say that).
 	Core::String LinkMissHint(const IED::Workspace& ws, Core::StringView path);
 	// For an "@Name/..." file path that misses: the one file named like it under that link's root, by the link's name
-	// ("@ClaymoreEngine/src/ClaymoreEngine/Content/BuiltinAssets.cf"); "" when none or several, or the path names no link.
+	// ("@ClaymoreEngine/src/ClaymoreEngine/Content/BuiltinAssets.cf"), else - none there - the one under every linked project's
+	// (an include naming another package's file); "" when none or several, or the path names no link.
 	Core::String SameNamedLinkedFile(const IED::Workspace& ws, Core::StringView path);
 	// The files named like the path's file, as the tools name them: under its link's root when it begins with a linked
 	// project's name ("@JRPGToolkitEditor/src/Building/BuildingEditor.ch" finds "@JRPGToolkitEditor/src/JRPGToolkitEditor/BuildingEditor.ch"),
 	// else in the workspace's own folder.
 	Core::Array<Core::String> SameNamedFiles(const IED::Workspace& ws, Core::StringView path);
+	// What fs_read says for a `path` it found no file at: the workspace's files named like it (`found`) where it most likely
+	// meant, or - when none are and its link is one the solution has - what the folder it names holds, as search_text and
+	// fs_list say it. "fs_glob finds files by name" when neither says anything.
+	Core::String MissedReadProblem(const IED::Workspace& ws, Core::StringView path, const Core::Array<Core::String>& found);
 	// What every tool says for a path that names no folder or file: where it looked (the linked project's folders when the
 	// path is one's, the workspace's own otherwise) and the links it could have meant.
 	Core::String MissingPathHint(const IED::Workspace& ws, Core::StringView path, const FS::Path& root, Core::StringView shown);
-	// For a path whose first folder is a linked project's name without its "@" ("AnimeRendering/src"): the path that
-	// reaches it ("@AnimeRendering/src"). "" when the path begins with "@" or with no link's name.
+	// A path whose first folder is a linked project's name without its "@" ("AnimeRendering/src", as a code tool's
+	// "@AnimeRendering/src/..." reads with the "@" dropped) as the path that reaches it ("@AnimeRendering/src"); "" when the
+	// path begins with "@" or with no link's name. fs_read and the code tools read a missing path's file there.
+	Core::String UnmarkedLinkPath(const IED::Workspace& ws, Core::StringView path);
+	// What a tool says of such a path: "; AnimeRendering is a linked project, outside the workspace's folder: name it
+	// @AnimeRendering/src". "" when UnmarkedLinkPath is.
 	Core::String UnmarkedLinkHint(const IED::Workspace& ws, Core::StringView path);
 	// A call's path argument `name` as a workspace path: WorkspacePathOf, then ToolPath (bad_request when it is
 	// neither inside the workspace nor workspace-relative).
@@ -87,6 +102,9 @@ namespace Ai
 	// Why fs_glob refuses a pattern that starts with a root's alias ("ied:/plugins/**/*.cf" matches nothing: only root
 	// takes one), with the call that means it - the folders before its first wildcard as root; "" for any other pattern.
 	Core::String GlobRootHint(Core::StringView pattern);
+	// fs_glob of a `folder` named in full that projects of the solution are linked from (their repository): `pattern` under each of
+	// them, their files named by the links (after `shownBefore`), under a line saying what it globbed; `count` the files found.
+	Core::String LinkedGlobListing(const IED::Workspace& ws, Core::StringView folder, Core::StringView pattern, Core::StringView shownBefore, int64& count);
 	// `text` with each edit's `old` replaced by its `new`, all or none; false with `error` naming the edit that failed. An
 	// edit whose new is its old is left out when another changes something, and named in `unchanged`; alone it fails.
 	bool ApplyTextEdits(Core::StringView text, const Serialization::DomNode& edits, Core::String& result, Core::String& error, Core::String& unchanged);

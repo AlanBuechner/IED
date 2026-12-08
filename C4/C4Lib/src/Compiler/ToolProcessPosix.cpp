@@ -100,15 +100,44 @@ namespace C4Compiler
 		}
 	}
 
+	// The tool's output and errors are read through one pipe and written to this process's std::cerr: what the tool wrote to the
+	// descriptors it inherited would reach this process's terminal alone, which a build server (C4 --serve-on) has none of - a failed
+	// link said nothing of why.
 	bool RunTool(const std::vector<std::string>& args)
 	{
 		if (args.empty()) return false;
 		std::vector<char*> argv = ArgumentVector(args);
-		pid_t process = 0;
-		if (const int error = posix_spawnp(&process, argv[0], nullptr, nullptr, argv.data(), environ); error != 0)
+		Pipe output;
+		if (!output.Open())
 		{
+			std::cerr << "error: Failed to open a pipe for " << args[0] << "'s output" << std::endl;
+			return false;
+		}
+		SpawnActions actions;
+		actions.Duplicate(output.writer, STDOUT_FILENO);
+		actions.Duplicate(output.writer, STDERR_FILENO);
+		pid_t process = 0;
+		const int error = posix_spawnp(&process, argv[0], actions.Get(), nullptr, argv.data(), environ);
+		output.CloseWriter();
+		if (error != 0)
+		{
+			output.CloseReader();
 			std::cerr << "error: Failed to start " << args[0] << " (" << std::strerror(error) << ")" << std::endl;
 			return false;
+		}
+		std::string text;
+		char buffer[4096];
+		for (;;)
+		{
+			const ssize_t got = read(output.reader, buffer, sizeof(buffer));
+			if (got > 0) text.append(buffer, static_cast<size_t>(got));
+			else if (got == 0 || errno != EINTR) break;
+		}
+		output.CloseReader();
+		if (!text.empty())
+		{
+			std::cerr << text;
+			if (text.back() != '\n') std::cerr << std::endl;
 		}
 		const int exitCode = WaitForExit(process);
 		if (exitCode < 0)
@@ -118,7 +147,7 @@ namespace C4Compiler
 		}
 		if (exitCode != 0)
 		{
-			std::cerr << "error: Process failed with exit code " << exitCode << std::endl;
+			std::cerr << "error: " << args[0] << " failed with exit code " << exitCode << std::endl;
 			return false;
 		}
 		return true;

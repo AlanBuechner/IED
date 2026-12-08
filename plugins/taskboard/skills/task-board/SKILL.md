@@ -1,6 +1,6 @@
 ---
 name: task-board
-description: Writing and working on tasks of the owner's task board (ticket_*): what makes a task another model can carry out alone, splitting work, linking planning boards and files, and how to work on one from the queue.
+description: "Writing and working on tasks of the owner's task board (ticket_*): what makes a task another model can carry out alone, splitting work, linking planning boards and files, and how to work on one from the queue."
 ---
 
 # The task board
@@ -23,6 +23,10 @@ Write for a model that has never seen this chat.
 Look at `ticket_list` before you make a task: if it is there, add to it with `ticket_update` or `ticket_comment`.
 
 Do not set the model or mark tasks ready unless the owner asks.
+
+## A task for a project this one uses
+
+When a dependency needs a change - a bug in a linked engine, a package's API the program needs - do not work around it here: `project_message` files a task on that project's own board (its repository's `.ied/tasks`), written as above, for its owner or its agents. `project` is its name from `project_list` (a linked project, or a package clone with its own repository). Say in the description what you saw, how to reproduce it, and what this project needs; then tell the owner you filed it. Edit the dependency yourself only when the owner asks you to.
 
 ## Splitting a plan into tasks
 

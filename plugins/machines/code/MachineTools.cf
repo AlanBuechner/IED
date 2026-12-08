@@ -1,0 +1,441 @@
+include "MachineTools.ch"
+
+namespace Machines
+{
+	static IED::PluginContext* s_ToolContext = nullptr;
+
+	void SetToolContext(IED::PluginContext* context) { s_ToolContext = context; }
+
+	static const int64 c_RunDefaultSeconds = 1200;
+	static const int64 c_RunMostSeconds = 1750;
+	static const int64 c_WaitSliceMs = 25000;
+	static const int64 c_KeptOutputBytes = 1048576;
+
+	// --- Text --------------------------------------------------------------------------------------------------------------
+
+	Core::String TailText(Core::StringView text, int64 lines, int64 bytes) {
+		int64 scan = text.ByteLength();
+		if (scan > 0 && text.ByteAt(scan - 1) == '\n') scan -= 1;
+		int64 start = 0;
+		int64 seen = 0;
+		while (scan > 0) {
+			scan -= 1;
+			if (text.ByteAt(scan) != '\n') continue;
+			seen += 1;
+			if (seen == lines) {
+				start = scan + 1;
+				break;
+			}
+		}
+		if (text.ByteLength() - start > bytes) start = text.ByteLength() - bytes;
+		while (start < text.ByteLength() && (text.ByteAt(start) & 0xC0) == 0x80) start += 1;
+		Core::StringBuilder out;
+		if (start > 0) out.Append("...\n");
+		out.Append(text.Substring(start, text.ByteLength() - start));
+		return out.ToString();
+	}
+
+	static Core::String Duration(int64 ms) {
+		Core::StringBuilder text;
+		if (ms < 60000) {
+			text.AppendInt(ms / 1000);
+			text.AppendByte('.');
+			text.AppendInt((ms % 1000) / 100);
+			text.Append(" s");
+		}
+		else {
+			text.AppendInt(ms / 60000);
+			text.Append("m ");
+			text.AppendInt((ms % 60000) / 1000);
+			text.Append("s");
+		}
+		return text.ToString();
+	}
+
+	static Core::String AgoText(int64 lastSeenMs) {
+		if (lastSeenMs <= 0) return Core::String("not seen yet");
+		const int64 s = (Platform::UnixTimeNs() / 1000000 - lastSeenMs) / 1000;
+		Core::StringBuilder text;
+		text.Append("last seen ");
+		if (s < 120) {
+			text.AppendInt(s);
+			text.Append(" s");
+		}
+		else if (s < 7200) {
+			text.AppendInt(s / 60);
+			text.Append(" min");
+		}
+		else if (s < 172800) {
+			text.AppendInt(s / 3600);
+			text.Append(" h");
+		}
+		else {
+			text.AppendInt(s / 86400);
+			text.Append(" days");
+		}
+		text.Append(" ago");
+		return text.ToString();
+	}
+
+	static void AppendCard(Core::StringBuilder& out, const Serialization::DomNode& card) {
+		out.Append(card.Member("os").AsView());
+		out.AppendByte(' ');
+		out.Append(card.Member("arch").AsView());
+		out.Append(", ");
+		out.AppendInt(card.Member("cores").AsInt());
+		out.Append(" cores (");
+		out.AppendInt(card.Member("cpus").AsInt());
+		out.Append(" threads), ");
+		const int64 mb = card.Member("memoryMb").AsInt();
+		out.AppendInt(mb / 1024);
+		out.AppendByte('.');
+		out.AppendInt((mb % 1024) * 10 / 1024);
+		out.Append(" GB; IED ");
+		Serialization::DomNode ied = card.Member("ied");
+		out.Append(ied.Member("version").AsView());
+		out.Append(" (");
+		out.Append(ied.Member("install").AsView());
+		if (!ied.Member("commit").AsView().IsEmpty()) {
+			out.Append(", ");
+			out.Append(ied.Member("commit").AsView().Substring(0, ied.Member("commit").AsView().ByteLength() < 10 ? ied.Member("commit").AsView().ByteLength() : 10));
+		}
+		out.Append(")");
+		Serialization::DomNode projects = card.Member("projects");
+		out.Append("; projects: ");
+		if (projects.Count() == 0) out.Append("none exposed");
+		for (int64 i = 0; i < projects.Count(); ++i) {
+			if (i > 0) out.Append(", ");
+			out.Append(projects.At(i).Member("name").AsView());
+		}
+		Serialization::DomNode claude = card.Member("plugins").Member("ied.chat").Member("claude");
+		if (claude.IsValid()) out.Append(claude.Member("signedIn").AsBool() ? "; Claude: signed in" : claude.Member("installed").AsBool() ? "; Claude: installed, not signed in" : "; Claude: not installed");
+	}
+
+	Core::String MachinesText(const Serialization::DomNode& state) {
+		Core::StringBuilder out;
+		Core::StringView self = state.Member("name").AsView();
+		Core::StringView link = state.Member("state").AsView();
+		if (!state.Member("enabled").AsBool()) {
+			out.Append("This machine has not joined the owner's machines: machines.enabled is off (Settings > Environment > Machines). Joined, it lists the others and can run work on them.\n");
+			return out.ToString();
+		}
+		out.Append("This machine: ");
+		out.Append(self.IsEmpty() ? Core::StringView("(not named yet)") : self);
+		out.Append(" - ");
+		out.Append(link);
+		if (!state.Member("error").AsView().IsEmpty()) {
+			out.Append(": ");
+			out.Append(state.Member("error").AsView());
+		}
+		out.AppendByte('\n');
+		Serialization::DomNode machines = state.Member("machines");
+		if (machines.Count() == 0) out.Append("No machines are listed yet.\n");
+		for (int64 i = 0; i < machines.Count(); ++i) {
+			Serialization::DomNode machine = machines.At(i);
+			out.Append("- ");
+			out.Append(machine.Member("name").AsView());
+			if (machine.Member("name").AsView() == self) out.Append(" (this one)");
+			out.Append(": ");
+			if (machine.Member("online").AsBool()) out.Append("online");
+			else {
+				out.Append("offline, ");
+				out.Append(AgoText(machine.Member("lastSeenMs").AsInt()).View());
+			}
+			out.Append("; ");
+			AppendCard(out, machine.Member("card"));
+			out.AppendByte('\n');
+		}
+		return out.ToString();
+	}
+
+	static bool ReadState(Serialization::DomDoc& doc, Serialization::DomNode& state, Core::String& problem) {
+		Core::String json = IED::Machines::StateJson(problem);
+		if (json.IsEmpty()) return false;
+		Serialization::ReadResult read = Serialization::ReadJson(json.View(), doc);
+		if (!read.Ok()) {
+			problem = Core::String("the machines' state does not read");
+			return false;
+		}
+		state = read.root;
+		return true;
+	}
+
+	IED::ToolResult ListTool(const IED::ToolCall& call) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode state;
+		Core::String problem;
+		if (!ReadState(*doc, state, problem)) return IED::ToolFailure(problem.View());
+		return IED::ToolText(MachinesText(state).View());
+	}
+
+	// --- machine_run ---------------------------------------------------------------------------------------------------------
+
+	Core::String CopyKey(Core::StringView name, Core::StringView root) {
+		Core::StringBuilder key;
+		for (int64 i = 0; i < name.ByteLength() && key.ByteLength() < 60; ++i) {
+			const int32 c = name.ByteAt(i);
+			const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+			key.AppendByte(plain ? c : '-');
+		}
+		if (key.IsEmpty()) key.Append("workspace");
+		key.AppendByte('-');
+		Core::String digest = Crypto::Sha256((const void*)root.Data(), root.ByteLength()).ToHex();
+		key.Append(digest.View().Substring(0, 8));
+		return key.ToString();
+	}
+
+	// A call of a method of ied.machines on `machine`, its result read; false with `problem`.
+	static bool Ask(Core::StringView machine, const char* method, Core::StringView params, int64 timeoutMs, Serialization::DomDoc& doc, Serialization::DomNode& result, Core::String& problem) {
+		Core::String json;
+		if (!IED::Machines::Call(machine, Core::StringView(method), params, timeoutMs, json, problem)) return false;
+		Serialization::ReadResult read = Serialization::ReadJson(json.View(), doc);
+		if (!read.Ok()) {
+			problem = (Core::String(method) + "'s answer does not read");
+			return false;
+		}
+		result = read.root;
+		return true;
+	}
+
+	// What a send did, for the result's first line.
+	class SendCounts
+	{
+		public int64 m_Files;
+		public int64 m_Sent;
+		public int64 m_Bytes;
+		public int64 m_Written;
+		public int64 m_Removed;
+		public Core::String m_Folder;
+	}
+
+	// This workspace's files into its copy on `machine`: listed and hashed here, what the machine lacks packed into the
+	// blobs, then written there. False with `problem`.
+	static bool SendWorkspace(const IED::ToolCall& call, Core::StringView machine, Core::StringView key, SendCounts& counts, Core::String& problem) {
+		Core::StringView root = call.m_Workspace.m_Root.View();
+		Core::Array<SentFile*> files;
+		if (!ListProjectFiles(root, files, problem)) return false;
+		FS::Path state = FS::Path(s_ToolContext->StateFolder().View());
+		if (!HashFiles(root, files, (state / "hashes" / (Core::String(key) + ".json").View()).View(), problem)) return false;
+		counts.m_Files = files.Count();
+		FS::Path outgoing = state / "outgoing" / key;
+		FS::RemoveAll(outgoing.CStr());
+		FS::MakeDirectories(outgoing.CStr());
+		Core::String manifestJson = ManifestJson(files);
+		FS::Path manifestFile = outgoing / "manifest.json";
+		if (!FS::WriteFileAtomically(manifestFile.CStr(), (const void*)manifestJson.View().Data(), manifestJson.View().ByteLength())) {
+			problem = (Core::String("cannot write ") + manifestFile.View());
+			return false;
+		}
+		Core::String manifest;
+		if (!IED::Machines::PutFile(manifestFile.View(), manifest, problem)) return false;
+		IED::JsonWriter plan;
+		plan.BeginObject();
+		plan.Field("key", key);
+		plan.Field("name", call.m_Workspace.m_Name.View());
+		plan.Field("manifest", manifest.View());
+		plan.EndObject();
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode planned;
+		if (!Ask(machine, "ied.machines/plan", plan.View(), 120000, *doc, planned, problem)) return false;
+		Core::HashMap<Core::String, bool> wanted;
+		for (int64 i = 0; i < planned.Member("missing").Count(); ++i) wanted.At(Core::String(planned.Member("missing").At(i).AsView())) = true;
+		for (SentFile* file : files)
+			if (wanted.Find(file->m_Hash)) counts.m_Sent += 1;
+		Core::Array<Core::String> packs;
+		if (!WritePacks(root, files, wanted, (outgoing / "packs").View(), packs, counts.m_Bytes, problem)) return false;
+		IED::JsonWriter apply;
+		apply.BeginObject();
+		apply.Field("key", key);
+		apply.Field("manifest", manifest.View());
+		apply.Key(Core::StringView("packs"));
+		apply.BeginArray();
+		for (const Core::String& pack : packs) {
+			if (call.Cancelled()) {
+				problem = Core::String("stopped while the files were sent");
+				return false;
+			}
+			Core::String hash;
+			if (!IED::Machines::PutFile(pack.View(), hash, problem)) return false;
+			apply.String(hash.View());
+		}
+		apply.EndArray();
+		apply.EndObject();
+		FS::RemoveAll(outgoing.CStr());
+		Serialization::DomNode started;
+		if (!Ask(machine, "ied.machines/apply", apply.View(), 60000, *doc, started, problem)) return false;
+		IED::JsonWriter follow;
+		follow.BeginObject();
+		follow.Field("id", started.Member("id").AsView());
+		follow.IntField("waitMs", 45000);
+		follow.EndObject();
+		for (;;) {
+			Serialization::DomNode applied;
+			if (!Ask(machine, "ied.machines/applied", follow.View(), 60000, *doc, applied, problem)) return false;
+			if (!applied.Member("done").AsBool()) continue;
+			if (!applied.Member("problem").AsView().IsEmpty()) {
+				problem = (Core::String(machine) + " could not write the copy: ") + applied.Member("problem").AsView();
+				return false;
+			}
+			counts.m_Written = applied.Member("written").AsInt();
+			counts.m_Removed = applied.Member("removed").AsInt();
+			counts.m_Folder = Core::String(applied.Member("folder").AsView());
+			return true;
+		}
+	}
+
+	static int64 RunSeconds(const IED::ToolCall& call) {
+		int64 seconds = call.m_Args.Member("timeout_s").IsValid() ? call.m_Args.Member("timeout_s").AsInt() : c_RunDefaultSeconds;
+		if (seconds < 1 || seconds > c_RunMostSeconds) seconds = c_RunMostSeconds;
+		return seconds;
+	}
+
+	// The machine `name` as the list has it; false with `problem` when it is not one or not online.
+	static bool OnlineMachine(Core::StringView name, Serialization::DomNode& card, Core::String& problem) {
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode state;
+		if (!ReadState(*doc, state, problem)) return false;
+		Serialization::DomNode machines = state.Member("machines");
+		for (int64 i = 0; i < machines.Count(); ++i) {
+			if (machines.At(i).Member("name").AsView() != name) continue;
+			if (!machines.At(i).Member("online").AsBool()) {
+				problem = (Core::String(name) + " is offline (") + AgoText(machines.At(i).Member("lastSeenMs").AsInt()).View() + "): machine_list says which machines are online";
+				return false;
+			}
+			card = machines.At(i).Member("card");
+			return true;
+		}
+		problem = ((Core::String("no machine is named ") + name) + ". ") + MachinesText(state).View();
+		return false;
+	}
+
+	IED::ToolResult RunTool(const IED::ToolCall& call) {
+		if (!s_ToolContext) return IED::ToolFailure(Core::StringView("the machines plugin is not active"));
+		Core::StringView machine = call.m_Args.Member("machine").AsView();
+		Core::StringView command = call.m_Args.Member("command").AsView();
+		Core::StringView project = call.m_Args.Member("project").AsView();
+		if (command.Trimmed().IsEmpty()) return IED::ToolFailure(Core::StringView("give a command"));
+		Core::String problem;
+		Serialization::DomNode card;
+		if (!OnlineMachine(machine, card, problem)) return IED::ToolFailure(problem.View());
+		SendCounts counts;
+		Core::String key;
+		if (project.IsEmpty()) {
+			if (!call.m_Workspace.m_Trusted) return IED::ToolFailure(Core::StringView("trust the workspace first: its files go to another machine to run"));
+			key = CopyKey(call.m_Workspace.m_Name.View(), call.m_Workspace.m_Root.View());
+			if (!SendWorkspace(call, machine, key.View(), counts, problem)) return IED::ToolFailure(problem.View());
+		}
+		IED::JsonWriter start;
+		start.BeginObject();
+		if (project.IsEmpty()) start.Field("key", key.View());
+		else start.Field("project", project);
+		start.Field("command", command);
+		if (!call.m_Args.Member("cwd").AsView().IsEmpty()) start.Field("cwd", call.m_Args.Member("cwd").AsView());
+		if (call.m_Args.Member("env").IsValid()) start.RawField("env", IED::NodeJson(call.m_Args.Member("env")).View());
+		const int64 seconds = RunSeconds(call);
+		start.IntField("timeoutS", seconds);
+		start.EndObject();
+		Serialization::DomDoc* doc = new Serialization::DomDoc();
+		Serialization::DomNode started;
+		if (!Ask(machine, "ied.machines/start", start.View(), 60000, *doc, started, problem)) return IED::ToolFailure(problem.View());
+		Core::String job = Core::String(started.Member("job").AsView());
+		Core::String folder = Core::String(started.Member("folder").AsView());
+		Core::StringBuilder output;
+		int64 after = 0;
+		Core::String state = Core::String("running");
+		int64 exitCode = 0;
+		int64 ms = 0;
+		bool stopped = false;
+		while (state.View() == "running") {
+			if (call.Cancelled() && !stopped) {
+				stopped = true;
+				Serialization::DomNode ignored;
+				IED::JsonWriter stop;
+				stop.BeginObject();
+				stop.Field("job", job.View());
+				stop.EndObject();
+				Ask(machine, "ied.machines/stop", stop.View(), 30000, *doc, ignored, problem);
+			}
+			IED::JsonWriter wait;
+			wait.BeginObject();
+			wait.Field("job", job.View());
+			wait.IntField("after", after);
+			wait.IntField("waitMs", c_WaitSliceMs);
+			wait.EndObject();
+			Serialization::DomNode waited;
+			if (!Ask(machine, "ied.machines/wait", wait.View(), c_WaitSliceMs + 30000, *doc, waited, problem)) return IED::ToolFailure((Core::String("lost the command on ") + machine + ": " + problem.View()).View());
+			output.Append(waited.Member("output").AsView());
+			if (output.ByteLength() > c_KeptOutputBytes) {
+				Core::String rest = TailText(output.View(), 100000, c_KeptOutputBytes / 2);
+				output.Clear();
+				output.Append(rest.View());
+			}
+			after = waited.Member("next").AsInt();
+			state = Core::String(waited.Member("state").AsView());
+			exitCode = waited.Member("exitCode").AsInt();
+			ms = waited.Member("ms").AsInt();
+		}
+		Core::StringBuilder out;
+		out.Append("[machine ");
+		out.Append(machine);
+		out.Append(" (");
+		out.Append(card.Member("os").AsView());
+		out.AppendByte(' ');
+		out.Append(card.Member("arch").AsView());
+		out.Append(")");
+		if (project.IsEmpty()) {
+			out.Append("; sent ");
+			out.AppendInt(counts.m_Sent);
+			out.Append(" of ");
+			out.AppendInt(counts.m_Files);
+			out.Append(" files (");
+			out.Append(SizeText(counts.m_Bytes).View());
+			out.Append(")");
+			if (counts.m_Removed > 0) {
+				out.Append(", removed ");
+				out.AppendInt(counts.m_Removed);
+			}
+			out.Append("; its copy: ");
+		}
+		else out.Append("; its project: ");
+		out.Append(folder.View());
+		out.Append("]\n");
+		if (state.View() == "exited") {
+			out.Append("exit ");
+			out.AppendInt(exitCode);
+		}
+		else if (state.View() == "timedout") {
+			out.Append("ended after its ");
+			out.AppendInt(seconds);
+			out.Append(" s (timeout_s)");
+		}
+		else out.Append("stopped");
+		out.Append(" after ");
+		out.Append(Duration(ms).View());
+		out.AppendByte('\n');
+		out.Append(TailText(output.View(), 80, 12000).View());
+		IED::ToolResult result = IED::ToolText(out.View());
+		result.m_Preview = TailText(output.View(), 12, 2048);
+		result.m_Source = Core::String("Machine ") + machine;
+		if (state.View() != "exited" || exitCode != 0) {
+			result.m_IsError = true;
+			result.m_ReportsFailure = true;
+		}
+		return result;
+	}
+
+	IED::ToolPlan RunPlan(const IED::ToolCall& call) {
+		IED::ToolPlan plan;
+		Core::StringBuilder summary;
+		summary.Append("Run `");
+		summary.Append(call.m_Args.Member("command").AsView());
+		summary.Append("` on ");
+		summary.Append(call.m_Args.Member("machine").AsView());
+		if (call.m_Args.Member("project").AsView().IsEmpty()) summary.Append(", in a copy of this workspace sent there");
+		else {
+			summary.Append(", in its project ");
+			summary.Append(call.m_Args.Member("project").AsView());
+		}
+		plan.m_Summary = summary.ToString();
+		return plan;
+	}
+}

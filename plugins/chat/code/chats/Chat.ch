@@ -410,7 +410,11 @@ namespace Ai
 		public Core::Array<Clip*> m_Clips;              // the AI's clipboard, oldest first (Clipboard.ch)
 		public Core::Array<BackgroundTask*> m_Background;   // its AI's background tasks, oldest first (Background.ch)
 		public Core::Array<ReplyOwed*> m_Owes;          // the replies it owes other chats, oldest first (kept in chat.json)
-		public Core::Array<ReplyOwed*> m_Awaits;        // the replies other chats owe it: their m_Owes seen from here (Replies.cf)
+		public Core::Array<ReplyOwed*> m_Awaits;        // the replies other chats owe it: their m_Owes seen from here (Replies.cf); another machine's chat's kept in chat.json
+		// Another machine (docs/37 "Chats across machines"): chat_move asked it to move once its turn ends -
+		// {machine, project, text} - and where it went, "<chatId>@<machine>" (kept in chat.json); empty: here.
+		public Core::String m_MoveTo;
+		public Core::String m_MovedTo;
 		public Core::String m_Agent;                    // the group's sub-agent this chat runs as; "" for an orchestrator
 		public Core::String m_ParentChatId;             // the chat that ran it as a sub-agent; ""
 		public Core::String m_Context;                  // the context meter (ContextMeter.ch); empty before a request

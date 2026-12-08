@@ -77,6 +77,26 @@ class FileToolTests {
 		Core::String said = Ai::NearestFoldersHint(root, Core::StringView("Lexer/Token.cpp"), Core::StringView(""));
 		assert_true(said.View().Contains(Core::StringView("Lexer holds the folders: none; its files: Token.h")), said.CStr());
 		assert_true(said.View().Contains(Core::StringView("Scanner.cpp")), said.CStr());
+		assert_true(!said.View().Contains(Core::StringView("more")), "every file shown: none said to be left out");
+	}
+
+	// A folder of more files than the hint shows says how many it left out: a short list is not the whole folder.
+	[test("a_missing_file_says_how_many_files_it_left_out")]
+	public static void TestMissingFileSaysHowManyLeftOut() {
+		Core::StringBuilder folder;
+		folder.Append("ied-files5-");
+		folder.AppendInt(Platform::UnixTimeNs());
+		FS::Path root = FS::TempDirectory() / folder.View();
+		FS::MakeDirectories((root / "Shaders").CStr());
+		for (int32 i = 0; i < 11; i += 1) {
+			Core::StringBuilder name;
+			name.Append("Shaders/Part");
+			name.AppendInt(i);
+			name.Append(".hlsl");
+			FS::WriteFileAtomically((root / name.View()).CStr(), (const void*)"x", 1);
+		}
+		Core::String said = Ai::NearestFoldersHint(root, Core::StringView("Shaders/Surface.hlsl"), Core::StringView(""));
+		assert_true(said.View().Contains(Core::StringView(" and 3 more (fs_glob finds a file by name)")), said.CStr());
 	}
 
 	[test("a_missing_file_names_the_files_beside_the_folders")]
@@ -147,6 +167,20 @@ class FileToolTests {
 		assert_true(Ai::LinksUnder(ws, Core::String((root / "Claymore/Plugins/InputLayers").View()).View()).Count() == 1, "so does the project's own folder");
 		assert_true(Ai::LinksUnder(ws, Core::String((root / "Claymore/Plugins/InputLayers/src").View()).View()).IsEmpty(), "not a folder inside it: that is a path in the link");
 		assert_true(Ai::LinksUnder(ws, Core::StringView("Claymore")).IsEmpty(), "nor a workspace path");
+		int64 globbed = 0;
+		const Core::String listing = Ai::LinkedGlobListing(ws, Core::String((root / "Claymore").View()).View(), Core::StringView("**/*.ch"), Core::StringView(""), globbed);
+		assert_true(globbed == 1 && listing.View().Contains(Core::StringView("\n@InputLayers/src/InputLayers/LayerStack.ch\n")), listing.CStr());
+		assert_true(listing.View().Contains(Core::StringView("globbed the projects linked from it - @InputLayers/")), "fs_glob of the repository says which links it globbed");
+		Ai::LinkedGlobListing(ws, Core::String((root / "Claymore").View()).View(), Core::StringView("**/*.cf"), Core::StringView(""), globbed);
+		assert_eq((int64)0, globbed, "and finds nothing a link does not hold");
+		const Core::String docs = Core::String((root / "Claymore/docs/decisions.md").View());
+		assert_true(!Ai::InLinkedRepository(ws, docs.View()), "no .git above the link: no repository to read in");
+		FS::MakeDirectories((root / "Claymore/.git").CStr());
+		assert_true(Ai::LinkedRepositories(ws).Count() == 1 && Ai::LinkedRepositories(ws)[0] == Core::String((root / "Claymore").View()), "the link's repository, once");
+		assert_true(Ai::InLinkedRepository(ws, docs.View()), "a file of it beside the link (its docs): fs_read reads it by its full path");
+		assert_true(!Ai::InLinkedRepository(ws, Core::String((root / "Elsewhere/a.md").View()).View()), "not a file outside it");
+		assert_true(!Ai::InLinkedRepository(ws, Core::String((root / "Claymore/../Elsewhere/a.md").View()).View()), "nor one climbing out of it");
+		assert_true(!Ai::InLinkedRepository(ws, Core::StringView("docs/decisions.md")), "nor a workspace path");
 		const Core::String unknown = Ai::UnknownLinkHint(ws, Core::StringView("@LitRendering/Shaders/SceneLights.hlsl"));
 		assert_true(unknown.View().Contains(Core::StringView("@LitRendering is no project of this solution")) && unknown.View().Contains(Core::StringView("links: @InputLayers")), unknown.CStr());
 		assert_true(Ai::UnknownLinkHint(ws, Core::StringView("@InputLayers/Nope.ch")).IsEmpty() && Ai::UnknownLinkHint(ws, Core::StringView("src/a.cf")).IsEmpty(), "a link the solution has, or none: nothing");
@@ -168,6 +202,14 @@ class FileToolTests {
 		const Core::String missed = Ai::MissingPathHint(ws, Core::StringView("@InputLayers/src/Nohere"), FS::Path((root / "Game").View()), Core::StringView(""));
 		assert_true(missed.View().Contains(Core::StringView("@InputLayers/src holds the folders: InputLayers/")), missed.CStr());
 		assert_true(!missed.View().Contains(Core::StringView("(the root) holds")), "not the workspace's own folders");
+
+		// A linked file that is not there, with none of its name under the link: the folder's contents, as search_text says them.
+		Core::Array<Core::String> noneNamed;
+		const Core::String readMiss = Ai::MissedReadProblem(ws, Core::StringView("@InputLayers/src/InputLayers/Editor.ch"), noneNamed);
+		assert_true(readMiss.View().StartsWith(Core::StringView("fs_read: no file @InputLayers/src/InputLayers/Editor.ch")), readMiss.CStr());
+		assert_true(readMiss.View().Contains(Core::StringView("its files: LayerStack.ch")), "what the folder it names holds");
+		const Core::String nowhere = Ai::MissedReadProblem(ws, Core::StringView("src/Nope.cf"), noneNamed);
+		assert_true(nowhere.View().Contains(Core::StringView("fs_glob finds files by name")), nowhere.CStr());
 		assert_se("@InputLayers/src/InputLayers/LayerStack.ch", Ai::SameNamedLinkedFile(ws, Core::StringView("@InputLayers/InputLayers/LayerStack.ch")).CStr(), "a linked file's path that misses: the one file of its name under the link (search_text searches it)");
 		assert_true(Ai::SameNamedLinkedFile(ws, Core::StringView("@InputLayers/Nope.ch")).IsEmpty() && Ai::SameNamedLinkedFile(ws, Core::StringView("src/LayerStack.ch")).IsEmpty(), "none of that name, or no link: nothing");
 		Core::Array<Core::String> sameNamed = Ai::SameNamedFiles(ws, Core::StringView("@InputLayers/src/Wrong/LayerStack.ch"));
@@ -179,10 +221,48 @@ class FileToolTests {
 		assert_true(unmarked.View().Contains(Core::StringView("name it @InputLayers/src")), unmarked.CStr());
 		assert_se("; InputLayers is a linked project, outside the workspace's folder: name it @InputLayers/", Ai::UnmarkedLinkHint(ws, Core::StringView("InputLayers")).CStr(), "a link's name alone is its root");
 		assert_true(Ai::UnmarkedLinkHint(ws, Core::StringView("@InputLayers/src")).IsEmpty() && Ai::UnmarkedLinkHint(ws, Core::StringView("src")).IsEmpty(), "a link already named, or no link's name: nothing");
+		assert_se("@InputLayers/src/InputLayers/LayerStack.ch", Ai::UnmarkedLinkPath(ws, Core::StringView("InputLayers/src/InputLayers/LayerStack.ch")).CStr(), "a code tool's @Name/... path with its @ dropped is that link's file (fs_read and the code tools read it)");
+		assert_se("@InputLayers/src", Ai::UnmarkedLinkPath(ws, Core::StringView("inputlayers/src")).CStr(), "its name as the link has it, whatever the path's case");
+		assert_true(Ai::UnmarkedLinkPath(ws, Core::StringView("@InputLayers/src")).IsEmpty() && Ai::UnmarkedLinkPath(ws, Core::StringView("src/a.cf")).IsEmpty(), "a link already named, or no link's name: none");
 		IED::Workspace plain;
 		plain.m_Root = Core::String((root / "Game").View());
 		plain.m_Trusted = true;
 		assert_true(Ai::LinkHint(plain, Core::StringView("@InputLayers")).IsEmpty(), "a workspace that links none says nothing of links");
+		FS::RemoveAll(root.CStr());
+	}
+
+	[test("a_linked_files_path_that_misses_finds_the_one_file_of_its_name_in_another_linked_project")]
+	public static void TestSameNamedFileOfAnotherLink() {
+		Core::StringBuilder folder;
+		folder.Append("ied-links-");
+		folder.AppendInt(Platform::UnixTimeNs());
+		FS::Path root = FS::TempDirectory() / folder.View();
+		FS::MakeDirectories((root / "Game").CStr());
+		FS::MakeDirectories((root / "Claymore/Editor/src/tests").CStr());
+		FS::MakeDirectories((root / "Claymore/Engine/src/tests").CStr());
+		FS::MakeDirectories((root / "Claymore/Engine/build/tests").CStr());
+		FS::WriteFileAtomically((root / "Claymore/Engine/src/tests/SampleScenes.ch").CStr(), (const void*)"x", 1);
+		FS::WriteFileAtomically((root / "Claymore/Engine/build/tests/SampleScenes.ch").CStr(), (const void*)"x", 1);
+		FS::WriteFileAtomically((root / "Claymore/Editor/src/tests/Kit.ch").CStr(), (const void*)"x", 1);
+		FS::WriteFileAtomically((root / "Claymore/Engine/src/tests/Kit.ch").CStr(), (const void*)"x", 1);
+		IED::Workspace ws;
+		ws.m_Root = Core::String((root / "Game").View());
+		ws.m_Trusted = true;
+		IED::Project editor;
+		editor.m_Name = Core::String("Editor");
+		editor.m_Link = Core::String("@Editor");
+		editor.m_LinkRoot = Core::String((root / "Claymore/Editor").View());
+		ws.m_Projects.Push(editor);
+		IED::Project engine;
+		engine.m_Name = Core::String("Engine");
+		engine.m_Link = Core::String("@Engine");
+		engine.m_LinkRoot = Core::String((root / "Claymore/Engine").View());
+		ws.m_Projects.Push(engine);
+
+		assert_se("@Engine/src/tests/SampleScenes.ch", Ai::SameNamedLinkedFile(ws, Core::StringView("@Editor/src/tests/SampleScenes.ch")).CStr(), "none under its own link: the one of another link, not its build output's copy");
+		assert_se("@Editor/src/tests/Kit.ch", Ai::SameNamedLinkedFile(ws, Core::StringView("@Editor/Kit.ch")).CStr(), "its own link's first, though another has one too");
+		assert_true(Ai::SameNamedLinkedFile(ws, Core::StringView("@Other/Kit.ch")).IsEmpty(), "none under its link and several elsewhere: no guess");
+		assert_true(Ai::SameNamedLinkedFile(ws, Core::StringView("@Editor/Nope.ch")).IsEmpty(), "none anywhere: nothing");
 		FS::RemoveAll(root.CStr());
 	}
 
@@ -320,7 +400,6 @@ class FileToolTests {
 		Serialization::DomNode missing = Serialization::ReadJson(Core::StringView("[{\"old\": \"a\", \"new\": \"b\"}, {\"old\": \"q\", \"new\": \"q\"}]"), *doc).root;
 		assert_true(Ai::ApplyTextEdits(Core::StringView("a\n"), missing, result, error, unchanged) && unchanged.View().StartsWith(Core::StringView("edit 2:")), "a leftover need not be in the file: it changes nothing either way");
 	}
-}
 
 	[test("edit_missed_after_earlier_edits_says_they_count")]
 	public static void TestEditMissedAfterEarlierEdits() {
@@ -335,3 +414,4 @@ class FileToolTests {
 		Serialization::DomNode alone = Serialization::ReadJson(Core::StringView("[{\"old\": \"two;\\n\", \"new\": \"x\"}]"), *doc).root;
 		assert_true(!Ai::ApplyTextEdits(Core::StringView("one\ntwo\n"), alone, result, error, unchanged) && !error.View().Contains(Core::StringView("earlier edits")), "a first edit has none before it");
 	}
+}

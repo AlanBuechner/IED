@@ -36,7 +36,7 @@
 		"toolCalls": [
 			{
 				"name": "git_status",
-				"description": "Each repository's branch and how it stands against its upstream (ahead, behind), a merge or rebase in progress, and its changes: staged, not staged, untracked and conflicted files. Every repository of the workspace unless `repo` names one (\".\" the workspace's own); paths are the workspace's, as fs_read takes them. Only repositories in the workspace's folder (or holding it) are seen: a Nuke package's develop clone elsewhere (its projects linked as @Name) is not - run git with shell_run in its folder.",
+				"description": "Each repository's branch and how it stands against its upstream (ahead, behind), a merge or rebase in progress, and its changes: staged, not staged, untracked and conflicted files. Every repository of the workspace unless `repo` names one (\".\" the workspace's own); paths are the workspace's, as fs_read takes them. Only repositories in the workspace's folder (or holding it) are seen: a Nuke package's develop clone elsewhere (its projects linked as @Name) is not - run git with shell_run in its folder. A workspace whose folder is in no repository (the environment's 'Is a git repository: false') has none for it to see: it fails there, as the other git tools do - run git with shell_run in a repository's folder instead.",
 				"class": "read",
 				"group": "git",
 				"parallelSafe": true,
@@ -45,7 +45,7 @@
 			},
 			{
 				"name": "git_diff",
-				"description": "A diff of what changed: by default what is not staged yet, with `staged: true` what is staged (what git_commit takes), with `rev_range` against or between revisions (\"HEAD\" everything not committed, \"main..feature\", \"HEAD~3\"). It starts with each file's +/- counts and names the untracked files after it. With the default context each hunk header ends with its number, \"(hunk 2)\", which git_stage and git_unstage take. A diff past 24 KB is cut: ask for fewer paths.",
+				"description": "A diff of what changed: by default what is not staged yet, with `staged: true` what is staged (what git_commit takes), with `rev_range` against or between revisions (\"HEAD\" everything not committed, \"main..feature\", \"HEAD~3\"). It starts with each file's +/- counts and names the untracked files after it. With the default context each hunk header ends with its number, \"(hunk 2)\", which git_stage and git_unstage take. A diff past 24 KB is cut: ask for fewer paths. Only the workspace's repositories: `paths` in a repository elsewhere - a Nuke package's develop clone (its projects linked as @Name), another checkout - are refused, so diff those with git in shell_run in that repository's folder (git diff -- <path>); in a workspace that is in no repository at all (git_status says so) it refuses everything.",
 				"class": "read",
 				"group": "git",
 				"parallelSafe": true,
@@ -54,7 +54,7 @@
 					"staged": { "type": "boolean" },
 					"rev_range": { "type": "string" },
 					"context": { "type": "integer", "minimum": 0, "maximum": 50, "description": "Lines around each change (3)." },
-					"repo": { "type": "string" } }, "additionalProperties": false },
+					"repo": { "type": "string", "description": "a repository in the workspace's folder (or holding it), as git_status lists them; one elsewhere - a Nuke package's develop clone, another checkout - is read and changed with git in shell_run in its folder" } }, "additionalProperties": false },
 				"function": "Git::DiffTool"
 			},
 			{
@@ -71,7 +71,7 @@
 					"paths": { "type": "array", "items": { "type": "string" } },
 					"query": { "type": "string" },
 					"author": { "type": "string" },
-					"repo": { "type": "string" } }, "additionalProperties": false },
+					"repo": { "type": "string", "description": "a repository in the workspace's folder (or holding it), as git_status lists them; one elsewhere - a Nuke package's develop clone, another checkout - is read and changed with git in shell_run in its folder" } }, "additionalProperties": false },
 				"function": "Git::LogTool"
 			},
 			{
@@ -86,7 +86,7 @@
 					"file": { "type": "string" },
 					"offset": { "type": "integer", "minimum": 1 },
 					"limit": { "type": "integer", "minimum": 1 },
-					"repo": { "type": "string" } }, "additionalProperties": false },
+					"repo": { "type": "string", "description": "a repository in the workspace's folder (or holding it), as git_status lists them; one elsewhere - a Nuke package's develop clone, another checkout - is read and changed with git in shell_run in its folder" } }, "additionalProperties": false },
 				"function": "Git::ShowTool"
 			},
 			{
@@ -107,7 +107,7 @@
 				"class": "read",
 				"group": "git",
 				"parallelSafe": true,
-				"inputSchema": { "type": "object", "properties": { "repo": { "type": "string" } }, "additionalProperties": false },
+				"inputSchema": { "type": "object", "properties": { "repo": { "type": "string", "description": "a repository in the workspace's folder (or holding it), as git_status lists them; one elsewhere - a Nuke package's develop clone, another checkout - is read and changed with git in shell_run in its folder" } }, "additionalProperties": false },
 				"function": "Git::BranchesTool"
 			},
 			{
@@ -118,7 +118,7 @@
 				"inputSchema": { "type": "object", "properties": {
 					"paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
 					"hunks": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1 },
-					"repo": { "type": "string" } }, "required": ["paths"], "additionalProperties": false },
+					"repo": { "type": "string", "description": "a repository in the workspace's folder (or holding it), as git_status lists them; one elsewhere - a Nuke package's develop clone, another checkout - is read and changed with git in shell_run in its folder" } }, "required": ["paths"], "additionalProperties": false },
 				"function": "Git::StageTool",
 				"plan": "Git::StagePlan",
 				"timeoutSeconds": 150
@@ -131,7 +131,7 @@
 				"inputSchema": { "type": "object", "properties": {
 					"paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
 					"hunks": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1 },
-					"repo": { "type": "string" } }, "required": ["paths"], "additionalProperties": false },
+					"repo": { "type": "string", "description": "a repository in the workspace's folder (or holding it), as git_status lists them; one elsewhere - a Nuke package's develop clone, another checkout - is read and changed with git in shell_run in its folder" } }, "required": ["paths"], "additionalProperties": false },
 				"function": "Git::UnstageTool",
 				"plan": "Git::UnstagePlan",
 				"timeoutSeconds": 150
@@ -145,7 +145,7 @@
 					"message": { "type": "string", "minLength": 1 },
 					"paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
 					"amend": { "type": "boolean" },
-					"repo": { "type": "string" } }, "required": ["message"], "additionalProperties": false },
+					"repo": { "type": "string", "description": "a repository in the workspace's folder (or holding it), as git_status lists them; one elsewhere - a Nuke package's develop clone, another checkout - is committed with git in shell_run in its folder" } }, "required": ["message"], "additionalProperties": false },
 				"function": "Git::CommitTool",
 				"plan": "Git::CommitPlan",
 				"timeoutSeconds": 150
@@ -160,7 +160,7 @@
 					"name": { "type": "string", "minLength": 1 },
 					"from": { "type": "string" },
 					"switch": { "type": "boolean" },
-					"repo": { "type": "string" } }, "required": ["action", "name"], "additionalProperties": false },
+					"repo": { "type": "string", "description": "a repository in the workspace's folder (or holding it), as git_status lists them; one elsewhere - a Nuke package's develop clone, another checkout - is read and changed with git in shell_run in its folder" } }, "required": ["action", "name"], "additionalProperties": false },
 				"function": "Git::BranchTool",
 				"plan": "Git::BranchPlan",
 				"timeoutSeconds": 150
@@ -175,7 +175,7 @@
 					"message": { "type": "string" },
 					"untracked": { "type": "boolean" },
 					"index": { "type": "integer", "minimum": 0 },
-					"repo": { "type": "string" } }, "required": ["action"], "additionalProperties": false },
+					"repo": { "type": "string", "description": "a repository in the workspace's folder (or holding it), as git_status lists them; one elsewhere - a Nuke package's develop clone, another checkout - is read and changed with git in shell_run in its folder" } }, "required": ["action"], "additionalProperties": false },
 				"function": "Git::StashTool",
 				"plan": "Git::StashPlan",
 				"timeoutSeconds": 150

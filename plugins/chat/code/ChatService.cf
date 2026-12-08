@@ -10,6 +10,7 @@ include "chats/Replies.ch"
 include "chats/Drafts.ch"
 include "chats/DefaultChain.ch"
 include "chats/Privacy.ch"
+include "chats/MachineChats.ch"
 
 namespace Ai
 {
@@ -489,6 +490,12 @@ namespace Ai
 	void Chats::TurnEnded(Chat* chat) {
 		AgentTurnEnded(chat);
 		TellCreditors(chat);
+		// chat_move asked it to go on another machine once this turn ended (docs/37): it moves now, and nothing queued starts.
+		if (!chat->m_MoveTo.IsEmpty()) {
+			Chats* self = this;
+			m_Context->StartThread([self, chat]() { MoveChat(self, chat); });
+			return;
+		}
 		// A turn that suspended goes on like one that finished: what was queued for after it starts now.
 		if (chat->Current()->m_Stop != "finished" && chat->Current()->m_Stop != "suspended") return;
 		if (chat->m_Queued.IsEmpty()) {
@@ -667,6 +674,8 @@ namespace Ai
 	Core::String Chats::SendMethod(const IED::Request& request) {
 		const IED::Params& params = request.m_Params;
 		Chat* chat = Get(params.Str("chatId").View());
+		if (!chat->m_MovedTo.IsEmpty())
+			throw IED::RpcError(IED::ErrorCode::Conflict, ((Core::String("this chat moved to another machine (") + chat->m_MovedTo.View()) + "): it goes on there").View());
 		OwnerMessage* message = new OwnerMessage();
 		message->m_Text = params.Str("text");
 		if (message->m_Text.View().Trimmed().IsEmpty()) throw IED::RpcError(IED::ErrorCode::BadRequest, "text is empty");

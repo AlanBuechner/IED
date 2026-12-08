@@ -7,6 +7,9 @@ namespace Git
 {
 	Core::String StatusAnswer(GitPlugin* git, GitWorkspace* found, const Serialization::DomNode& args) {
 		if (args.Member("repo").IsValid()) return RepoStatus(git, ToolRepoFor(found, args, Core::Array<Core::String>()).m_Repo);
+		// A workspace in no repository is an answer to "how does it stand", not a failure.
+		if (found && found->m_Error.IsEmpty() && !found->m_Discover && found->m_Repos.IsEmpty())
+			return Core::String("no git repository: the workspace's folder is in none, so there is nothing to commit here; a repository elsewhere (a package's develop clone) is read with shell_run git in its folder\n");
 		RequireRepos(found);
 		Core::Array<GitRepo*> repos = found->m_Repos;
 		Core::StringBuilder out;

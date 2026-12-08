@@ -15,9 +15,9 @@ namespace Ied
 		message.Append(path);
 		message.Append("'");
 		// A full path: say what to give instead (the test matches the message's start).
-		if (path.ByteLength() >= 2 && path.ByteAt(1) == ':') message.Append(" is a full path; give it relative to the workspace's root (a project the solution links outside its folder: @Name/..., a plugin's files: plugins:/<id>/..., IED's checkout in developer mode: ied:/...); a file or folder elsewhere on disk (another repository's) is read and searched in shell_run: type and findstr /s (cmd), cat and grep -r (sh)");
+		if (path.ByteLength() >= 2 && path.ByteAt(1) == ':') message.Append(" is a full path; give it relative to the workspace's root (a project the solution links outside its folder: @Name/..., a plugin's files: plugins:/<id>/..., IED's checkout in developer mode: ied:/...); a file of a linked project's repository outside its project folders (its docs/) is read, edited, written and searched by its full path (fs_read, fs_edit, fs_write, search_text); a file or folder elsewhere on disk (another repository's) is read, searched and edited in shell_run: type and findstr /s (cmd), cat and grep -r (sh), and a script or PowerShell's Get-Content/Set-Content to change it");
 		else if (path.StartsWith(Core::StringView(".."))) message.Append(" is outside the workspace; a command reaches such a folder (another checkout, a git worktree) by changing to it itself: cd /d <folder> && ... (cmd), cd <folder> && ... (sh)");
-		else if (path.Contains(Core::StringView(".."))) message.Append(" climbs out of its root (@Name/.., ied:/..): a folder beside a linked project (the rest of its repository) is read and searched in shell_run from that folder: cd /d <folder> && type, findstr /s (cmd), cd <folder> && cat, grep -r (sh)");
+		else if (path.Contains(Core::StringView(".."))) message.Append(" climbs out of its root (@Name/.., ied:/..): a file beside a linked project (the rest of its repository) is read by its full path (fs_read) and searched by the repository's full path (search_text's path); a command runs there from that folder: cd /d <folder> && ... (cmd), cd <folder> && ... (sh)");
 		return RpcError(ErrorCode::BadRequest, message.View());
 	}
 

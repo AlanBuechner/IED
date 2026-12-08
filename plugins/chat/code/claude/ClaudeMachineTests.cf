@@ -1,0 +1,84 @@
+// Claude through another machine (docs/37 "Chats across machines"): which machine ai.claude.machine picks, what this
+// machine's card says of its Claude, the flags the relay runs a CLI with, and where a relayed part of the CLI's stream is
+// cut.
+
+include "ClaudeMachine.ch"
+include "ClaudeRelay.ch"
+
+static Core::String ClaudeMachineList(bool laptopOnline) {
+	Core::StringBuilder json;
+	json.Append("{\"name\": \"desktop\", \"machines\": [");
+	json.Append("{\"name\": \"desktop\", \"online\": true, \"card\": {\"plugins\": {\"ied.chat\": {\"claude\": {\"signedIn\": true, \"subscription\": true}}}}},");
+	json.Append("{\"name\": \"zeta\", \"online\": true, \"card\": {\"plugins\": {\"ied.chat\": {\"claude\": {\"signedIn\": true, \"subscription\": true}}}}},");
+	json.Append("{\"name\": \"nas\", \"online\": true, \"card\": {\"plugins\": {\"ied.chat\": {\"claude\": {\"signedIn\": true, \"subscription\": false}}}}},");
+	json.Append("{\"name\": \"old\", \"online\": true, \"card\": {}},");
+	json.Append("{\"name\": \"laptop\", \"online\": ");
+	json.Append(laptopOnline ? "true" : "false");
+	json.Append(", \"card\": {\"plugins\": {\"ied.chat\": {\"claude\": {\"signedIn\": true, \"subscription\": true}}}}}]}");
+	return json.ToString();
+}
+
+static Core::Array<Core::String> RelayWords(const char* first, const char* second, const char* third) {
+	Core::Array<Core::String> words;
+	words.Push(Core::String(first));
+	if (second) words.Push(Core::String(second));
+	if (third) words.Push(Core::String(third));
+	return words;
+}
+
+[test("server.ai.claude.machine")]
+class ClaudeMachineTests {
+	[test("auto_takes_another_machine_only_when_claude_is_not_usable_here")]
+	public static void TestAuto() {
+		Core::String all = ClaudeMachineList(true);
+		assert_true(Ai::PickClaudeMachine(Core::StringView("auto"), true, all.View()).IsEmpty(), "Claude here: here");
+		Core::String picked = Ai::PickClaudeMachine(Core::StringView("auto"), false, all.View());
+		assert_true(picked == "laptop", picked.CStr());
+		Core::String laptopAway = ClaudeMachineList(false);
+		picked = Ai::PickClaudeMachine(Core::StringView("auto"), false, laptopAway.View());
+		assert_true(picked == "zeta", (Core::String("an offline machine, one not on the subscription and one with no Claude are passed over: ") + picked.View()).CStr());
+		assert_true(Ai::PickClaudeMachine(Core::StringView("auto"), false, Core::StringView("{\"name\": \"desktop\", \"machines\": []}")).IsEmpty(), "no machine has Claude");
+		assert_true(Ai::PickClaudeMachine(Core::StringView("auto"), false, Core::StringView("")).IsEmpty(), "not joined");
+	}
+
+	[test("a_machine_named_is_taken_and_none_never")]
+	public static void TestNamed() {
+		Core::String all = ClaudeMachineList(true);
+		assert_true(Ai::PickClaudeMachine(Core::StringView(""), false, all.View()).IsEmpty(), "empty: never another machine");
+		assert_true(Ai::PickClaudeMachine(Core::StringView("nas"), true, all.View()) == "nas", "named: that one, whatever its card or this machine's Claude");
+		assert_true(Ai::PickClaudeMachine(Core::StringView("desktop"), false, all.View()).IsEmpty(), "this machine's own name: this machine");
+		assert_true(Ai::PickClaudeMachine(Core::StringView("laptop"), false, Core::StringView("")) == "laptop", "not joined: the call says why");
+	}
+
+	[test("the_card_says_whether_claude_is_signed_in_to_the_subscription")]
+	public static void TestCard() {
+		Core::String card = Ai::ClaudeCardJson(true, Core::StringView("2.1.304"), true, Core::StringView("claude.ai"));
+		assert_true(card == "{\"claude\":{\"installed\":true,\"version\":\"2.1.304\",\"signedIn\":true,\"subscription\":true}}", card.CStr());
+		card = Ai::ClaudeCardJson(true, Core::StringView("2.1.304"), true, Core::StringView("api_key"));
+		assert_true(card.View().Contains(Core::StringView("\"subscription\":false")), "an API key is no subscription");
+		card = Ai::ClaudeCardJson(false, Core::StringView(""), false, Core::StringView(""));
+		assert_true(card.View().Contains(Core::StringView("\"installed\":false")), card.CStr());
+	}
+
+	[test("the_relay_runs_a_cli_with_the_session_flags_only")]
+	public static void TestRelayArguments() {
+		Core::String problem;
+		Core::Array<Core::String> session;
+		const char*[12] words = { "--permission-prompt-tool", "stdio", "--allowedTools", "mcp__ied", "--system-prompt-snapshot", "off", "--system-prompt-file", "x.md", "--model", "opus", "--resume", "s1" };
+		for (int64 i = 0; i < 12; ++i) session.Push(Core::String(words[i]));
+		assert_true(Ai::RelayArguments(session, problem), problem.CStr());
+		assert_true(Ai::RelayArguments(RelayWords("--no-session-persistence", nullptr, nullptr), problem), problem.CStr());
+		assert_true(!Ai::RelayArguments(RelayWords("--tools", "Bash", nullptr), problem) && problem.View().Contains(Core::StringView("--tools")), "its own tools stay off");
+		assert_true(!Ai::RelayArguments(RelayWords("--model", "opus", "--dangerously-skip-permissions"), problem), problem.CStr());
+		assert_true(!Ai::RelayArguments(RelayWords("--model", nullptr, nullptr), problem) && problem.View().Contains(Core::StringView("no value")), problem.CStr());
+	}
+
+	[test("a_relayed_part_ends_where_a_character_starts")]
+	public static void TestUtf8Cut() {
+		assert_true(Ai::Utf8Cut(Core::StringView("abcdef"), 4) == 4, "ASCII");
+		assert_true(Ai::Utf8Cut(Core::StringView("abc"), 10) == 3, "shorter than the most");
+		// "a" then U+00E9 (two bytes): a cut inside it moves back to its start.
+		assert_true(Ai::Utf8Cut(Core::StringView("a\xC3\xA9z"), 2) == 1, "inside a character");
+		assert_true(Ai::Utf8Cut(Core::StringView("a\xC3\xA9z"), 3) == 3, "after it");
+	}
+}

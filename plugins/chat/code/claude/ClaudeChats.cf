@@ -65,11 +65,15 @@ namespace Ai
 			bool configured = false;
 			{
 				IED::HostLock guard(*context);
-				if (keeper->m_Stopping) return;
+				if (keeper->m_Stopping) {
+					keeper->m_Relay->StopAll();
+					return;
+				}
 				configured = account->Configured();
 			}
+			keeper->m_Relay->Sweep();
 			const int64 every = UsageEveryMs(context, configured);
-			if (every <= 0 || KeeperNowMs() - askedMs < every) continue;
+			if (askedMs > 0 && (every <= 0 || KeeperNowMs() - askedMs < every)) continue;
 			askedMs = KeeperNowMs();
 			account->Refresh(false);
 		}

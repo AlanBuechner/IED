@@ -63,6 +63,7 @@ namespace Ied
 			m_Proxy = new Proxy(self);
 			m_Secrets = new Secrets(self);
 			m_SharedMirror = new SharedMirror(self);
+			m_MachineLink = new MachineLink(self);
 			if (IsConfigServer(this.m_Config)) m_ConfigServer = new ConfigServer(self, FS::Path(this.m_Config.m_ConfigRoot.View()));
 		}
 		else m_Master = new MasterLink(this.m_Config.m_MasterControl.View());

@@ -213,16 +213,18 @@ namespace Ied
 		return read.Ok() && read.root.Kind() == Serialization::DomKind::String ? Core::String(read.root.AsView()) : Core::String();
 	}
 
-	MirrorTarget SharedMirror::Target() {
+	MirrorTarget SharedMirror::Target() { return ConfigServerTarget(m_Server); }
+
+	MirrorTarget ConfigServerTarget(Server* server) {
 		MirrorTarget target;
 		Core::String url;
 		Core::String token;
 		Core::String certificate;
 		{
-			Threading::LockGuard guard(m_Server->m_Lock);
-			url = MirrorSettingText(m_Server, "configServer.url");
-			token = m_Server->m_Settings->Effective(nullptr, Core::StringView(""), Core::StringView("configServer.token"));
-			certificate = MirrorSettingText(m_Server, "configServer.certificate");
+			Threading::LockGuard guard(server->m_Lock);
+			url = MirrorSettingText(server, "configServer.url");
+			token = server->m_Settings->Effective(nullptr, Core::StringView(""), Core::StringView("configServer.token"));
+			certificate = MirrorSettingText(server, "configServer.certificate");
 		}
 		if (url.View().Trimmed().IsEmpty()) return target;
 		target.m_Url = MirrorBaseUrl(url.View(), target.m_Problem);
@@ -230,7 +232,7 @@ namespace Ied
 			target.m_Url = Core::String(url.View().Trimmed());
 			return target;
 		}
-		target.m_Token = MirrorToken(token.View(), m_Server->m_Secrets ? m_Server->m_Secrets->Store() : nullptr, target.m_Problem);
+		target.m_Token = MirrorToken(token.View(), server->m_Secrets ? server->m_Secrets->Store() : nullptr, target.m_Problem);
 		if (!target.m_Problem.IsEmpty() || certificate.IsEmpty()) return target;
 		FS::File opened = FS::File(certificate.CStr(), "rb");
 		if (!opened.IsOpen()) {

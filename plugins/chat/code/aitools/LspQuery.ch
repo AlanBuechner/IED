@@ -55,6 +55,9 @@ namespace Ai
 	// What else of `found` is named exactly `missing`, for `Type::Missing` whose type has no such member: a free function beside
 	// the type is often what was meant. Empty when none is.
 	Core::String NamedElsewhereSaid(Core::StringView missing, const Core::Array<CodeSymbol*>& found);
+	// Those of `found` (a search by the last part) whose qualified name is `name` as asked: a file's own (static) function in a
+	// namespace, which a lookup through the namespace's members misses (WorldPartition::BakeOwnImpostors in a .cf).
+	Core::Array<CodeSymbol*> QualifiedExactly(Core::StringView name, const Core::Array<CodeSymbol*>& found);
 	// The words of a name or phrase: split at anything but letters and digits and where a lower-case letter meets an
 	// upper-case one ("LanguageServerPool" -> Language, Server, Pool; "LSPPool" -> LSP, Pool), each at least 3 bytes.
 	Core::Array<Core::String> NameWords(Core::StringView text);
@@ -145,6 +148,9 @@ namespace Ai
 	// As TargetOf, but a plain name that symbols of up to `mostNames` qualified names have keeps them all, its label the name asked:
 	// code_read_symbol shows each rather than ask which (GatherCandidates of two packages).
 	CodeTarget TargetsOf(CodeQuery& query, const Serialization::DomNode& args, int64 mostNames);
+	// As TargetOf, for a tool that needs a type (code_members): of the symbols a name names, those holding members (a class, a struct,
+	// a namespace) when some do - ContentFolder, a test kit's class and other types' methods, is the class.
+	CodeTarget TypeTargetOf(CodeQuery& query, const Serialization::DomNode& args);
 	// The schema properties every code tool's target takes, for a tool's parameters.
-	const char* c_CodeTargetProperties = "\"symbol\": {\"type\": \"string\", \"description\": \"a name, qualified to narrow it: Ring::Push\"}, \"path\": {\"type\": \"string\", \"description\": \"the file: narrows symbol, or with line names a place; needed for code outside the workspace (a package's), whose symbols are known only by their file; without it a name the workspace does not have is looked for in IED's checkout (ied:/) too\"}, \"line\": {\"type\": \"integer\", \"minimum\": 1}, \"column\": {\"type\": \"integer\", \"minimum\": 1, \"description\": \"without it, symbol's place on the line, else its first word\"}";
+	const char* c_CodeTargetProperties = "\"symbol\": {\"type\": \"string\", \"description\": \"a name, qualified to narrow it: Ring::Push\"}, \"path\": {\"type\": \"string\", \"description\": \"the file (a file, not a folder: code_symbols narrows by folder): narrows symbol, or with line names a place; needed for code outside the workspace (a package's), whose symbols are known only by their file; without it a name the workspace does not have is looked for in IED's checkout (ied:/) too\"}, \"line\": {\"type\": \"integer\", \"minimum\": 1}, \"column\": {\"type\": \"integer\", \"minimum\": 1, \"description\": \"without it, symbol's place on the line, else its first word\"}";
 }

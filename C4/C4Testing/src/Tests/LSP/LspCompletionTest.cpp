@@ -39,14 +39,14 @@ namespace Testing
 	struct Shape { public float Radius; public Vec Center; };
 	struct Body { public Shape Main; public Shape[4] Parts; };
 
-	struct Behaviour
+	struct Behavior
 	{
 		public Ref<Transform> GetTransform() const { return m_Transform; }
 		public float GetDeltaTime() const { return 0.0f; }
 		public Ref<Transform> m_Transform;
 	};
 
-	struct Player : Behaviour
+	struct Player : Behavior
 	{
 		public float m_Speed;
 		public Body m_Body;

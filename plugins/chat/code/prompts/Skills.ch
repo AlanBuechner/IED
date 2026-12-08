@@ -48,6 +48,9 @@ namespace Ai
 	// skill_search finds when some are left out.
 	Core::String SkillsIndex(const Core::Array<Skill*>& skills, Core::StringView hint, const SkillsIndexLimits& limits);
 	SkillsIndexLimits DefaultSkillsIndexLimits();
+	// What skill_read and skill_search add when some skills did not load (ReadSkills' problems): each one's file and why,
+	// so a skill whose frontmatter does not read is not silently missing; "" when every one loaded.
+	Core::String UnreadSkillsNote(const Core::Array<Core::String>& problems);
 	// A skill's SKILL.md without its frontmatter.
 	Core::String SkillBody(const Skill* skill);
 	Skill* SkillNamed(const Core::Array<Skill*>& skills, Core::StringView name);

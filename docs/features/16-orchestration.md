@@ -53,6 +53,8 @@ As built (2026-12-03): the **task board** (`plugins/taskboard`, `docs/36`). A go
 
 ## Cross-workspace work
 
+As built (2026-12-07, T-4): of F-ORC-51, `project_message` - an agent files a task on the board of a project its workspace uses (a linked project or package clone with its own repository), written as that board's files, so its own IED shows it at once (`docs/36` "A message to another project"). Not yet: waiting for it, and a workspace that is not a project of this one.
+
 | ID | Feature | Pri | Stories |
 |---|---|---|---|
 | F-ORC-50 | Federation goals: one goal with ordered phases in different members ("fix compiler bug in C4 -> refresh vendored C4.exe in the game project -> rebuild the game -> rerun its tests") | P1 | US-ORC-8 |

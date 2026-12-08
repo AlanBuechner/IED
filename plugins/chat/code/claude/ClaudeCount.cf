@@ -7,6 +7,7 @@ include "run/Run.ch"
 include "ClaudeCli.ch"
 include "ClaudeWire.ch"
 include "run/Effort.ch"
+include "ClaudeMachine.ch"
 
 namespace Ai
 {
@@ -42,31 +43,29 @@ namespace Ai
 		start.m_Tools = McpToolsResult(sent.View());
 		start.m_ToolsBytes = sent.ByteLength();
 		start.m_Effort = Core::String(EffortOf(chat->m_Effort.View(), roleEffort.View()));
-		start.m_Command = FindClaude(ClaudeCommandSetting(m_Context->Setting(Core::StringView("ai.claude.command"), Core::StringView("")).View()));
 		// Held until the count ends: a turn sent meanwhile waits for it (TurnRun::StartClaude).
 		session->m_User = Core::String(c_ClaudeCountUser);
 		return session;
 	}
 
 	// The session running on the chat's conversation: resumed, never a new one (a new session has nothing to count).
-	static bool Resumed(ClaudeSession* session, const ClaudeCountStart& start, const FS::Path& systemFile, Core::StringView folder, Core::String& problem) {
+	static bool Resumed(IED::PluginContext* context, ClaudeSession* session, const ClaudeCountStart& start, const FS::Path& systemFile, Core::StringView folder, Core::String& problem) {
 		session->SetTools(start.m_Tools.View());
 		if (!session->Running()) {
-			if (start.m_Command.IsEmpty() || session->m_SessionId.IsEmpty()) {
-				problem = Core::String("no Claude Code CLI, or no session to resume");
+			if (session->m_SessionId.IsEmpty()) {
+				problem = Core::String("no session to resume");
 				return false;
 			}
-			bool signedIn = false;
-			if (!IsSubscriptionAuth(ClaudeAuthMethod(start.m_Command, folder, signedIn).View()) || !signedIn) {
-				problem = Core::String("the Claude Code CLI is not signed in to a subscription");
-				return false;
-			}
+			ClaudeHost host;
+			ClaudeHere here;
+			Core::String stop;
+			if (!ChooseClaudeHost(context, folder, host, here, problem, stop)) return false;
 			FS::MakeDirectories(systemFile.Parent().CStr());
 			FS::WriteFileAtomically(systemFile.CStr(), (const void*)start.m_System.View().Data(), start.m_System.ByteLength());
 			session->m_Model = start.m_Profile->m_Model;
 			session->m_Effort = start.m_Effort;
 			session->m_SystemHash = start.m_System.View().Hash();
-			if (!session->Start(start.m_Command, folder, systemFile.View(), problem)) return false;
+			if (!session->Start(host, folder, systemFile.View(), problem)) return false;
 		}
 		return session->m_Model == start.m_Profile->m_Model || session->SetModel(start.m_Profile->m_Model.View(), problem);
 	}
@@ -81,7 +80,7 @@ namespace Ai
 		if (!session) return;
 		Core::String problem;
 		Serialization::DomNode usage;
-		if (Resumed(session, start, ChatFolder(LocalStateOf(ws), chat->m_ChatId.View()) / "claude-system.md", ws.m_Root.View(), problem)) {
+		if (Resumed(m_Context, session, start, ChatFolder(LocalStateOf(ws), chat->m_ChatId.View()) / "claude-system.md", ws.m_Root.View(), problem)) {
 			ClaudeProcess* process = session->m_Process;
 			if (process)
 				usage = process->Request(Core::StringView("{\"subtype\":\"get_context_usage\",\"detail\":\"summary\"}"), c_ClaudeCountAskMs, problem,

@@ -31,26 +31,26 @@ def edges(project, test=False):
 
 def find_cycle(workspace, test=False):
 	WHITE, GRAY, BLACK = 0, 1, 2
-	colour = {name: WHITE for name in workspace.projects}
+	color = {name: WHITE for name in workspace.projects}
 	stack = []
 
 	def visit(name):
-		colour[name] = GRAY
+		color[name] = GRAY
 		stack.append(name)
 		for dependency in edges(workspace.projects[name], test):
 			dep = workspace.find_project(dependency).name
-			if colour[dep] == GRAY:
+			if color[dep] == GRAY:
 				return stack[stack.index(dep):] + [dep]
-			if colour[dep] == WHITE:
+			if color[dep] == WHITE:
 				found = visit(dep)
 				if found:
 					return found
 		stack.pop()
-		colour[name] = BLACK
+		color[name] = BLACK
 		return None
 
 	for name in workspace.projects:
-		if colour[name] == WHITE:
+		if color[name] == WHITE:
 			found = visit(name)
 			if found:
 				return found

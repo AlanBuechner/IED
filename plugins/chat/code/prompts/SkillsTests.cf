@@ -74,6 +74,24 @@ class SkillsTests {
 		FS::RemoveAll(root.CStr());
 	}
 
+	[test("an_unquoted_colon_is_said_not_lost")]
+	public static void TestAnUnquotedColonIsSaid() {
+		FS::Path root = FS::TempDirectory() / "ied-skills-colon";
+		FS::RemoveAll(root.CStr());
+		WriteText(root / "plugin" / "tasks" / "SKILL.md", "---\nname: tasks\ndescription: The board's tools (ticket_*): what a task needs.\n---\n");
+		WriteText(root / "plugin" / "quoted" / "SKILL.md", "---\nname: quoted\ndescription: \"The board's tools (ticket_*): what a task needs.\"\n---\n");
+		Core::Array<Ai::SkillFolder*> folders;
+		folders.Push(Folder(root / "plugin", "plugin p"));
+		Core::Array<Core::String> problems;
+		Core::Array<Ai::Skill*> skills = Ai::ReadSkills(folders, problems);
+		assert_eq((int64)1, skills.Count(), "the quoted one loads, the unquoted one does not");
+		assert_se("The board's tools (ticket_*): what a task needs.", skills[0]->m_Description.CStr(), "quoted, the colon is the description's");
+		Core::String note = Ai::UnreadSkillsNote(problems);
+		assert_true(note.View().Contains(Core::StringView("tasks")) && note.View().Contains(Core::StringView("SKILL.md")), note.CStr());
+		assert_true(Ai::UnreadSkillsNote(Core::Array<Core::String>()).IsEmpty(), "every skill loaded: no note");
+		FS::RemoveAll(root.CStr());
+	}
+
 	[test("search_and_index")]
 	public static void TestSearchAndIndex() {
 		Core::Array<Ai::Skill*> skills;

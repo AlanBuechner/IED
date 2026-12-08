@@ -1,5 +1,5 @@
 """Helper functions every generated program carries, written once per language: division without undefined
-behaviour, float-to-integer conversion that clamps, and the bits of a number for the checksum."""
+behavior, float-to-integer conversion that clamps, and the bits of a number for the checksum."""
 
 from difftest import types as T
 from difftest.nodes import Lang, literal

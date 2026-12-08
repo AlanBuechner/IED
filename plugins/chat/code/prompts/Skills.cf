@@ -199,6 +199,18 @@ namespace Ai
 		return out.ToString();
 	}
 
+	Core::String UnreadSkillsNote(const Core::Array<Core::String>& problems) {
+		if (problems.IsEmpty()) return Core::String();
+		Core::StringBuilder out;
+		out.Append("\n[Skills that did not load - their SKILL.md's frontmatter must read as YAML, a value holding \": \" quoted:");
+		for (const Core::String& problem : problems) {
+			out.Append("\n- ");
+			out.Append(problem.View());
+		}
+		out.Append("]");
+		return out.ToString();
+	}
+
 	Core::String SkillBody(const Skill* skill) {
 		Core::String text = ReadText(skill->m_File);
 		int64 bodyStart = 0;

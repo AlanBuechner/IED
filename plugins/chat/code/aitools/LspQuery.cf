@@ -433,7 +433,9 @@ namespace Ai
 		if (path.IsEmpty() || path.View().StartsWith(Core::StringView("file:"))) return path;
 		FS::Path onDisk = FS::Path(m_Ws.m_Root.View()) / path.View();
 		if (FS::FileExists(onDisk.CStr()) || FS::IsDirectory(onDisk.CStr()) || IED::Exists(m_Ws, path.View())) return path;
-		Core::String only = OnlySourceFile(SameNamedFiles(m_Ws, path.View()));
+		const Core::String marked = UnmarkedLinkPath(m_Ws, path.View());
+		if (!marked.IsEmpty() && IED::Exists(m_Ws, marked.View())) return marked;
+		Core::String only = OnlySourceFile(SameNamedFiles(m_Ws, (marked.IsEmpty() ? path : marked).View()));
 		return only.IsEmpty() ? path : only;
 	}
 
@@ -441,8 +443,9 @@ namespace Ai
 		if (path.IsEmpty() || path.StartsWith(Core::StringView("file:"))) return Core::String();
 		FS::Path onDisk = FS::Path(m_Ws.m_Root.View()) / path;
 		if (FS::FileExists(onDisk.CStr()) || FS::IsDirectory(onDisk.CStr()) || IED::Exists(m_Ws, path)) return Core::String();
-		Core::Array<Core::String> named = SameNamedFiles(m_Ws, path);
-		if (named.IsEmpty()) return Core::String("; no file of that name is in the workspace: fs_glob finds one by part of its name (**/*Part*), code_symbols with a query the file a symbol is in");
+		const Core::String marked = UnmarkedLinkPath(m_Ws, path);
+		Core::Array<Core::String> named = SameNamedFiles(m_Ws, marked.IsEmpty() ? path : marked.View());
+		if (named.IsEmpty()) return UnmarkedLinkHint(m_Ws, path) + "; no file of that name is in the workspace: fs_glob finds one by part of its name (**/*Part*), code_symbols with a query the file a symbol is in";
 		Core::StringBuilder out;
 		out.Append("; files of that name:");
 		for (int64 i = 0; i < named.Count() && i < c_MissedFileNames; i += 1) {
@@ -583,6 +586,14 @@ namespace Ai
 		return out.ToString();
 	}
 
+	Core::Array<CodeSymbol*> QualifiedExactly(Core::StringView name, const Core::Array<CodeSymbol*>& found) {
+		Core::Array<CodeSymbol*> exact;
+		if (!name.Contains(Core::StringView("::"))) return exact;
+		for (CodeSymbol* symbol : found)
+			if (symbol->Qualified().View() == name) exact.Push(symbol);
+		return exact;
+	}
+
 	// What the workspace has named like the last part of `name`, for an answer that found nothing: for `Type::Missing`, the
 	// type's own members first, then what is named so outside it.
 	static Core::String Similar(CodeQuery& query, Core::StringView name) {
@@ -696,6 +707,8 @@ namespace Ai
 
 	CodeTarget TargetOf(CodeQuery& query, const Serialization::DomNode& args) { return TargetsOf(query, args, 1); }
 
+	CodeTarget TypeTargetOf(CodeQuery& query, const Serialization::DomNode& args) { return TargetsFor(query, args, 1, true); }
+
 	static const int64 c_BaseTypesDepthMost = 5;
 
 	// "Ai::Ring" of "Ai::Ring::Push".
@@ -773,7 +786,17 @@ namespace Ai
 		return names.Count();
 	}
 
-	CodeTarget TargetsOf(CodeQuery& query, const Serialization::DomNode& args, int64 mostNames) {
+	// The symbols that hold members among `symbols`, when some do: what a tool that needs a type takes of a name a function has too.
+	static Core::Array<CodeSymbol*> TypesAmong(const Core::Array<CodeSymbol*>& symbols) {
+		Core::Array<CodeSymbol*> types;
+		for (CodeSymbol* symbol : symbols)
+			if (HoldsMembers(symbol->m_Kind)) types.Push(symbol);
+		return types.IsEmpty() ? symbols : types;
+	}
+
+	CodeTarget TargetsOf(CodeQuery& query, const Serialization::DomNode& args, int64 mostNames) { return TargetsFor(query, args, mostNames, false); }
+
+	static CodeTarget TargetsFor(CodeQuery& query, const Serialization::DomNode& args, int64 mostNames, bool types) {
 		if (args.Member("line").IsValid()) return PlaceTarget(query, args);
 		Core::StringView name = args.Member("symbol").AsView();
 		if (name.IsEmpty()) throw IED::RpcError(IED::ErrorCode::BadRequest, Core::StringView("give symbol (a name; Ring::Push narrows it), or path and line; code_symbols with a path lists a file's symbols"));
@@ -793,12 +816,23 @@ namespace Ai
 		}
 		if (target.m_Symbols.IsEmpty()) target.m_Symbols = InheritedNamed(query, name);
 		if (target.m_Symbols.IsEmpty()) {
+			Core::Array<Core::String> parts = NameParts(name);
+			if (!parts.IsEmpty()) {
+				Core::Array<CodeSymbol*> searched = query.Search(parts[parts.Count() - 1].View());
+				// A server indexing (just after files changed) answers a first search with nothing, as Find above: once more - the
+				// error's own "named so elsewhere", searched a moment later, listed the very symbol asked for.
+				if (searched.IsEmpty()) searched = query.Search(parts[parts.Count() - 1].View());
+				target.m_Symbols = OwnFirst(WithoutMembersOfFound(QualifiedExactly(name, searched)));
+			}
+		}
+		if (target.m_Symbols.IsEmpty()) {
 			// Without a path the workspace's own code is searched (and the chat's roots after it, TurnRun::RunInRoots): a package's
 			// file needs its path.
 			Core::String where = path.IsEmpty() ? Core::String(" in the workspace (code outside it, such as a package's, needs its path)") : Core::String(" in ") + path.View();
 			throw IED::RpcError(IED::ErrorCode::NotFound, (((((Core::String("no symbol ") + name) + where.View()) + Similar(query, name).View()) + query.FileNamedHint(name).View()) + "; code_symbols lists a file's symbols or searches by name").View());
 		}
 		target.m_Symbols = WithoutAliases(query, target.m_Symbols);
+		if (types) target.m_Symbols = TypesAmong(target.m_Symbols);
 		Core::String first = target.m_Symbols[0]->Qualified();
 		int64 names = DistinctNames(target.m_Symbols);
 		if (names > 1 && names <= mostNames) {

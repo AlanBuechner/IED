@@ -145,6 +145,9 @@ namespace Ai
 			Core::String missing;
 			if (!ReadToolArguments(call->m_Arguments.View(), args)) problems.Push(Core::String("the arguments are not a JSON object"));
 			else if (Pasted(args, missing)) problems = m_Tools->Check(spec, args);
+			// A paste only changes text: a number the model wrote stays a number. When nothing was pasted, check what was
+			// read, whose types are the model's (B-135: reserializing turned every integer into "42").
+			else problems = m_Tools->Check(spec, args);
 			if (!missing.IsEmpty()) outcome = UnknownClip(call->m_Name.View(), missing.View());
 			else if (problems.IsEmpty()) {
 				m_Malformed = 0;

@@ -37,6 +37,7 @@ include "projects/Templates.ch"
 include "projects/Manage.ch"
 include "configserver/ConfigServer.ch"
 include "configserver/SharedMirror.ch"
+include "configserver/MachineLink.ch"
 
 namespace Ied
 {
@@ -105,6 +106,7 @@ namespace Ied
 		public MasterLink* m_Master;          // a workspace server's; null in the master
 		public ConfigServer* m_ConfigServer;  // the master's with --config-root (docs/35); null otherwise
 		public SharedMirror* m_SharedMirror;  // the master's: follows the config server configServer.url names
+		public MachineLink* m_MachineLink;    // the master's: this machine among the owner's machines (docs/37)
 		public Secrets* m_Secrets;            // the master's: the secret store (docs/11 "Secrets")
 		public int64 m_StartedMs;
 	}

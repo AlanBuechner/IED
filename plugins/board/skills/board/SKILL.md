@@ -8,8 +8,8 @@ keywords: [board, planning board, whiteboard, sketch, drawing, diagram, architec
 
 A board is the owner's design surface: an infinite canvas of layers holding freehand ink, shapes, connectors, text,
 sticky notes, frames (boxes that group what is inside them) and images, plus **plans** - Markdown or Mermaid text kept
-with the drawing. The owner draws in the board's tab; you work through the `board_*` tools, by the board's workspace
-path. Both of you change the same board live: your changes appear on the owner's screen as you make them, marked as
+with the drawing. The owner draws in the board's tab; you work through the `board_*` tools, which all name the board by
+their `board` argument - the board's workspace path (`design/auth.iedboard`) or its full path. Both of you change the same board live: your changes appear on the owner's screen as you make them, marked as
 yours in the History panel, and each `board_edit` / `board_recognize` / `board_import` is one change the owner can undo
 and you can take back with `board_revert`.
 

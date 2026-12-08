@@ -79,6 +79,46 @@ export function tokenNameProblem(name) {
 	return "";
 }
 
+// --- Machines (docs/37) ----------------------------------------------------------------------------------------------
+
+const SYSTEMS = { windows: "Windows", linux: "Linux", macos: "macOS" };
+const INSTALLS = { checkout: "checkout", dist: "release", source: "source", unknown: "unknown install" };
+
+// The machines as the page lists them, online first, then by name: what each card says, and whether a newer build of
+// its kind of install is announced by another (the ied.machines part's update.buildMs).
+export function machineRows(machines, now) {
+	const list = machines || [];
+	const updateOf = (m) => (m.card && m.card.plugins && m.card.plugins["ied.machines"] && m.card.plugins["ied.machines"].update) || null;
+	const newest = {};
+	for (const m of list) {
+		const u = updateOf(m);
+		if (u && u.install && u.buildMs && (!newest[u.install] || u.buildMs > newest[u.install].buildMs)) newest[u.install] = u;
+	}
+	return list.map((m) => {
+		const card = m.card || {};
+		const ied = card.ied || {};
+		const u = updateOf(m);
+		const best = u && newest[u.install];
+		const chat = card.plugins && card.plugins["ied.chat"];
+		const claude = chat && typeof chat === "object" ? (chat.claude && typeof chat.claude === "object" ? chat.claude : chat) : null;
+		return {
+			name: m.name,
+			online: Boolean(m.online),
+			seen: m.online ? "online" : m.lastSeenMs ? "last seen " + ago(m.lastSeenMs, now) : "offline",
+			host: card.host || "",
+			system: card.os ? (SYSTEMS[card.os] || card.os) + (card.arch ? " " + card.arch : "") : "",
+			processor: card.cpus ? (card.cores && card.cores !== card.cpus ? card.cores + " cores, " : "") + card.cpus + " threads" : "",
+			memory: card.memoryMb ? (card.memoryMb >= 1024 ? (card.memoryMb / 1024).toFixed(1) + " GB" : card.memoryMb + " MB") : "",
+			ied: [ied.version ? "IED " + ied.version : "IED", INSTALLS[(u && u.install) || ied.install] || INSTALLS.unknown, (u && u.version) || short((u && u.commit) || ied.commit, 9)].filter(Boolean).join(" \u00b7 "),
+			behind: Boolean(u && u.buildMs && best && best.buildMs > u.buildMs && best.commit !== u.commit),
+			job: u && u.job ? u.job : null,
+			projects: (card.projects || []).map((p) => p.name),
+			claude: !claude ? "" : claude.installed === false ? "not installed" : claude.signedIn === true ? "signed in" : claude.signedIn === false ? "not signed in" : "",
+			startedMs: m.online ? card.startedMs || 0 : 0,
+		};
+	}).sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+}
+
 // The first digits of a hash or version.
 export function short(hash, digits) {
 	return hash ? String(hash).slice(0, digits || 10) : "";

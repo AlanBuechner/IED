@@ -1,0 +1,15 @@
+{
+"format": "ied.task/1",
+"id": "T-10",
+"title": "project_message can wait for its task and reach workspaces that are not projects of this one",
+"column": "backlog",
+"rank": 10240,
+"description": "T-4 added `project_message` (docs/36 \"A message to another project\"): it files a task on the board of a project this workspace uses (a linked project or a package clone with its own repository). Still open from F-ORC-51 (docs/features/16-orchestration.md):\n\n1. **Waiting for it.** The sender cannot follow the task. Let it read the task's state, for example `ticket_read` with `project`, reading `<board folder>/.ied/tasks/T-n.json`, or be told when it reaches Review or Done.\n2. **A repository that is not a project of this workspace** (for example the C4 workspace, from a game that only uses an installed toolchain). Name it by folder, with the owner's approval, since it writes outside the workspace's projects.\n3. **Replies.** The target's agent cannot answer in the sender's chat. A comment on the task could be mirrored back as a task or comment on the sender's board.\n\nRead plugins/taskboard/code/messages/ProjectMessage.cf first. Test as test_project_message.py does: two workspace servers.",
+"links": [
+{"kind":"file","ref":"plugins/taskboard/code/messages/ProjectMessage.cf"},
+{"kind":"file","ref":"docs/36-task-board.md"},
+{"kind":"task","ref":"T-4"}
+],
+"createdMs": 1796701959091,
+"updatedMs": 1796701959091
+}
